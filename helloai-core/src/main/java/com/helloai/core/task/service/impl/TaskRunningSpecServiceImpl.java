@@ -218,23 +218,39 @@ public class TaskRunningSpecServiceImpl implements TaskRunningSpecService {
         return b.build();
     }
 
-    /** 把 N 条已去重记录拼接成一连贯段落（ContextSummary）。 */
+    /**
+     * 把 N 条已去重记录编译成<b>进度清单</b>（ContextSummary）——<b>只留标题，不拼产出正文</b>。
+     *
+     * <p><b>为什么不能拼 {@code rec.summary()}（`G-039`）</b>：本段由
+     * {@code TaskRunningSpecPromptRenderer} 渲染后经 {@code buildUserPrompt} <b>无条件前置</b>到
+     * 同任务下<b>每一个</b>后续子任务的 prompt。一旦带上产出正文，依赖图<b>没有边</b>的子任务也会
+     * 读到彼此结论——实测后果是对照实验中已声明 text-only 的模型从别人的输出里读到答案
+     * （见差距表 `G-039`）。产出正文的唯一合法通道是
+     * {@code AgentRuntimeContextAssembler#buildDependencySection}：它<b>只在 {@code dependsOn}
+     * 有边时</b>才注入，且逐条标注来源子任务。</p>
+     *
+     * <p><b>为什么 {@code downstreamNotes} 也一并移出</b>：它是「下游须知」，语义上属于
+     * <b>给下游的输入</b>而非「全局进度」，同样必须受依赖边约束；留在本段等于绕开依赖图。
+     * 其消费方因此改为依赖段（见 {@code buildDependencySection} 的 note 渲染）。</p>
+     *
+     * <p><b>为什么仍保留这一段</b>：任务级进度（谁做完了、成功与否）是<b>合法的全局事实</b>，
+     * 不泄露任何产出内容，且能让执行中的模型知道自己在整体中的位置。原实现在
+     * 「进度」和「正文」之间没有区分，本方法现在只承担前者。</p>
+     *
+     * <p><b>代价（如实登记）</b>：进度段信息密度下降，模型无法从中获得前置结论；
+     * 这是刻意取舍——需要前置结论的场景<b>必须在拆解时声明依赖</b>，由依赖段提供。</p>
+     */
     private String compileSummaryFromRecords(List<ExecutionRecord> records) {
         if (records == null || records.isEmpty()) {
             return "";
         }
         StringBuilder sb = new StringBuilder();
-        sb.append("已完成 ").append(records.size()).append(" 个子任务：\n");
+        sb.append("已完成 ").append(records.size()).append(" 个子任务（仅进度，不含产出内容）：\n");
         int idx = 1;
         for (ExecutionRecord rec : records) {
-            sb.append(idx++).append(". **")
+            sb.append(idx++).append(". ")
                     .append(rec.title() != null ? rec.title() : ("#" + rec.subTaskId()))
-                    .append("**: ").append(rec.summary()).append('\n');
-            if (!rec.downstreamNotes().isEmpty()) {
-                for (String note : rec.downstreamNotes()) {
-                    sb.append("   - ").append(note).append('\n');
-                }
-            }
+                    .append('\n');
         }
         return sb.toString().trim();
     }

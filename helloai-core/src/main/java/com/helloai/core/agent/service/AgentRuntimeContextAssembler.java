@@ -1113,7 +1113,11 @@ public class AgentRuntimeContextAssembler {
 
             StringBuilder sb = new StringBuilder();
             sb.append("## 依赖产出参考（直接前置）\n");
-            sb.append("你必须综合参考以下前置子任务已完成的内容，结合当前任务要求综合分析后执行：\n\n");
+            // `G-039` 判据②：显式标注来源，避免模型把前置产出误当「本任务已知输入」或
+            // 误当「全局事实」。本条与全局进度段的「不含产出内容」声明互为对照：
+            // 全段说「这里没有别人的正文」，本段说「这里有的正文来自谁」。
+            sb.append("以下内容来自其他子任务（**非本任务输入**，是本任务声明依赖的前置产出），"
+                    + "你必须综合参考它们并结合当前任务要求后执行；不得把其中的结论当作自己已验证的事实。\n\n");
 
             int loadedCount = 0;
             int truncatedCount = 0;
@@ -1131,6 +1135,16 @@ public class AgentRuntimeContextAssembler {
                         .append("）\n");
                 if (depSummary != null && !depSummary.isBlank()) {
                     sb.append("**产出摘要**: ").append(depSummary).append('\n');
+                }
+                // `G-039`：下游须知属「前置写给下游的输入」，此前拼在全局 context_summary 里
+                // ⇒ 依赖边为空的子任务也能读到。移到本段后受「只在本子任务确实依赖该前置时注入」
+                // 的依赖图约束，来源也由标题行显式标注。
+                List<String> depNotes = taskRunningSpecPort.findExecutionNotes(subTask.taskId(), depId);
+                if (depNotes != null && !depNotes.isEmpty()) {
+                    sb.append("**该前置给下游的注意事项**:\n");
+                    for (String note : depNotes) {
+                        sb.append("- ").append(note).append('\n');
+                    }
                 }
                 UpstreamContent upstream = loadUpstreamContent(dep);
                 // `VU-1`：前置产出的图片走媒体通道（与文本通道并行，互不替代）

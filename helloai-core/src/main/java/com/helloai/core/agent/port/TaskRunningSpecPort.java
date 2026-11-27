@@ -1,5 +1,7 @@
 package com.helloai.core.agent.port;
 
+import java.util.List;
+
 /**
  * Task Running Spec 执行记录端口（agent 域消费，task 域实现，W7 新增）。
  *
@@ -29,6 +31,26 @@ public interface TaskRunningSpecPort {
      * @return 执行记录摘要；不存在返回 {@code null}
      */
     String findExecutionSummary(Long taskId, Long subTaskId);
+
+    /**
+     * 取指定子任务的「下游须知」列表（`G-039` 新增）。
+     *
+     * <p><b>为什么必须扩方法而不是让消费方自己拼</b>：{@code DOWNSTREAM_NOTES} 是
+     * {@code EXECUTION_RECORD} 协议里由<b>产出方写给下游</b>的注意事项，语义上属于
+     * <b>依赖输入</b>——它此前被拼进全局 {@code context_summary}，因而绕开了依赖图
+     * （依赖边为空的子任务也能读到，正是 `G-039` 的成因）。移出全局段后，
+     * 它唯一的合法落点就是 {@code buildDependencySection}——那里明确知道
+     * 「这个前置是谁、当前子任务确实依赖它」。</p>
+     *
+     * <p><b>为什么不返回 {@code ExecutionRecord}</b>：同 {@link #findExecutionSummary} ——
+     * 消费方只要一个字符串列表，暴露 task 域协议类型会把 {@code agent → task}
+     * 反向依赖从 service 换成 spec，计数不降（W1 已证）。</p>
+     *
+     * @param taskId    主任务 ID
+     * @param subTaskId 子任务 ID
+     * @return 下游须知列表；无记录或无须知返回空列表（绝不返回 {@code null}）
+     */
+    List<String> findExecutionNotes(Long taskId, Long subTaskId);
 
     /**
      * 解析 executor 原始输出中的 {@code EXECUTION_RECORD} 块并回填执行记录（W10 新增）。

@@ -43,6 +43,11 @@ public final class TaskRunningSpecPromptRenderer {
         String cs = spec.contextSummary();
         if (cs != null && !cs.isBlank()) {
             sb.append("\n### 全局进度与关键事实\n");
+            // `G-039`：本段只承载「进度」（谁做完了），不含产出正文。显式标记的作用是
+            // 让模型不会把这里的名字当成「我已经知道他们做了什么」——它只知道做了没做。
+            // 需要前置结论时必须由「依赖产出参考」段提供（那一段带来源标注）。
+            sb.append("（以下仅为进度事实，**不含**其他子任务的产出内容；"
+                    + "需要前置结论请见「依赖产出参考」段，若该段不存在说明本任务不依赖它们）\n\n");
             sb.append(cs).append('\n');
         }
         Map<String, Object> contract = spec.contract();

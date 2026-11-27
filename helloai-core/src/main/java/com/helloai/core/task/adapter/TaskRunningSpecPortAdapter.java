@@ -8,6 +8,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.util.List;
+
 /**
  * {@link TaskRunningSpecPort} 的提供方实现（task 域）。
  *
@@ -35,6 +37,20 @@ public class TaskRunningSpecPortAdapter implements TaskRunningSpecPort {
     public String findExecutionSummary(Long taskId, Long subTaskId) {
         ExecutionRecord record = taskRunningSpecService.findRecord(taskId, subTaskId);
         return record != null ? record.summary() : null;
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>与 {@link #findExecutionSummary} 同为薄委托，只在边界处把 {@code null}
+     * 收敛成空列表——消费方（{@code buildDependencySection} 的渲染循环）不应为
+     * 「无记录」与「无须知」写两个分支。</p>
+     */
+    @Override
+    public List<String> findExecutionNotes(Long taskId, Long subTaskId) {
+        ExecutionRecord record = taskRunningSpecService.findRecord(taskId, subTaskId);
+        return record != null && record.downstreamNotes() != null
+                ? record.downstreamNotes() : List.of();
     }
 
     /**
