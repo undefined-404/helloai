@@ -54,7 +54,6 @@ const ROLE_LABELS: Record<string, string> = {
 const ACCESS_TYPE_LABELS: Record<string, string> = {
   API_KEY_LLM: '内部 LLM',
   CLI_CLIENT: '外部 CLI',
-  WEB_BROWSER: '浏览器 AI',
 }
 function optionLabel(a: Agent) {
   if (props.executorOnly) {

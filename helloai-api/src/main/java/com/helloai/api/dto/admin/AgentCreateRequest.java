@@ -11,7 +11,7 @@ public class AgentCreateRequest {
     private String role;
 
     /**
-     * 接入类型（`G-040`）：`CLI_CLIENT` / `API_KEY_LLM` / `WEB_BROWSER`。
+     * 接入类型（`G-040`）：`CLI_CLIENT` / `API_KEY_LLM`。
      *
      * <p>留空则由服务端推导——有 {@code modelType} 判 {@code API_KEY_LLM}，否则
      * {@code CLI_CLIENT}。**留空 ≠ 取 {@code CLI_CLIENT}**：建 LLM 执行器时不传本字段

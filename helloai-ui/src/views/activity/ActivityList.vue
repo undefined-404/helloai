@@ -153,7 +153,6 @@ function levelTag(level: string): TagType {
 const ACCESS_TYPE_LABELS: Record<string, string> = {
   API_KEY_LLM: '内部 LLM',
   CLI_CLIENT: '外部 CLI',
-  WEB_BROWSER: '浏览器 AI',
 }
 function accessTypeLabel(t?: string): string {
   if (!t) return ''
@@ -162,7 +161,6 @@ function accessTypeLabel(t?: string): string {
 function accessTypeTag(t?: string): TagType {
   if (t === 'API_KEY_LLM') return 'warning'
   if (t === 'CLI_CLIENT') return 'success'
-  if (t === 'WEB_BROWSER') return 'primary'
   return 'info'
 }
 

@@ -181,7 +181,7 @@ public class AdminAgentController {
                 accessType = AgentAccessType.valueOf(req.getAccessType().trim().toUpperCase());
             } catch (IllegalArgumentException e) {
                 throw new BizException(400, "未知接入类型: " + req.getAccessType()
-                        + "，可选值 CLI_CLIENT / API_KEY_LLM / WEB_BROWSER");
+                        + "，可选值 CLI_CLIENT / API_KEY_LLM");
             }
         }
         Agent agent = agentService.registerWithExtras(req.getName(), role, req.getRemark(),

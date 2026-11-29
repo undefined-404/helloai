@@ -244,8 +244,8 @@ export interface Agent {
   id: string
   name: string
   role: AgentRole
-  // M4.5: 接入类型，用于前端过滤可派发 Agent（CLI_CLIENT / API_KEY_LLM / WEB_BROWSER）
-  accessType?: 'CLI_CLIENT' | 'API_KEY_LLM' | 'WEB_BROWSER' | string
+  // M4.5: 接入类型，用于前端过滤可派发 Agent（CLI_CLIENT / API_KEY_LLM）
+  accessType?: 'CLI_CLIENT' | 'API_KEY_LLM' | string
   modelType: string | null
   modelConfig: Record<string, any> | null
   status: AgentStatus
@@ -263,7 +263,7 @@ export interface AgentListItem {
   name: string
   role: AgentRole
   // 接入类型：内部 LLM Agent（API_KEY_LLM）不展示接入内容入口
-  accessType?: 'CLI_CLIENT' | 'API_KEY_LLM' | 'WEB_BROWSER' | string
+  accessType?: 'CLI_CLIENT' | 'API_KEY_LLM' | string
   // V52: 内部 LLM Agent 绑定的 provider:model（编辑弹窗技能区按模型能力渲染），外部 Agent 为 null
   modelType?: string | null
   apiKey: string
@@ -634,17 +634,4 @@ export interface TeamMember {
   agentId: LongId
   slotRole: AgentRole
   weight: number
-}
-
-// --- Browser 会话（N-003，C3 配套） ---
-export interface BrowserSession {
-  id: LongId
-  agentId: LongId
-  taskId: LongId | null
-  status: 'BEGIN' | 'ACTIVE' | 'CLOSED' | 'FAILED' | string
-  currentUrl: string | null
-  lastScreenshotRef: string | null
-  beginTime: string | null
-  closeTime: string | null
-  createTime: string
 }

@@ -72,7 +72,7 @@ public class Agent extends BaseEntity {
     // 补全字段
     // ============================================================
 
-    /** 接入类型：CLI_CLIENT / API_KEY_LLM / WEB_BROWSER（N1） */
+    /** 接入类型：CLI_CLIENT / API_KEY_LLM（N1） */
     private AgentAccessType accessType;
 
     /** 能力画像（JSONB，Map 形式）。注册时按 accessType 默认值填充，可独立覆盖。 */

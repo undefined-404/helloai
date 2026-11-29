@@ -50,10 +50,25 @@ class AgentSkillDeriverTest {
     }
 
     @Test
-    @DisplayName("WEB_BROWSER 兜底 web-search 基础技能")
-    void webBrowserGetsWebSearchBase() {
-        List<String> result = AgentSkillDeriver.derive(AgentAccessType.WEB_BROWSER, "kimi-browser", "网页浏览", null);
-        assertThat(result).containsExactly("web-search");
+    @DisplayName("web-search 不再按接入类型白送，改由名称/描述关键词命中")
+    void webSearchOnlyViaKeywordNotByAccessType() {
+        // WEB_BROWSER 退役后 web-search 从 BASE_SKILLS 移除；技能本身仍在词表里，
+        // 任何接入类型都能靠关键词声明它 —— 测「改由关键词命中」而非「技能消失」。
+
+        // ① 名称含 browser：退役前是靠类型白送的典型命名，退役后必须由关键词接住
+        assertThat(AgentSkillDeriver.derive(AgentAccessType.CLI_CLIENT,
+                "kimi-browser", "网页浏览", null)).contains("web-search");
+
+        // ② 描述含 浏览器：同上
+        assertThat(AgentSkillDeriver.derive(AgentAccessType.CLI_CLIENT,
+                "helper", "擅长浏览器操作", null)).contains("web-search");
+
+        // ③ 无任何关键词命中 ⇒ 只有类型基础技能，不再凭空多出 web-search
+        assertThat(AgentSkillDeriver.derive(AgentAccessType.CLI_CLIENT,
+                "plain", "通用执行", null)).containsExactly("shell");
+
+        // ④ 退役的是接入类型，不是技能 —— 技能仍在标准词表内
+        assertThat(AgentSkillDeriver.STANDARD_SKILLS).contains("web-search");
     }
 
     @Test

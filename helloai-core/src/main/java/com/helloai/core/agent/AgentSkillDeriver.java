@@ -29,11 +29,20 @@ public final class AgentSkillDeriver {
     /** 关键词 → 技能标签（小写匹配，先列先得不叠加同标签）。 */
     private static final Map<String, String> KEYWORD_SKILLS = keywordSkills();
 
-    /** accessType 兜底基础技能（无任何关键词命中时保证至少一个技能）。 */
+    /**
+     * accessType 兜底基础技能（无任何关键词命中时保证至少一个技能）。
+     *
+     * <p><b>{@code web-search} 不在本表</b>：它原本挂在已退役的 {@code WEB_BROWSER} 类型上。
+     * 该技能本身**未退役**——仍是标准技能词表的一项，只是改由名称/描述关键词命中
+     * （{@code web} / {@code browser} / {@code search} / {@code 搜索} / {@code 浏览器} / {@code 爬虫} 等），
+     * 任何接入类型的 Agent 都能通过描述声明它。故删的只是「按类型白送」这一条。
+     * <b>{@code browser} 关键词是为退役配套补的</b>：原先把浏览器类 Agent 命名为
+     * {@code *-browser} 是习惯做法（如当时的 {@code kimi-browser}），若只删类型兜底不补关键词，
+     * 这些 Agent 会静默丢掉 skills 里唯一一项（判据 15：删一条通道必须同时确认另一条能接住）。</p>
+     */
     private static final Map<AgentAccessType, String> BASE_SKILLS = Map.of(
             AgentAccessType.CLI_CLIENT, "shell",
-            AgentAccessType.API_KEY_LLM, "code-review",
-            AgentAccessType.WEB_BROWSER, "web-search");
+            AgentAccessType.API_KEY_LLM, "code-review");
 
     /**
      * 标准技能标签集合（与前端 constants/agentSkills.ts、required_skills 词表对齐）。
@@ -216,6 +225,7 @@ public final class AgentSkillDeriver {
         map.put("cli", "shell");
         map.put("web", "web-search");
         map.put("search", "web-search");
+        map.put("browser", "web-search");
         map.put("搜索", "web-search");
         map.put("检索", "web-search");
         map.put("联网", "web-search");

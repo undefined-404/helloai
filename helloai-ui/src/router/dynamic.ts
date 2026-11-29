@@ -51,7 +51,6 @@ export const AGENT_STATIC_ROUTES: RouteRecordRaw[] = [
   { path: '/agents', component: () => import('@/views/agent/AgentList.vue'), name: `${DYNAMIC_ROUTE_PREFIX}agent-agents`, meta: { title: 'Agent 管理' } },
   { path: '/agents/:id', component: () => import('@/views/agent/AgentDetail.vue'), name: `${DYNAMIC_ROUTE_PREFIX}agent-agents-id`, meta: { title: 'Agent 详情' } },
   { path: '/teams', component: () => import('@/views/team/TeamList.vue'), name: `${DYNAMIC_ROUTE_PREFIX}agent-teams`, meta: { title: 'Team 组合' } },
-  { path: '/browser-sessions', component: () => import('@/views/browser/BrowserSessionList.vue'), name: `${DYNAMIC_ROUTE_PREFIX}agent-browser-sessions`, meta: { title: 'Browser 会话' } },
   { path: '/reviews', component: () => import('@/views/review/ReviewList.vue'), name: `${DYNAMIC_ROUTE_PREFIX}agent-reviews`, meta: { title: '审查中心' } },
   { path: '/event-stream', component: () => import('@/views/event/EventStreamWorkbench.vue'), name: `${DYNAMIC_ROUTE_PREFIX}agent-event-stream`, meta: { title: '事件流' } },
   { path: '/quality-dashboard', component: () => import('@/views/quality/QualityDashboard.vue'), name: `${DYNAMIC_ROUTE_PREFIX}agent-quality`, meta: { title: '质量看板' } },
