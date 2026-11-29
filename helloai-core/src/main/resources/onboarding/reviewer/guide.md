@@ -53,10 +53,12 @@
 4. **续读工具**（正文被截断时使用，单次输出均 ≤**8,192** 字符）：
    - `internal_attachment_digest`：返回 `[ATTACHMENT_DIGEST] id=… chars=… bytes=… sha256=…` + 头部 4,096 / 尾部 1,024 字符；
    - `internal_read_attachment_range`：返回 `[RANGE] id=… chars=… offset=… length=… next=…`，`offset` 为**码点**偏移，`length` 缺省 4,096 / 上限 8,192；读下一段直接用返回值里的 `next`。
+   - **★两个工具都只服务文本族**（`G-055` ②，2026-11-26 口径订正）：图片 / 音频 / 视频 / PDF 等二进制件调它们会返回 `nonTextual=true` + 指路文案，**不会**给出乱码「正文」。图片看随消息送进来的那份（见 Prompt「随证据提供的图片」段），要执行/解析二进制件用沙箱（`/tmp/staged/` 或 `internal_stage_attachment_to_sandbox`）。
    - **★附件正文不在沙箱卷**（2026-11-15）：附件存在对象存储，**不是**沙箱工作目录下的文件。要在沙箱里 `find` / `ls` / `cat` 找或读附件一律无效（只会白跑工具轮次）。沙箱 (`internal_run_in_sandbox`) 只用于**执行交付物自身的脚本/命令**验行为；读附件正文与中段只能走上面两个工具。
    - **★证据已自动物化**（`RV-15`，2026-11-15）：审核开始时平台已把受审附件自动写入 `/tmp/staged/<attachmentId>-<文件名>`——核验 Prompt 末尾的「证据物化清单」段给路径与 `sha256`（可与 `internal_attachment_digest` 对账）。需要**执行**某附件时：先 `cp /tmp/staged/<路径> /workspace/` 摆到同目录，再 `internal_run_in_sandbox` 执行。仅当清单标注该附件 `deferred` / `not_loadable` / `failed`、或清单显示「物化不可用」时，才调 `internal_stage_attachment_to_sandbox` 补拉（返回 `path` 与 `sha256`，支持**本任务内**的有效附件，含上游/同任务其它子任务的产物；返回值带 `sourceSubTaskId` 标明该件归属哪个子任务。跨任务 id 一律拒绝）；补拉失败（`staged=false`）时退回分段读取核对，不得声称已实测。**★驳回后上一轮产物整体失效**（`invalidateBySubTask` 把该子任务 ACTIVE 全置 INACTIVE）：返工轮次引用的附件 id 必须是本轮新登记的，沿用上一轮报告里引用的 id 只会得到「不再属于本任务的有效产物」。
    - **★上游产物的 id 从哪来**（`G-034`，2026-11-26）：`internal_get_deps_summary` 的每条 `deps[]` 都带 `attachments`（attachmentId / fileName / loadable / status）——要核验「上游声称的产出是否真的存在、字节数与内容是否对得上」，直接用这里的 id 续读或注入沙箱，**不要**在沙箱里 `find /` 猜文件名，也不要因为 `content` 被截断就判定上游没交付。`attachments` 为空 = 该前置尚未产出附件（常与 `loaded=false` 同时出现），此时才轮到「未提供证据」。
 5. **证据不可得出口**：若平台自身注入缺口（台账 `truncated` / `absent`）导致某条验收点只能判 `not_verifiable`，且**没有任何 `failed` 条目**，平台会把驳回降级为 `INCONCLUSIVE`（转人工补证据，不消耗返工预算）。reviewer 应按 `coverage` 如实写 `not_verifiable` + `note`，不要为了「给出结论」把平台缺口写成执行方失败。
+   - **★通过侧同样有出口（`VU-6b`，2026-11-27）**：当「随证据提供的图片」段说明**无法查看其原始内容**、而验收又依赖图中信息时，判 `pass=true` 会被平台**确定性**判为 `INCONCLUSIVE`（原因码 `review_visual_evidence_unavailable`，转人工：换能看图的 reviewer 重核或人工看图裁决；不返工、不扣执行方预算）。这不是要你「从严」，而是别给一个**平台不会采纳**的结论——把相关验收点直接落 `not_verifiable`。
 
 ## 三、审查原则
 

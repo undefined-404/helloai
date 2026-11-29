@@ -18,6 +18,7 @@ package com.helloai.core.review.support;
  *     <li>{@link #mechanicalCheck} → {@code {{MECHANICAL_CHECK}}}（`RV-10`）</li>
  *     <li>{@link #evidenceLedger} → {@code {{EVIDENCE_LEDGER}}}（`RV-8`）</li>
  *     <li>{@link #mediaVisibility} → {@code {{MEDIA_VISIBILITY}}}（`VU-2`）</li>
+ *     <li>{@link #testDimensionSignal} → {@code {{TEST_DIMENSION_SIGNAL}}}（`GT-6`②）</li>
  * </ul>
  *
  * <p><b>`VU-2` 为什么增设 {@link #mediaVisibility} 独立分量</b>：媒体说明此前拼在
@@ -35,6 +36,7 @@ package com.helloai.core.review.support;
  * @param mechanicalCheck   表格类机械预检结论（`RV-10`）
  * @param evidenceLedger    附件注入台账（`RV-8`）
  * @param mediaVisibility   媒体可见性说明（`VU-2`：已带来图 / 通道不可用两态；无媒体时为空串）
+ * @param testDimensionSignal 测试维度事实（`GT-6`②：前端交付物判为「无测试基建」；非前端为空串）
  */
 public record ReviewEvidenceView(
         String executionOutput,
@@ -44,7 +46,8 @@ public record ReviewEvidenceView(
         String selfReviewSignal,
         String mechanicalCheck,
         String evidenceLedger,
-        String mediaVisibility
+        String mediaVisibility,
+        String testDimensionSignal
 ) {
 
     public ReviewEvidenceView {
@@ -56,13 +59,14 @@ public record ReviewEvidenceView(
         mechanicalCheck = mechanicalCheck == null ? "" : mechanicalCheck;
         evidenceLedger = evidenceLedger == null ? "" : evidenceLedger;
         mediaVisibility = mediaVisibility == null ? "" : mediaVisibility;
+        testDimensionSignal = testDimensionSignal == null ? "" : testDimensionSignal;
     }
 
     /** 兼容构造：仅五段证据（`RV-6` 历史调用点）。 */
     public ReviewEvidenceView(String executionOutput, String attachmentList, String attachmentContent,
                               String verificationSignal, String selfReviewSignal) {
         this(executionOutput, attachmentList, attachmentContent, verificationSignal, selfReviewSignal,
-                "", "", "");
+                "", "", "", "");
     }
 
     /** 兼容构造：七段证据（`VU-2` 之前的调用点与冻结快照读取）。 */
@@ -70,13 +74,22 @@ public record ReviewEvidenceView(
                               String verificationSignal, String selfReviewSignal,
                               String mechanicalCheck, String evidenceLedger) {
         this(executionOutput, attachmentList, attachmentContent, verificationSignal, selfReviewSignal,
-                mechanicalCheck, evidenceLedger, "");
+                mechanicalCheck, evidenceLedger, "", "");
     }
 
-    /** 证据总字符数（冻结体积上限判定用；媒体说明也算冻结体积，与其余七段同口径）。 */
+    /** 兼容构造：八段证据（`GT-6`② 之前的调用点；`testDimensionSignal` 缺省为空）。 */
+    public ReviewEvidenceView(String executionOutput, String attachmentList, String attachmentContent,
+                              String verificationSignal, String selfReviewSignal,
+                              String mechanicalCheck, String evidenceLedger, String mediaVisibility) {
+        this(executionOutput, attachmentList, attachmentContent, verificationSignal, selfReviewSignal,
+                mechanicalCheck, evidenceLedger, mediaVisibility, "");
+    }
+
+    /** 证据总字符数（冻结体积上限判定用；媒体说明也算冻结体积，与其余各段同口径）。 */
     public int totalChars() {
         return executionOutput.length() + attachmentList.length() + attachmentContent.length()
                 + verificationSignal.length() + selfReviewSignal.length()
-                + mechanicalCheck.length() + evidenceLedger.length() + mediaVisibility.length();
+                + mechanicalCheck.length() + evidenceLedger.length() + mediaVisibility.length()
+                + testDimensionSignal.length();
     }
 }

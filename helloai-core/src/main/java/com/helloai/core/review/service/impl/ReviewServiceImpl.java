@@ -14,6 +14,7 @@ import com.helloai.core.agent.event.AgentEventContextResolver;
 import com.helloai.core.agent.event.AgentEventRecorder;
 import com.helloai.core.agent.quality.DefectLabelParser;
 import com.helloai.core.agent.quality.QualityProfileUpdater;
+import com.helloai.core.agent.runtime.git.GitBoundarySyncService;
 import com.helloai.core.agent.service.AgentService;
 import com.helloai.core.agent.service.ExecutionCommandService;
 import com.helloai.core.review.dto.DefectDistribution;
@@ -61,6 +62,8 @@ public class ReviewServiceImpl extends ServiceImpl<ReviewRecordMapper, ReviewRec
     private final QualityProfileUpdater qualityProfileUpdater;
     /** 反馈回路：抽检候选查询与抽检日志落库（review_recheck_log，同域 Mapper）。 */
     private final ReviewRecheckLogMapper reviewRecheckLogMapper;
+    /** `GT-8`/`GT-12B`：人工验收通过后的合并 + 发布（与自动核验同一出口）。 */
+    private final GitBoundarySyncService gitBoundarySyncService;
 
     private static final Map<Integer, Integer> SCORE_RULES = Map.of(
             5, 5,   // 超出预期
@@ -124,6 +127,10 @@ public class ReviewServiceImpl extends ServiceImpl<ReviewRecordMapper, ReviewRec
         if (result == ReviewResult.APPROVED) {
             // 修复: APPROVED 走 complete() 触发 5 因子隐式评分（score_factors/composite_score/score_grade/completed_at + reward_log）
             subTaskService.complete(subTaskId);
+            // ★GT-8 + GT-12B 闸门的人工分支：与 SubTaskReviewServiceImpl 的自动通过分支是
+            // 同一个闸门、同一个出口。两条路径都要接——只接自动那条，人工验收通过的产出
+            // 永远不会合进任务分支、也永远不发布，而「审核通过」看起来完全正常。
+            syncGitBoundary(subTaskId);
             // 可观测：人工验收通过落 timeline（OPS 泳道），与自动核验 sub_task_auto_review_passed 对称；
             // 修复前人工审查路径无任何 timeline 事件，死信回收后时间线断层（LOG-20260903-005）
             recordManualReviewEvent(subTask, reviewerAgentId, result, score, issues, comment, reworkAgentId, round);
@@ -176,6 +183,30 @@ public class ReviewServiceImpl extends ServiceImpl<ReviewRecordMapper, ReviewRec
         log.info("审查完成: subTaskId={}, result={}, score={}, round={}",
                 subTaskId, result.name(), score, round);
         return record;
+    }
+
+    /**
+     * 人工验收通过后的 git 边界收口（`GT-8` 合并 + `GT-12B` 发布）。
+     *
+     * <p><b>为什么人工路径必须显式接一遍</b>：它与 {@code SubTaskReviewServiceImpl} 的自动通过
+     * 分支是同一个闸门的两个入口，但两者没有共同调用点（一个在自动核验服务、一个在人工审查服务）。
+     * 只接自动那条的症状是「自动核验的任务能合能发，人工验收通过的任务永远留在本地」——
+     * 而「审核通过」在所有界面与日志上都显示正常，没有任何报错。</p>
+     *
+     * <p><b>失败不阻断审核结论</b>：合并/发布失败属「交付之后的搬运问题」，抛出去会让整轮
+     * 人工审查事务回滚（{@code reviewRecord} 也不落库），而审核其实已经通过了。
+     * 故就地消化为人工标记。</p>
+     */
+    private void syncGitBoundary(Long subTaskId) {
+        try {
+            GitBoundarySyncService.Result result = gitBoundarySyncService.onSubTaskApproved(subTaskId);
+            if (!result.ok()) {
+                log.warn("git 边界收口未完成（审核结论不变，已挂人工标记）: subTaskId={}, outcome={}, msg={}",
+                        subTaskId, result.outcome(), result.message());
+            }
+        } catch (Exception e) {
+            log.warn("git 边界收口异常（审核结论不变）: subTaskId={}, err={}", subTaskId, e.toString());
+        }
     }
 
     /**

@@ -13,6 +13,7 @@ import com.helloai.core.agent.event.AgentEventRecorder;
 import com.helloai.core.agent.quality.service.AgentQualityProfileService;
 import com.helloai.core.agent.service.ExecutionCommandService;
 import com.helloai.core.agent.port.AgentProfileSnapshot;
+import com.helloai.core.agent.runtime.git.GitBoundarySyncService;
 import com.helloai.core.agent.service.AgentService;
 import com.helloai.core.agent.service.ConversationService;
 import com.helloai.core.review.picker.ReviewerPicker;
@@ -36,6 +37,7 @@ import com.helloai.core.review.quality.RepeatedFailureGate;
 import com.helloai.core.review.service.ReviewService;
 import com.helloai.core.task.service.SubTaskDispatchService;
 import com.helloai.core.task.service.SubTaskService;
+import com.helloai.core.task.service.TaskService;
 import com.helloai.core.task.service.TaskTimelineService;
 import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RLock;
@@ -116,6 +118,18 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
     private static final String INCONCLUSIVE_REASON_EVIDENCE_UNAVAILABLE = "review_evidence_unavailable";
 
     /**
+     * 判定不可采信：通过侧视觉证据不可得（`VU-6b`）——受审产物含图片但 reviewer 看不到，
+     * 判定却是通过。
+     *
+     * <p><b>为什么不复用 {@link #INCONCLUSIVE_REASON_EVIDENCE_UNAVAILABLE}</b>：两者处置方向相反。
+     * 前者是「平台把证据截断了」⇒ 补证据即可（返工/补注入）；本条是「这个 reviewer 看不了这类
+     * 证据」⇒ 换执行者或人工看图。合成一个原因码之后，日志里只剩「证据不可得」，
+     * 排障的人会去补证据，而真正该做的是换个能看图的 reviewer。</p>
+     */
+    private static final String INCONCLUSIVE_REASON_VISUAL_EVIDENCE_UNAVAILABLE =
+            "review_visual_evidence_unavailable";
+
+    /**
      * 评审侧写入的 manualIntervention 原因白名单：复核出口（通过/驳回）落库前清理，
      * 避免「标记仍显示等待人工」与「平台已自动接手」自相矛盾。
      *
@@ -124,6 +138,7 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
      */
     private static final Set<String> REVIEW_SIDE_MARKS = Set.of(
             INCONCLUSIVE_REASON_VERDICT_INVALID, INCONCLUSIVE_REASON_EVIDENCE_UNAVAILABLE,
+            INCONCLUSIVE_REASON_VISUAL_EVIDENCE_UNAVAILABLE,
             "reviewer_score_inconsistent", "reviewer_disagreement");
 
     private final SubTaskService subTaskService;
@@ -153,6 +168,17 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
     private final AgentEventRecorder agentEventRecorder;
     /** RM12（B4 Quality Gate 泛化）：重复失败判定闸门（判定收口；事件/死信处置仍在本类）。 */
     private final RepeatedFailureGate repeatedFailureGate;
+    /** `GT-8`/`GT-12B`：审核通过后的合并 + 发布唯一出口（失败挂人工标记，不阻断审核结论）。 */
+    private final GitBoundarySyncService gitBoundarySyncService;
+
+    /**
+     * `GT-6`：审计基线（{@code task.context.gitAuditBase}）的写回通道。
+     *
+     * <p><b>为什么要在这里注入 task 域服务</b>：审计基线属 {@code task.context}，写它必须走
+     * task 域的入口（CODE_STYLE §7.1 跨域禁直捅 Mapper）。依赖方向 {@code review(1) > task(2)}
+     * 允许本域依赖 task 域；`SubTaskService` 本来就来自同一域。</p>
+     */
+    private final TaskService taskService;
 
     /**
      * 显式全参构造器（绕开 Lombok {@code @RequiredArgsConstructor} 在
@@ -176,7 +202,9 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
                                     AgentQualityProfileService agentQualityProfileService,
                                     @Qualifier("reviewDualExecutor") Executor reviewDualExecutor,
                                     AgentEventRecorder agentEventRecorder,
-                                    RepeatedFailureGate repeatedFailureGate) {
+                                    RepeatedFailureGate repeatedFailureGate,
+                                GitBoundarySyncService gitBoundarySyncService,
+                                TaskService taskService) {
         this.subTaskService = subTaskService;
         this.agentService = agentService;
         this.reviewExecutionEngine = reviewExecutionEngine;
@@ -195,6 +223,8 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
         this.reviewDualExecutor = reviewDualExecutor;
         this.agentEventRecorder = agentEventRecorder;
         this.repeatedFailureGate = repeatedFailureGate;
+        this.gitBoundarySyncService = gitBoundarySyncService;
+        this.taskService = taskService;
     }
 
     /** AFTER_COMMIT 异步监听：结果回报事务提交后触发自动核验。 */
@@ -391,6 +421,12 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
 
         // REVIEW_STARTED（Run 级事件 turn=0/step=0）。
         // 已过返工上限/能力预检/证据硬检查，正式进入核验；审核者此刻尚未选出，agentId 留空
+        // ★GT-12A：核验之前必须把平台工作区前进到远端任务分支。
+        // 外部 agent 的提交只在远端、平台侧无副本；缺这一步时 reviewer 看到的是旧基线，
+        // 结论会是「一行没改 / 这条没做」——看起来完全像 agent 没干活，且不报错，极难归因。
+        // 前进失败（工作区脏 / 远端不可达）不在此阻断核验：那会把「代码没取回来」
+        // 变成「核验没跑」，而后者更难发现。此处只记事件，让时间线上明确显示基线未刷新。
+        advanceWorkspaceQuietly(subTask.taskId(), subTaskId, submitterId);
         try {
             agentEventRecorder.record(
                     AgentEventContextResolver.resolveRunId(subTask.taskId()),
@@ -489,6 +525,10 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
         if (Boolean.TRUE.equals(verdict.getPass())) {
             clearReviewSideMark(subTask);
             subTaskService.complete(subTaskId);
+            // ★GT-8 + GT-12B 的唯一闸门：DONE 已落库，此刻才允许把执行者分支合进任务分支并发布。
+            // 顺序不可颠倒、也不能前移到「执行方说做完了」——那会让未过审代码立刻进
+            // helloai/t{taskId} 并被推上远端，下游 agent clone 即得，审核退化成事后追认，且不报错。
+            syncGitBoundary(subTask, reviewer.id());
             recordAutoReviewQuietly(subTask, reviewer.id(), ReviewResult.APPROVED, verdict);
             taskTimelineService.recordEvent(subTask.taskId(), subTaskId,
                     TimelineEventCode.SUB_TASK_AUTO_REVIEW_PASSED.code(), AgentRole.REVIEWER, reviewer.id(),
@@ -509,11 +549,107 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
     }
 
     /**
+     * `GT-12A`：核验前把平台工作区前进到远端任务分支（best-effort，不阻断核验）。
+     *
+     * <p><b>为什么失败只记事件、不 return</b>：核验本身对「代码是旧的」这件事是<b>无感</b>的——
+     * 它会照常给出结论，只是结论基于旧代码。若这里 return，症状从「结论基于旧代码」变成
+     * 「核验根本没跑、子任务停在 REVIEW」，后者更难归因，也更容易被误当成平台卡死。
+     * 故失败必须留下<b>一条能被看见的事件</b>（含原因），让读时间线的人知道这份结论的基线没刷新。</p>
+     *
+     * <p><b>为什么必须是同步调用</b>：核验读工作区就在接下来几行；异步前进等于让核验与
+     * 「工作区正在被改写」并发，而 {@code WorktreeSnapshot} 读到的是中间态（`GT-0` ② 已证：
+     * 那份快照看起来完全合法，只是偏短）。</p>
+     *
+     * <p><b>★前进成功后必须把新 HEAD 记成审计基线（`GT-6`）</b>：审计工具的 {@code base}
+     * 留空时取 {@code HEAD}，而 {@code HEAD} 会在下一个子任务合进来后前移——那时再算
+     * 「相对 HEAD 的改动」，得到的是<b>本子任务的提交被当成基线</b>、差异恒为空（看起来像
+     * 「一行没改」）。记账值冻结在前进那一刻，才是 reviewer 真正看到的那份代码。
+     * 写回走 {@code updateContextInNewTx}（该入口的注释写明「审计写点专用」）：
+     * 基线是审计数据，不该随核验事务回滚。</p>
+     */
+    private void advanceWorkspaceQuietly(Long taskId, Long subTaskId, Long submitterAgentId) {
+        try {
+            GitBoundarySyncService.Result advanced = gitBoundarySyncService.fastForwardWorkspace(taskId);
+            if (advanced.ok() || advanced.outcome() == GitBoundarySyncService.Outcome.NOTHING_TO_SYNC) {
+                recordAuditBase(taskId, subTaskId, advanced);
+                return;
+            }
+            log.warn("核验前工作区前进未完成（核验将基于当前工作区，可能是旧基线）: "
+                    + "taskId={}, subTaskId={}, outcome={}, msg={}",
+                    taskId, subTaskId, advanced.outcome(), advanced.message());
+            taskTimelineService.recordEvent(taskId, subTaskId,
+                    TimelineEventCode.GIT_WORKSPACE_ADVANCE_FAILED.code(), AgentRole.SYSTEM, submitterAgentId,
+                    Map.of("reason", advanced.message() == null ? "" : advanced.message(),
+                            "outcome", advanced.outcome().name()));
+        } catch (Exception e) {
+            log.warn("核验前工作区前进异常（核验继续，但基线可能未刷新）: taskId={}, subTaskId={}, err={}",
+                    taskId, subTaskId, e.toString());
+        }
+    }
+
+    /**
+     * 把前进后的任务分支 tip 记成审计基线（`GT-6`）。
+     *
+     * <p><b>为什么只写非空 sha</b>：{@code NOTHING_TO_SYNC} 时 {@code headSha} 为空
+     * （一个子任务都还没合过）。写一个空值进去会把「尚无基线」变成「基线为空串」，
+     * 而 {@code resolveAuditBase} 对空串的处理是「回落取分支 tip」——两者行为恰好一致，
+     * 但库里多出一条没有信息量的记录，排障时会误以为「记过基线了」。</p>
+     *
+     * <p><b>失败只 warn</b>：基线没记上，退化为「按任务分支 tip 算」，后果是多算别人的改动，
+     * 而不是核验跑不起来。让一次写库失败阻断核验，属于把小问题放大成大问题。</p>
+     */
+    private void recordAuditBase(Long taskId, Long subTaskId, GitBoundarySyncService.Result advanced) {
+        String headSha = advanced.headSha();
+        if (taskId == null || headSha == null || headSha.isBlank()) {
+            return;
+        }
+        try {
+            taskService.updateContextInNewTx(taskId, Map.of(GitBoundarySyncService.KEY_AUDIT_BASE, headSha));
+        } catch (Exception e) {
+            log.warn("审计基线写回失败（核验继续，审计将回落到任务分支 tip）: "
+                    + "taskId={}, subTaskId={}, head={}, err={}", taskId, subTaskId, headSha, e.toString());
+        }
+    }
+
+    /**
+     * 审核通过后的 git 边界收口（`GT-8` 合并 + `GT-12B` 发布）。
+     *
+     * <p><b>为什么在 {@code complete()} 之后立刻做，而不是发事件异步做</b>：下游解锁
+     * （{@code SubTaskCompletedListener}）是 {@code AFTER_COMMIT} 的 {@code @Async}，
+     * 它会在下一个子任务派发时 clone/前进工作区。合并若也异步排在同一队列里，两者抵达顺序
+     * <b>不确定</b>——下游可能先拿到「还没合入上一个子任务产出」的任务分支，而这种时序错
+     * 只表现为「改动看起来少了」，不报错。同步做在最前，让顺序成为确定的。</p>
+     *
+     * <p><b>失败不阻断审核结论</b>：合并/发布失败是「交付之后的搬运问题」，不是「审核没通过」。
+     * 把异常抛出去会让调用方以为审核失败（或整轮事务回滚），而审核其实已经通过了。
+     * 故失败一律就地消化为人工标记（带「任务分支当前不含本子任务的提交」这句人话）。</p>
+     */
+    private void syncGitBoundary(SubTaskView subTask, Long reviewerAgentId) {
+        try {
+            GitBoundarySyncService.Result result =
+                    gitBoundarySyncService.onSubTaskApproved(subTask.id());
+            if (!result.ok()) {
+                log.warn("git 边界收口未完成（审核结论不变，已挂人工标记）: subTaskId={}, outcome={}, msg={}",
+                        subTask.id(), result.outcome(), result.message());
+            }
+        } catch (Exception e) {
+            // 兜底：git 链路任何未预期异常都不许冒泡到审核链路（否则「审核通过」会变成一次失败）
+            log.warn("git 边界收口异常（审核结论不变）: subTaskId={}, reviewerAgentId={}, err={}",
+                    subTask.id(), reviewerAgentId, e.toString());
+        }
+    }
+
+    /**
      * `RV-2` 不可判定处置：落 {@code INCONCLUSIVE} + 停 REVIEW 转人工，**不调用 {@code rework()}**
      * （因此不消耗返工预算）。
      *
-     * <p>触发条件由 {@link ReviewExecutionEngine} 的静态校验给出（当前唯一 BLOCK：
-     * 驳回却给满分）。与既有 {@code reviewer_score_inconsistent}（pass=true 且 score&lt;3）互补：
+     * <p>触发条件由 {@link ReviewExecutionEngine} 的静态校验给出，当前三种 BLOCK：
+     * ① 驳回却给满分（{@code review_verdict_invalid}）；② 驳回侧证据不可得
+     * （{@code review_evidence_unavailable}）；③ <b>通过侧视觉证据不可得</b>
+     * （{@code review_visual_evidence_unavailable}，`VU-6b`——产物含图片但 reviewer 看不到）。
+     * 三者都落到「不返工、转人工」，但<b>原因码分开</b>：处置方向不同（补证据 / 换 reviewer /
+     * 直接裁决），合成一个码会让排障的人做错动作。与既有
+     * {@code reviewer_score_inconsistent}（pass=true 且 score&lt;3）互补：
      * 那条不改状态只转人工，缺少一条可统计的结论；本项把「判定不可采信」本身落成三态之一。</p>
      */
     private void markInconclusive(SubTaskView subTask, Long reviewerAgentId, ReviewChannel channel,
@@ -528,9 +664,7 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
                     return item;
                 })
                 .toList();
-        String reason = outcome.blockFindings().stream()
-                .anyMatch(f -> ReviewEvidenceUnavailability.CODE.equals(f.code()))
-                ? INCONCLUSIVE_REASON_EVIDENCE_UNAVAILABLE : INCONCLUSIVE_REASON_VERDICT_INVALID;
+        String reason = resolveInconclusiveReason(outcome.blockFindings());
         Map<String, Object> extra = new HashMap<>();
         extra.put("channel", channel != null ? channel.name() : "");
         extra.put("reviewerAgentId", reviewerAgentId);
@@ -545,9 +679,14 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
                 VerdictParser.safeMap("channel", channel != null ? channel.name() : null,
                         "score", verdict.getScore(), "findings", items,
                         "reason", reason));
-        String cause = INCONCLUSIVE_REASON_EVIDENCE_UNAVAILABLE.equals(reason)
-                ? "平台证据不可得（附件被截断/不可读）导致无法独立复核"
-                : "静态校验命中 " + items.size() + " 条阻断项";
+        String cause = switch (reason) {
+            case INCONCLUSIVE_REASON_EVIDENCE_UNAVAILABLE ->
+                    "平台证据不可得（附件被截断/不可读）导致无法独立复核";
+            case INCONCLUSIVE_REASON_VISUAL_EVIDENCE_UNAVAILABLE ->
+                    "受审产物含图片，但本次 reviewer 不具备图片理解能力 ⇒ 视觉证据未被核验，"
+                            + "不能据此判通过（换能看图的 reviewer 重核，或人工看图裁决）";
+            default -> "静态校验命中 " + items.size() + " 条阻断项";
+        };
         recordReviewSkipConversation(subTaskId, reviewerAgentId,
                 "核验判定不可信（reason=" + reason + "）：" + cause
                         + "；已落 INCONCLUSIVE，子任务停留 REVIEW 等待人工裁决。"
@@ -555,6 +694,29 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
                 TimelineEventCode.SUBTASK_REVIEW_INCONCLUSIVE.code());
         log.warn("核验判定不可采信，落 INCONCLUSIVE 转人工: subTaskId={}, reviewerAgentId={}, reason={}, blocks={}",
                 subTaskId, reviewerAgentId, reason, items.size());
+    }
+
+    /**
+     * 不可采信原因映射（`RV-2` / `VU-6b`）：BLOCK code → 人工介入原因码，无匹配回落判定校验。
+     *
+     * <p><b>为什么抽成方法而不是继续用三目</b>：本轮从两档变三档，三目再嵌一层就成了
+     * 「任一档漏写 ⇒ 静默落到默认档」，而默认档（判定校验）本身看起来完全合理，
+     * 事后没人能发现一条视觉类不可采信被记成了判定矛盾。改成短路查表后，加一种原因只加一行，
+     * 各分支同层，漏写肉眼可见。</p>
+     *
+     * <p>视觉与驳回两个 code <b>互斥</b>（一个只在 {@code pass=true} 产出、一个只在
+     * {@code pass=false}），故遍历顺序不构成优先级语义，不额外定义先后。</p>
+     */
+    private static String resolveInconclusiveReason(List<ReviewVerdictValidator.Finding> blocks) {
+        for (ReviewVerdictValidator.Finding finding : blocks) {
+            if (ReviewEvidenceUnavailability.VISUAL_UNAVAILABLE.equals(finding.code())) {
+                return INCONCLUSIVE_REASON_VISUAL_EVIDENCE_UNAVAILABLE;
+            }
+            if (ReviewEvidenceUnavailability.CODE.equals(finding.code())) {
+                return INCONCLUSIVE_REASON_EVIDENCE_UNAVAILABLE;
+            }
+        }
+        return INCONCLUSIVE_REASON_VERDICT_INVALID;
     }
 
     /**

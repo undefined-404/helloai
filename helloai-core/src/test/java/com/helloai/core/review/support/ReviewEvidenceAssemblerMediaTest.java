@@ -90,6 +90,7 @@ class ReviewEvidenceAssemblerMediaTest {
 
             assertThat(content.mediaVisibility()).isEmpty();
             assertThat(content.mediaRefs()).isEmpty();
+            assertThat(content.unviewableImageCount()).isZero();
         }
 
         @Test
@@ -110,10 +111,11 @@ class ReviewEvidenceAssemblerMediaTest {
                     .contains("ui.png")
                     .contains("随本条消息一并提供")
                     .doesNotContain("无法查看");
+            assertThat(content.unviewableImageCount()).isZero();
         }
 
         @Test
-        @DisplayName("③ 有图片但模型看不到 ⇒ 引用空表 + 保留「无法查看、从严核验」")
+        @DisplayName("③ 有图片但模型看不到 ⇒ 引用空表 + 明确「本平台不提供看图」+ 交代平台兜底")
         void imageWithoutVisionKeepsStrictNote() {
             when(attachmentService.listActiveViews(any()))
                     .thenReturn(List.of(imageAttachment(9L, "ui.png", "image/png")));
@@ -122,10 +124,14 @@ class ReviewEvidenceAssemblerMediaTest {
                     assembler.buildEvidenceContent(subTask(), false);
 
             assertThat(content.mediaRefs()).isEmpty();
+            // ★这是 `VU-6b` 的关键：空引用表不再二义——「有图但没送」由计数显式表达
+            assertThat(content.unviewableImageCount()).isEqualTo(1);
             assertThat(content.mediaVisibility())
                     .contains("ui.png")
-                    .contains("无法查看")
-                    .contains("从严核验")
+                    .contains("不具备图片理解能力")
+                    .contains("本平台当前链路不提供看图能力")
+                    .contains("无法随消息提供")
+                    .contains("INCONCLUSIVE")
                     .doesNotContain("一并提供");
         }
 
@@ -143,6 +149,8 @@ class ReviewEvidenceAssemblerMediaTest {
                     .contains("call.mp3")
                     .contains("没有可随消息提供的图片")
                     .doesNotContain("你可以直接查看图片内容");
+            // 音频本就不在视觉通道内 ⇒ 不构成「视觉证据不可得」，不得因此拦通过
+            assertThat(content.unviewableImageCount()).isZero();
         }
 
         @Test
@@ -154,7 +162,26 @@ class ReviewEvidenceAssemblerMediaTest {
             ReviewEvidenceAssembler.EvidenceContent content = assembler.buildEvidenceContent(subTask());
 
             assertThat(content.mediaRefs()).isEmpty();
-            assertThat(content.mediaVisibility()).contains("无法查看");
+            assertThat(content.mediaVisibility()).contains("无法随消息提供");
+            assertThat(content.unviewableImageCount()).isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("⑧ 多图 + 音频混合且看不到 ⇒ 计数只数图片，不把音频算成视觉证据")
+        void unviewableCountsImagesOnly() {
+            when(attachmentService.listActiveViews(any()))
+                    .thenReturn(List.of(
+                            imageAttachment(9L, "ui.png", "image/png"),
+                            imageAttachment(10L, "flow.jpg", "image/jpeg"),
+                            new AttachmentView(11L, "call.mp3", "audio", "audio/mpeg", 2048L, true),
+                            textAttachment()));
+
+            ReviewEvidenceAssembler.EvidenceContent content =
+                    assembler.buildEvidenceContent(subTask(), false);
+
+            assertThat(content.mediaRefs()).isEmpty();
+            assertThat(content.unviewableImageCount()).isEqualTo(2);
+            assertThat(content.mediaVisibility()).contains("2 张图片无法随消息提供");
         }
     }
 

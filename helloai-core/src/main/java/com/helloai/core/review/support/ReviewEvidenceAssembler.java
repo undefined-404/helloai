@@ -64,14 +64,22 @@ public class ReviewEvidenceAssembler {
      * 的产物（判据 32）：分开算就会出现「说明说已带来图、实际一张没送」或反过来的自相矛盾，
      * 而那种矛盾在 prompt 里完全看不出来。</p>
      *
+     * <p><b>`VU-6b` 增设 {@link #unviewableImageCount}</b>：`mediaRefs` 为空是<b>二义</b>的——
+     * 「本来就没有图」与「有图但本次看不到」在空表上完全一样，下游（判定侧）无从区分。
+     * 前者无需任何处置，后者必须让「通过」失效（否则就是「无视觉能力却判视觉类通过」）。
+     * 故把「存在但没送出去的可内联图片数」单独显式表达，而不是让消费方去猜空表的意思。</p>
+     *
      * @param attachmentContent 注入正文（按族配额截断；`VU-2` 起<b>不再</b>含媒体说明）
      * @param evidenceLedger    注入台账（与正文同一次分配循环产出）
      * @param mechanicalCheck   表格类机械预检结论（无表格附件时为空串）
      * @param mediaVisibility   媒体可见性说明（无媒体附件时为空串）
      * @param mediaRefs         随证据送模型的图片引用（无图时为空表，绝不为 {@code null}）
+     * @param unviewableImageCount 本次子任务里有、但<b>没有</b>随消息送出的可内联图片数
+     *                             （{@code > 0} ⇒ reviewer 客观上缺了一半证据，判定侧据此拦「通过」）
      */
     public record EvidenceContent(String attachmentContent, String evidenceLedger, String mechanicalCheck,
-                                  String mediaVisibility, List<MediaRef> mediaRefs) {
+                                  String mediaVisibility, List<MediaRef> mediaRefs,
+                                  int unviewableImageCount) {
 
         public EvidenceContent {
             attachmentContent = attachmentContent == null ? "" : attachmentContent;
@@ -79,22 +87,31 @@ public class ReviewEvidenceAssembler {
             mechanicalCheck = mechanicalCheck == null ? "" : mechanicalCheck;
             mediaVisibility = mediaVisibility == null ? "" : mediaVisibility;
             mediaRefs = mediaRefs == null ? List.of() : List.copyOf(mediaRefs);
+            unviewableImageCount = Math.max(unviewableImageCount, 0);
         }
 
         /** 兼容构造：`VU-2` 之前的调用点（无媒体语义，行为与改造前一致）。 */
         public EvidenceContent(String attachmentContent, String evidenceLedger, String mechanicalCheck) {
-            this(attachmentContent, evidenceLedger, mechanicalCheck, "", List.of());
+            this(attachmentContent, evidenceLedger, mechanicalCheck, "", List.of(), 0);
+        }
+
+        /** 兼容构造：`VU-2` 的五参调用点（不区分「有图但看不到」，保守视为 0）。 */
+        public EvidenceContent(String attachmentContent, String evidenceLedger, String mechanicalCheck,
+                               String mediaVisibility, List<MediaRef> mediaRefs) {
+            this(attachmentContent, evidenceLedger, mechanicalCheck, mediaVisibility, mediaRefs, 0);
         }
     }
 
     /**
-     * 媒体作用域装配结果：说明文本 + 图片引用，<b>一次判定产出</b>（`VU-2` / 判据 32）。
+     * 媒体作用域装配结果：说明文本 + 图片引用 + <b>看不到的图片数</b>，一次判定产出
+     * （`VU-2` / `VU-6b` / 判据 32）。
      *
-     * @param note 注入「随证据提供的图片」段的说明（空串 = 本提交无媒体附件）
-     * @param refs 送模型的图片引用（空表 = 不送图）
+     * @param note              注入「随证据提供的图片」段的说明（空串 = 本提交无媒体附件）
+     * @param refs              送模型的图片引用（空表 = 不送图）
+     * @param unviewableImages  有可内联图片但本次不送的数量（`> 0` ⇒ 判定侧必须拦「通过」）
      */
-    private record MediaScope(String note, List<MediaRef> refs) {
-        static final MediaScope EMPTY = new MediaScope("", List.of());
+    private record MediaScope(String note, List<MediaRef> refs, int unviewableImages) {
+        static final MediaScope EMPTY = new MediaScope("", List.of(), 0);
     }
 
     /** 显式全参构造器（绕开 Lombok {@code @RequiredArgsConstructor} 在 IDE 增量编译里漏抓新增
@@ -233,7 +250,9 @@ public class ReviewEvidenceAssembler {
                 text(frozen.get("verificationSignal")), text(frozen.get("selfReviewSignal")),
                 text(frozen.get("mechanicalCheck")), text(frozen.get("evidenceLedger")),
                 // `VU-2` 之前冻结的历史快照无此键 ⇒ text(null) = ""，复判 prompt 与旧行为一致
-                text(frozen.get("mediaVisibility")));
+                text(frozen.get("mediaVisibility")),
+                // `GT-6`② 之前冻结的历史快照同样无此键 ⇒ 空串，复判按「无该事实段」处理
+                text(frozen.get("testDimensionSignal")));
     }
 
     private Map<String, Object> freezeEvidence(SubTaskView subTask, ReviewEvidenceView evidence) {
@@ -259,6 +278,9 @@ public class ReviewEvidenceAssembler {
         // `VU-2`：媒体说明随证据冻结——复判重放的是「原判看到的措辞」，
         // 若复判时现算，模型能力或附件一变就会出现「同一份证据、两种说法」
         frozen.put("mediaVisibility", evidence.mediaVisibility());
+        // `GT-6`②：测试维度事实随证据冻结——同 `mediaVisibility` 的理由，
+        // 复判重放的是「原判看到的措辞」；现算会因交付物文本被改写而说法不一
+        frozen.put("testDimensionSignal", evidence.testDimensionSignal());
         frozen.put("chars", chars);
         return frozen;
     }
@@ -337,7 +359,7 @@ public class ReviewEvidenceAssembler {
         MediaScope media = resolveMediaScope(all, mediaVisible);
         if (!dispatchProperties.isAttachmentContentEnabled()) {
             return new EvidenceContent("（附件内容注入已关闭，仅见清单）",
-                    ReviewEvidenceLedger.render(List.of(), 0), "", media.note(), media.refs());
+                    ReviewEvidenceLedger.render(List.of(), 0), "", media.note(), media.refs(), media.unviewableImages());
         }
         List<AttachmentView> ordered = priorityOrder(all);
         Map<Long, String> contents = new HashMap<>();
@@ -361,7 +383,7 @@ public class ReviewEvidenceAssembler {
             String text = ordered.isEmpty()
                     ? "（无物化附件）" : "（无平台可直读附件，无法核对文件正文）";
             return new EvidenceContent(text, ledgerForNoContent(ordered), mechanicalCheck,
-                    media.note(), media.refs());
+                    media.note(), media.refs(), media.unviewableImages());
         }
 
         Map<Long, Integer> shown = allocate(textFiles, contents);
@@ -438,7 +460,7 @@ public class ReviewEvidenceAssembler {
         String attachmentContent = sb.toString().trim();
         return new EvidenceContent(attachmentContent,
                 ReviewEvidenceLedger.render(entries, totalShown), mechanicalCheck,
-                media.note(), media.refs());
+                media.note(), media.refs(), media.unviewableImages());
     }
 
     /**
@@ -754,21 +776,37 @@ public class ReviewEvidenceAssembler {
                 .map(att -> att.fileName() == null ? "unknown" : att.fileName())
                 .collect(Collectors.joining("、"));
         String head = "本提交含 " + media.size() + " 个媒体附件（" + names + "）。";
-        if (!mediaVisible) {
-            return new MediaScope(head + "当前核验链路无法查看其原始内容；"
-                    + "与之相关的文字声称请从严核验、评分保守。", List.of());
-        }
-        List<MediaRef> refs = media.stream()
+        // `VU-6b`：先算出「有多少张图本来是能随消息送的」——这个数在看不到图的分支要原样带走，
+        // 因为下游要靠它区分「本来没图」与「有图但没送」。判据与 refs 分支同源（同一 stream 谓词），
+        // 不另写一份扩展名表：两处各判一套，漂移那天就是「计数说有 2 张、实际送了 3 张」。
+        List<AttachmentView> inlineImages = media.stream()
                 .filter(att -> AttachmentMediaAssembler.isInlineImage(att.mimeType(), att.fileName()))
+                .toList();
+        if (!mediaVisible) {
+            // 措辞订正（`VU-6b`）：原写「请从严核验、评分保守」——那是**让模型主观保守**，
+            // 而能力缺失是**平台的客观事实**。光靠叮嘱，模型完全可能照样判通过（真机已见：
+            // text-only reviewer 看不到编号，仍给出偏宽评分）。故这里如实交代后果，
+            // 并把「拦通过」这件事交给确定性代码，不指望模型自觉。
+            return new MediaScope(head
+                    + "本次核验所用模型不具备图片理解能力（本平台当前链路不提供看图能力，不是偶发失败），"
+                    + "故其中 " + inlineImages.size() + " 张图片无法随消息提供；"
+                    + "与图片内容相关的验收点应判 not_verifiable。"
+                    + "注意：若本轮仍判通过，平台会按「视觉证据不可得」落 INCONCLUSIVE 转人工——"
+                    + "这是「关键证据没被核验过」的客观结论，与评分高低无关。",
+                    List.of(), inlineImages.size());
+        }
+        if (inlineImages.isEmpty()) {
+            // 只有音频/视频：它们本就不在视觉通道内（当前模型能力面只声明文本+图片），
+            // 不构成「视觉证据缺失」，故 unviewable 计 0。音频/视频的核验边界归 `VU-7` 成本面。
+            return new MediaScope(head + "其中没有可随消息提供的图片（当前链路只支持图片输入，"
+                    + "音频/视频不随消息发送）；相关声称按「未提供可核证据」从严判定。", List.of(), 0);
+        }
+        List<MediaRef> refs = inlineImages.stream()
                 .map(att -> MediaRef.ofTaskAttachment(att.id(), att.fileName(), att.mimeType(), att.fileSize()))
                 .toList();
-        if (refs.isEmpty()) {
-            return new MediaScope(head + "其中没有可随消息提供的图片（当前链路只支持图片输入，"
-                    + "音频/视频不随消息发送）；相关声称按「未提供可核证据」从严判定。", List.of());
-        }
         return new MediaScope(head + "平台已把其中 " + refs.size()
                 + " 张图片作为多模态输入随本条消息一并提供，你可以直接查看图片内容，"
-                + "不需要用任何工具读取。", refs);
+                + "不需要用任何工具读取。", refs, 0);
     }
 
     /**

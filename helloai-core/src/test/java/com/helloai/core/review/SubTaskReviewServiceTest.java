@@ -29,6 +29,7 @@ import com.helloai.core.agent.service.AgentService;
 import com.helloai.core.agent.quality.service.AgentQualityProfileService;
 import com.helloai.core.agent.service.ConversationService;
 import com.helloai.core.agent.support.ImageInputCapabilityPolicy;
+import com.helloai.core.agent.runtime.git.GitBoundarySyncService;
 import com.helloai.core.task.port.AttachmentView;
 import com.helloai.core.task.service.AttachmentService;
 import com.helloai.core.task.port.SubTaskView;
@@ -136,6 +137,26 @@ class SubTaskReviewServiceTest {
     @Mock
     private ReviewLockTtlResolver reviewLockTtlResolver;
 
+    /**
+     * `GT-8` + `GT-12B`：自动核验通过后的边界收口（合并 + 发布）。
+     *
+     * <p>默认返回 {@code NOT_GIT_TASK}（非 git 任务在真实链路上就是这个形态）；
+     * 这样 {@code advanceWorkspaceQuietly} / {@code syncGitBoundary} 都会安静跳过，
+     * 不影响本套件要测的判定与状态流转。</p>
+     */
+    @Mock
+    private GitBoundarySyncService gitBoundarySyncService;
+
+    /**
+     * `GT-6`：前进成功后把新 HEAD 写 {@code task.context.gitAuditBase}
+     * （走 {@code updateContextInNewTx}，审计写点专用）。
+     *
+     * <p>review 域注入 {@code TaskService} 属 `review(1) > task(2)` <b>顺向合法</b>，
+     * 不为对称而再套一层端口。</p>
+     */
+    @Mock
+    private com.helloai.core.task.service.TaskService taskService;
+
     private SubTaskReviewService reviewService;
 
     @BeforeEach
@@ -183,7 +204,8 @@ class SubTaskReviewServiceTest {
                 new ReviewEvidenceAssembler(attachmentService, dispatchProperties),
                 new VerdictParser(new ObjectMapper()),
                 reviewerPicker, reviewProperties, agentQualityProfileService, executor, agentEventRecorder,
-                new RepeatedFailureGate(dispatchProperties));
+                new RepeatedFailureGate(dispatchProperties),
+                gitBoundarySyncService, taskService);
     }
 
     private SubTaskView reviewSubTask() {
@@ -412,9 +434,32 @@ class SubTaskReviewServiceTest {
     }
 
     @Test
+    @DisplayName("VU-6b: 产物含图片 + reviewer 无视觉能力 + 判通过 → INCONCLUSIVE（原因码与驳回侧区分）")
+    void shouldMarkInconclusiveWhenVisualEvidenceUnavailable() {
+        when(subTaskService.getView(SUB_TASK_ID)).thenReturn(reviewSubTask());
+        // 产物就是一张图（`attachment` 是产物表）：平台读不出文本，而 reviewer 判定为不支持看图
+        // ⇒ 证据装配给出 unviewableImageCount=1
+        when(attachmentService.listActiveViews(any())).thenReturn(List.of(
+                new AttachmentView(31L, "ui.png", "image", "image/png", 1024L, true)));
+        when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class)))
+                .thenReturn(AgentResult.success(
+                        "{\"pass\": true, \"score\": 4, \"comment\": \"看起来没问题\"}", "stop", "llm", 100));
+
+        reviewService.reviewSubTask(SUB_TASK_ID, EXECUTOR_ID);
+
+        verify(subTaskService, never()).rework(anyLong(), any());
+        verify(subTaskService, never()).complete(anyLong());
+        // ★原因码必须是视觉专属那一档：落到 review_verdict_invalid / review_evidence_unavailable
+        // 都会让排障的人朝「判定矛盾」或「补证据」方向去做，而正确动作是换能看图的 reviewer
+        verify(subTaskService).markManualIntervention(
+                eq(SUB_TASK_ID), eq("review_visual_evidence_unavailable"), anyMap());
+        verify(recordReviewService).recordAutoReview(
+                eq(SUB_TASK_ID), eq(9L), eq(ReviewResult.INCONCLUSIVE), eq(4), any(), any(), any(), any());
+    }
+
+    @Test
     @DisplayName("RV-3: 通过判定漏一条验收点的覆盖声明 → 落 INCONCLUSIVE 并把 coverage 原样落库")
     void shouldMarkInconclusiveWhenCoverageMissesAcceptanceItem() {
-        // 本类用 mock 的 ReviewProperties（未打桩的开关默认 false），批评器开关须显式打开
         when(reviewProperties.isCoverageCriticEnabled()).thenReturn(true);
         // 两条验收点，coverage 只声明第一条：静态覆盖批评器判 BLOCK（漏判可发现）
         // context 带 lastExecution.output：无证据会被「跳过核验」分支提前截走，到不了批评器
@@ -1495,7 +1540,10 @@ class SubTaskReviewServiceTest {
         String prompt = captureReviewPrompt();
         assertThat(prompt).contains("走查正文内容");
         assertThat(prompt).contains("本提交含 1 个媒体附件（screenshot_01.png）");
-        assertThat(prompt).contains("当前核验链路无法查看其原始内容");
+        // `VU-6b` 文案订正：从「当前核验链路无法查看其原始内容 + 请从严」改为
+        // 「本平台当前链路不提供看图能力」+ 交代平台兜底（判通过会落 INCONCLUSIVE）
+        assertThat(prompt).contains("不具备图片理解能力");
+        assertThat(prompt).contains("无法随消息提供");
         // 二进制字节绝不按文本读取
         verify(attachmentService, never()).loadContent(602L);
     }

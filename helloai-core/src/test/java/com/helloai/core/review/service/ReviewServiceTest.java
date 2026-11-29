@@ -10,6 +10,7 @@ import com.helloai.core.agent.event.AgentEventRecorder;
 import com.helloai.core.agent.quality.QualityProfileUpdater;
 import com.helloai.core.agent.service.AgentService;
 import com.helloai.core.agent.service.ExecutionCommandService;
+import com.helloai.core.agent.runtime.git.GitBoundarySyncService;
 import com.helloai.core.task.port.SubTaskView;
 import com.helloai.core.task.service.SubTaskService;
 import com.helloai.core.agent.service.RewardService;
@@ -88,13 +89,28 @@ class ReviewServiceTest {
     @Mock
     private AgentEventRecorder agentEventRecorder;
 
+    /**
+     * `GT-8` + `GT-12B`：人工审核通过后的边界收口（合并 + 发布）。
+     *
+     * <p>本套件测的是「审核结论与状态流转」，不测 git 搬运（{@code GitBoundarySyncServiceTest}）。
+     * 用 mock 而非 null：{@code syncGitBoundary} 里会读返回值 {@code ok()}，
+     * 传 null 会变成 NPE 而不是「跳过 git」。默认让它返回「无事可做」——
+     * 这才是「非 git 任务」在真实链路上的形态。</p>
+     */
+    @Mock
+    private GitBoundarySyncService gitBoundarySyncService;
+
     private ReviewService reviewService;
 
     @BeforeEach
     void setUp() {
         reviewService = new ReviewServiceImpl(subTaskService, rewardService, agentService,
                 executionCommandService, taskTimelineService, agentEventRecorder,
-                qualityProfileUpdater, reviewRecheckLogMapper);
+                qualityProfileUpdater, reviewRecheckLogMapper, gitBoundarySyncService);
+        // 默认「非 git 任务」：边界收口什么都不做（真实链路上 task 没声明仓库时就是这个形态）
+        lenient().when(gitBoundarySyncService.onSubTaskApproved(any()))
+                .thenReturn(new GitBoundarySyncService.Result(
+                        GitBoundarySyncService.Outcome.NOT_GIT_TASK, "测试默认：非 git 任务", null, false));
         // createReview 内部 round 计数与 record 落库依赖父类 baseMapper；
         // lenient：校验失败路径（如 issues 为空）在 count 之前就返回，stub 不必然被消费
         ReflectionTestUtils.setField(reviewService, "baseMapper", reviewRecordMapper);

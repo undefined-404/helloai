@@ -71,9 +71,11 @@ public class ReviewExecutionEngine {
     /**
      * 单次核验结果（`RV-2`）：结构化判定 + 静态校验 findings。
      *
-     * <p>{@link #inconclusive()} 为 true 表示存在 {@code BLOCK} 级 finding（当前唯一来源是
-     * 「驳回却给满分」的逻辑矛盾）。调用方据此落 {@code INCONCLUSIVE}、停 REVIEW 转人工，
-     * 不得再按 pass/score 推进状态。静态校验开关关闭时 findings 恒空 ⇒ 行为回到改造前。</p>
+     * <p>{@link #inconclusive()} 为 true 表示存在 {@code BLOCK} 级 finding，当前三个来源：
+     * 判定自相矛盾（驳回却给满分）、驳回侧证据不可得、<b>通过侧视觉证据不可得</b>（`VU-6b`）。
+     * 调用方据此落 {@code INCONCLUSIVE}、停 REVIEW 转人工，不得再按 pass/score 推进状态。
+     * 静态校验开关关闭时「判定类」findings 全部归零，但<b>视觉证据不可得仍会产出</b>——
+     * 它是安全边界而非质量校验，不受该开关控制（见 {@code collectFindings} 的 javadoc）。</p>
      */
     public record ExecutionOutcome(SubTaskReviewService.ReviewVerdict verdict,
                                    List<ReviewVerdictValidator.Finding> findings) {
@@ -151,12 +153,21 @@ public class ReviewExecutionEngine {
         // 而不是「核验场景该用什么模型」——两者在本项目会因 provider 回落而分叉（不变量 I-2）。
         // 用短路写而不是 `reviewer == null ? null : ...`：后者会得出一个「可能为 null 的实参」，
         // 一旦将来有人再加同名重载就又是歧义（本类已因此撞过一次编译错）。
+        //
+        // `G-055` ①：**必须同时看 Agent 声明的能力位**。只判模型元数据时，
+        // `agent.capabilities.supportsImageUnderstanding` 是只写不读的死字段——
+        // 运营在注册时取消勾选「支持看图」，平台照旧把图送进 reviewer，声明毫无约束力。
+        // 两侧判据的分工：模型元数据答「provider 收不收图」（硬约束，拒收即 400），
+        // 能力位答「这个 Agent 被允许收图吗」（治理意图）⇒ 取 AND，任一不成立都不送图。
+        // 能力位本身已是「声明 AND 模型支持」的收敛结果（AgentController.convergeModalityCapabilities），
+        // 故此处与模型元数据再 AND 一次是幂等的，作用是把「声明被撤销」这一变化接进链路。
         boolean mediaVisible = reviewer != null
+                && reviewer.imageUnderstandable()
                 && imageInputCapabilityPolicy.supportsImageInputByModelType(reviewer.modelType());
         ReviewEvidenceAssembler.EvidenceContent content =
                 reviewEvidenceAssembler.buildEvidenceContent(subTask, mediaVisible);
         return execute(subTask, reviewer, channel, buildEvidenceView(subTask, content),
-                content.mediaRefs(), materializeEvidenceQuietly(subTask));
+                content.mediaRefs(), materializeEvidenceQuietly(subTask), content.unviewableImageCount());
     }
 
     /**
@@ -176,7 +187,11 @@ public class ReviewExecutionEngine {
             // `VU-2`：冻结复判**不送当前活的媒体**——与 F3「冻结路径不物化」同一条理由：
             // 复判重放的是原判冻结的文本证据，若同时把返工后的当前图片送进消息，
             // 模型就会「照着冻结文本判、眼里却看着新图」，漂移检测被活通道污染。
-            return execute(subTask, reviewer, channel, evidence, List.of(), null);
+            //
+            // `VU-6b`：冻结路径同样传 0 —— 复判重放的是**已发生过的判定**，当时能不能看图
+            // 已定格在冻结证据里；此刻再按当前 reviewer 的能力重判一次，会让同一条记录
+            // 因换了个 reviewer 就从「通过」变「不可采信」，那是把能力判定当成事后审计用。
+            return execute(subTask, reviewer, channel, evidence, List.of(), null, 0);
         }
         return execute(subTask, reviewer, channel);
     }
@@ -213,12 +228,16 @@ public class ReviewExecutionEngine {
                 renderSelfReviewSignal(subTask),
                 content.mechanicalCheck(),
                 content.evidenceLedger(),
-                content.mediaVisibility());
+                content.mediaVisibility(),
+                // `GT-6`②：前端交付物「无测试基建」是**平台事实**，由平台推、不由模型猜
+                // （与 verificationSignal / selfReviewSignal 同一条路）
+                ReviewTestDimensionSignal.render(subTask));
     }
 
     private ExecutionOutcome execute(SubTaskView subTask, AgentProfileSnapshot reviewer,
                                      ReviewChannel channel, ReviewEvidenceView evidence,
-                                     List<MediaRef> mediaRefs, String materializationNote) {
+                                     List<MediaRef> mediaRefs, String materializationNote,
+                                     int unviewableImages) {
         String prompt = renderPrompt(subTask, evidence);
         if (materializationNote != null && !materializationNote.isBlank()) {
             prompt = prompt + "\n" + materializationNote;
@@ -252,7 +271,7 @@ public class ReviewExecutionEngine {
         SubTaskReviewService.ReviewVerdict verdict = parsed.verdict();
         List<ReviewVerdictValidator.Finding> findings = collectFindings(
                 subTask, verdict, parsed.looseParse(), evidence.executionOutput(), evidence.attachmentContent(),
-                evidence.mechanicalCheck(), evidence.evidenceLedger());
+                evidence.mechanicalCheck(), evidence.evidenceLedger(), unviewableImages);
         recordVerdictFindings(subTask, reviewer.id(), channel, verdict, parsed.looseParse(), findings);
         return new ExecutionOutcome(verdict, findings);
     }
@@ -377,12 +396,31 @@ public class ReviewExecutionEngine {
      * 含不触发 {@code INCONCLUSIVE}）；{@code coverageCriticEnabled} 只关覆盖批评段；
      * {@code encodingDetectionEnabled} 独立于前两者——它只产 {@code WARN}，不影响判定，
      * 即使判定校验器关闭也应继续观测。</p>
+     *
+     * <p><b>★唯一不受 {@code verdictValidatorEnabled} 控制的项：视觉证据不可得</b>（`VU-6b`）。
+     * 前者关掉的是「判定质量校验」（模型自己判得对不对）；后者关掉的是「平台没把证据送到眼前
+     * 却放行」——那是安全边界，不是质量口径。**能用一个开关关掉的 fail-close 等于没设**，
+     * 而它被关掉的后果（无视觉能力却判视觉类通过）在 {@code review_record} 里完全看不出来。
+     * 故这一项写在开关之外，开关只影响「判得准不准」，不影响「能不能闭眼放行」。</p>
      */
     private List<ReviewVerdictValidator.Finding> collectFindings(
             SubTaskView subTask, SubTaskReviewService.ReviewVerdict verdict, boolean looseParse,
             String executionOutput, String attachmentContent,
-            String mechanicalCheck, String evidenceLedger) {
+            String mechanicalCheck, String evidenceLedger, int unviewableImages) {
         List<ReviewVerdictValidator.Finding> findings = new ArrayList<>();
+        // `VU-6b`（开关之外，见方法 javadoc）：有图却看不到 + 判通过 ⇒ BLOCK
+        ReviewVerdictValidator.Finding visual =
+                ReviewEvidenceUnavailability.visualUnavailable(verdict, unviewableImages);
+        if (visual != null) {
+            findings.add(visual);
+        }
+        // `GT-6`②：前端交付物判通过却通篇未提测试维度 ⇒ 标出（空集恒真，判据 9）
+        // 与 `VU-6b` 同理放在开关之外：这是「空集被当成通过」的 fail-open 形态，
+        // 不是可关的判定质量校验；能用一个开关关掉的 fail-close 等于没设。
+        ReviewVerdictValidator.Finding testDimension = ReviewTestDimensionSignal.check(subTask, verdict);
+        if (testDimension != null) {
+            findings.add(testDimension);
+        }
         if (reviewProperties.isVerdictValidatorEnabled()) {
             findings.addAll(ReviewVerdictValidator.validate(verdict, subTask.acceptance(), looseParse));
             if (reviewProperties.isCoverageCriticEnabled()) {
@@ -558,7 +596,11 @@ public class ReviewExecutionEngine {
                 // `VU-2`：无媒体附件时给一句明确的「没有图」，而不是留空——
                 // 留空会让模型把「本段为空」当成「平台忘了告诉我」，进而凭文件名猜图（不变量 I-4）
                 .replace("{{MEDIA_VISIBILITY}}", blankToPlaceholder(evidence.mediaVisibility(),
-                        "（本提交未附带图片附件）"));
+                        "（本提交未附带图片附件）"))
+                // `GT-6`②：非前端任务该段为空，给缺省文案而不是留空
+                // （留空会让模型把「本段为空」当成「平台忘了说」，与 `VU-2` I-4 同一个坑）
+                .replace("{{TEST_DIMENSION_SIGNAL}}", blankToPlaceholder(evidence.testDimensionSignal(),
+                        "（本次交付物非前端 / 界面类，测试维度按常规处理）"));
     }
 
     private static String blankToPlaceholder(String value, String placeholder) {

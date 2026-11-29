@@ -5,6 +5,7 @@ import com.helloai.core.review.service.SubTaskReviewService.ReviewVerdict;
 import com.helloai.core.review.support.ReviewVerdictValidator.Finding;
 import com.helloai.core.review.support.ReviewVerdictValidator.Severity;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -139,5 +140,44 @@ class ReviewEvidenceUnavailabilityTest {
 
         ReviewVerdict passed = verdict(true, coverage("not_verifiable", "id=99 name=ghost.csv"));
         assertThat(ReviewEvidenceUnavailability.unknownIds(passed, CLEAN_LEDGER)).isNull();
+    }
+
+    @Nested
+    @DisplayName("VU-6b 通过侧视觉证据不可得")
+    class VisualUnavailable {
+
+        @Test
+        @DisplayName("有图看不到 + 判通过 ⇒ BLOCK，code 与驳回侧区分开")
+        void passWithUnviewableImagesBlocks() throws Exception {
+            ReviewVerdict verdict = verdict(true, coverage("covered", "ui.png"));
+
+            Finding finding = ReviewEvidenceUnavailability.visualUnavailable(verdict, 2);
+
+            assertThat(finding).isNotNull();
+            assertThat(finding.severity()).isEqualTo(Severity.BLOCK);
+            // ★必须是独立 code：并入 evidence_unavailable_rejection 会让排障的人去「补证据」，
+            // 而本条该做的是「换一个能看图的 reviewer」
+            assertThat(finding.code()).isEqualTo(ReviewEvidenceUnavailability.VISUAL_UNAVAILABLE);
+            assertThat(finding.code()).isNotEqualTo(ReviewEvidenceUnavailability.CODE);
+            assertThat(finding.detail()).contains("2 张").contains("换具备图片理解能力的 reviewer");
+        }
+
+        @Test
+        @DisplayName("驳回侧不拦：明确驳回不得升级为不可采信（否则丢掉明确结论）")
+        void rejectionIsNotUpgraded() throws Exception {
+            ReviewVerdict verdict = verdict(false, coverage("not_verifiable", "ui.png"));
+
+            assertThat(ReviewEvidenceUnavailability.visualUnavailable(verdict, 2)).isNull();
+        }
+
+        @Test
+        @DisplayName("无不可见图 / 无判定 ⇒ 不拦（不能凭空造一条阻断）")
+        void nothingToBlockWhenNoUnviewableImages() throws Exception {
+            ReviewVerdict passed = verdict(true, coverage("covered", "ui.png"));
+
+            assertThat(ReviewEvidenceUnavailability.visualUnavailable(passed, 0)).isNull();
+            assertThat(ReviewEvidenceUnavailability.visualUnavailable(passed, -1)).isNull();
+            assertThat(ReviewEvidenceUnavailability.visualUnavailable(null, 3)).isNull();
+        }
     }
 }

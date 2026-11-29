@@ -72,6 +72,13 @@ class ReviewExecutionEngineTest {
     private ReviewEvidenceAssembler reviewEvidenceAssembler;
     private SubTaskService subTaskService;
     private ReviewEvidenceMaterializer evidenceMaterializer;
+    /**
+     * 图片输入能力判据（`VU-2`）。
+     *
+     * <p>提为字段而不是每次 {@code newEngine} 里现造 mock：`G-055` ① 起「能否看图」是
+     * <b>能力位 AND 模型元数据</b>两侧判据，用例必须能分别 stub 两者才不会把两处判定混成一个。</p>
+     */
+    private ImageInputCapabilityPolicy imageInputCapabilityPolicy;
 
     @BeforeEach
     void setUp() {
@@ -81,6 +88,7 @@ class ReviewExecutionEngineTest {
         reviewEvidenceAssembler = mock(ReviewEvidenceAssembler.class);
         subTaskService = mock(SubTaskService.class);
         evidenceMaterializer = mock(ReviewEvidenceMaterializer.class);
+        imageInputCapabilityPolicy = mock(ImageInputCapabilityPolicy.class);
         // 物化：默认「关闭」空结果，避免既有用例的 prompt 断言被物化段干扰
         //（新用例显式 stub 成已就位/失败/异常三种形态）
         lenient().when(evidenceMaterializer.materialize(anyLong(), anyLong()))
@@ -103,7 +111,7 @@ class ReviewExecutionEngineTest {
                 reviewEvidenceAssembler, subTaskService, properties, evidenceMaterializer,
                 // VU-2：默认 mock 返回 false ⇒ 媒体走「看不到图」降级分支，与既有用例的
                 // 「无媒体附件」前提一致（用例要测看图须显式 stub）
-                mock(ImageInputCapabilityPolicy.class));
+                imageInputCapabilityPolicy);
     }
 
     private SubTaskView subTask() {
@@ -121,6 +129,129 @@ class ReviewExecutionEngineTest {
                 .modelType("deepseek")
                 .localExecutionCapable(true)
                 .build();
+    }
+
+    /** 同上，但显式声明「运营勾了支持看图」（`G-055` ① 的能力位）。 */
+    private AgentProfileSnapshot reviewerWithImageCapability() {
+        return AgentProfileSnapshot.builder()
+                .id(REVIEWER_ID)
+                .name("reviewer")
+                .role(AgentRole.REVIEWER)
+                .accessType(AgentAccessType.API_KEY_LLM)
+                .status(AgentStatus.ACTIVE)
+                .score(90)
+                .modelType("deepseek")
+                .localExecutionCapable(true)
+                .imageUnderstandable(true)
+                .build();
+    }
+
+    // ── G-055 ①：能力位必须真的进判定链（此前只写不读） ─────────────────────
+
+    @Test
+    @DisplayName("G-055① 能力位 true + 模型支持 ⇒ mediaVisible=true（图送进证据装配）")
+    void shouldEnableMediaWhenCapabilityAndModelAgree() {
+        when(imageInputCapabilityPolicy.supportsImageInputByModelType("deepseek")).thenReturn(true);
+
+        newEngine(new ReviewProperties()).execute(subTask(), reviewerWithImageCapability());
+
+        verify(reviewEvidenceAssembler).buildEvidenceContent(any(), eq(true));
+    }
+
+    @Test
+    @DisplayName("G-055① 能力位 false（运营未勾/已撤销）+ 模型支持 ⇒ mediaVisible=false（声明必须生效）")
+    void shouldDisableMediaWhenCapabilityMissing() {
+        when(imageInputCapabilityPolicy.supportsImageInputByModelType("deepseek")).thenReturn(true);
+
+        newEngine(new ReviewProperties()).execute(subTask(), reviewer());
+
+        // 这正是缺陷本体：改前这里会是 true —— 运营取消勾选对链路毫无影响
+        verify(reviewEvidenceAssembler).buildEvidenceContent(any(), eq(false));
+    }
+
+    @Test
+    @DisplayName("G-055① 能力位 true + 模型不支持 ⇒ mediaVisible=false（provider 拒收图是硬约束）")
+    void shouldDisableMediaWhenModelDoesNotSupport() {
+        when(imageInputCapabilityPolicy.supportsImageInputByModelType("deepseek")).thenReturn(false);
+
+        newEngine(new ReviewProperties()).execute(subTask(), reviewerWithImageCapability());
+
+        verify(reviewEvidenceAssembler).buildEvidenceContent(any(), eq(false));
+    }
+
+    @Test
+    @DisplayName("VU-6b 有图看不到 + 判通过 ⇒ inconclusive（且不改写模型判定）")
+    void shouldMarkInconclusiveWhenUnviewableImagesPassed() {
+        mockUnviewableImages(2);
+        when(platformAgentExecutionService.executeSync(anyLong(), any()))
+                .thenReturn(AgentResult.success(
+                        "{\"pass\": true, \"score\": 4, \"analysis\": \"看起来没问题\"}",
+                        "STOP", "executor", 10));
+
+        ReviewExecutionEngine.ExecutionOutcome outcome = newEngine(quietProperties())
+                .execute(subTask(), reviewer());
+
+        assertThat(outcome.inconclusive()).isTrue();
+        assertThat(outcome.blockFindings())
+                .extracting(ReviewVerdictValidator.Finding::code)
+                .contains(ReviewEvidenceUnavailability.VISUAL_UNAVAILABLE);
+        // 引擎边界不破：只发信号，不把模型判定改成失败（落 INCONCLUSIVE 是服务侧的事）
+        assertThat(outcome.verdict().getPass()).isTrue();
+    }
+
+    @Test
+    @DisplayName("VU-6b 反证：无不可见图 + 判通过 ⇒ 不拦（不能凭空造一条阻断）")
+    void shouldNotMarkInconclusiveWhenAllImagesVisible() {
+        mockUnviewableImages(0);
+        when(platformAgentExecutionService.executeSync(anyLong(), any()))
+                .thenReturn(AgentResult.success(
+                        "{\"pass\": true, \"score\": 4, \"analysis\": \"看到图了\"}",
+                        "STOP", "executor", 10));
+
+        ReviewExecutionEngine.ExecutionOutcome outcome = newEngine(quietProperties())
+                .execute(subTask(), reviewer());
+
+        assertThat(outcome.inconclusive()).isFalse();
+    }
+
+    @Test
+    @DisplayName("VU-6b 安全边界：判定校验开关关闭也照样拦（fail-close 不可被质量开关关掉）")
+    void shouldStillBlockVisualEvidenceWhenValidatorDisabled() {
+        ReviewProperties properties = quietProperties();
+        properties.setVerdictValidatorEnabled(false);
+        mockUnviewableImages(1);
+        when(platformAgentExecutionService.executeSync(anyLong(), any()))
+                .thenReturn(AgentResult.success(
+                        "{\"pass\": true, \"score\": 4, \"analysis\": \"似乎可以\"}",
+                        "STOP", "executor", 10));
+
+        ReviewExecutionEngine.ExecutionOutcome outcome = newEngine(properties)
+                .execute(subTask(), reviewer());
+
+        // 这条用例是「开关之外」这段设计的反证：把视觉判定挪进 isVerdictValidatorEnabled 分支，
+        // 本用例立刻转红——而那正是最容易被顺手做掉的「统一收口」改动
+        assertThat(outcome.inconclusive()).isTrue();
+        assertThat(outcome.blockFindings())
+                .extracting(ReviewVerdictValidator.Finding::code)
+                .contains(ReviewEvidenceUnavailability.VISUAL_UNAVAILABLE);
+    }
+
+    /**
+     * 关掉覆盖批评的开关：本类要测的是<b>视觉证据</b>这一条判定，而
+     * {@code coverageCritic} 对「宣称通过但无覆盖声明」也会给 BLOCK——它一开，
+     * 反证用例就分不清「被视觉判定拦下」还是「被覆盖批评拦下」，断言也就失去了针对性。
+     */
+    private static ReviewProperties quietProperties() {
+        ReviewProperties properties = new ReviewProperties();
+        properties.setCoverageCriticEnabled(false);
+        return properties;
+    }
+
+    /** 让证据装配返回「有 N 张图但本次没送」的产物（`VU-6b`）。 */
+    private void mockUnviewableImages(int count) {
+        when(reviewEvidenceAssembler.buildEvidenceContent(any(), anyBoolean())).thenReturn(
+                new ReviewEvidenceAssembler.EvidenceContent("（正文）", "（台账）", "",
+                        count > 0 ? "本提交含 " + count + " 个媒体附件，无法随消息提供" : "", List.of(), count));
     }
 
     @Test

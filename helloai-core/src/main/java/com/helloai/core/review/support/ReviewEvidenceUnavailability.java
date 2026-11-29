@@ -23,6 +23,9 @@ public final class ReviewEvidenceUnavailability {
     /** 驳回侧证据不可得（BLOCK：不得按驳回落地、不得消耗返工预算）。 */
     public static final String CODE = "evidence_unavailable_rejection";
 
+    /** 通过侧<b>视觉</b>证据不可得（BLOCK：关键证据没被核验过，不得判通过）。`VU-6b`。 */
+    public static final String VISUAL_UNAVAILABLE = "evidence_unavailable_visual";
+
     /** 驳回侧引用了台账中不存在的附件 id（WARN：只留痕，不构成缺口）。 */
     public static final String UNKNOWN_ID = "evidence_ref_unknown_id";
 
@@ -129,6 +132,38 @@ public final class ReviewEvidenceUnavailability {
         }
         String text = sb.toString();
         return new Finding(Severity.WARN, UNKNOWN_ID,
+                text.length() <= MAX_DETAIL_CHARS ? text : text.substring(0, MAX_DETAIL_CHARS) + "...");
+    }
+
+    /**
+     * 通过侧视觉证据不可得（`VU-6b`）：本次证据含可内联图片，但所用模型不具备图片理解能力，
+     * 而判定仍是<b>通过</b> ⇒ 关键证据没被核验过，不得按通过落地。
+     *
+     * <p><b>为什么只在 pass 侧拦</b>：驳回侧已有明确结论，升级成 {@code INCONCLUSIVE} 会把一个
+     * 明确驳回丢掉（与 {@link ReviewCoverageCritic} 同一条口径）。而「看不到图却判通过」是
+     * 唯一的静默放行形态——它看起来完全正常，事后从 {@code review_record} 里也读不出来。</p>
+     *
+     * <p><b>为什么归「证据不可得」而不是「判定校验」</b>：根因是平台没把证据送到 reviewer 眼前，
+     * 不是模型判错。若记成判定矛盾，事后归因会把责任推给 reviewer；正确结论是「换一个能看图的
+     * reviewer 重跑，或人工看图裁决」。这也正是它必须与 {@link #CODE} 分开编码的原因——
+     * 两者处置方向相反：一个要补证据，一个要换执行者。</p>
+     *
+     * <p><b>为什么不按「验收点是否涉及图片」再细分</b>：{@code attachment} 是<b>产物</b>表
+     * （`G-051`），子任务名下的图片就是它交付物的一部分；reviewer 判通过等于给整份产物背书，
+     * 与 acceptance 文本怎么写无关。真要细分只能靠模型自报「我核过图了」，那是 fail-open。</p>
+     *
+     * @param verdict          已解析判定；null / 非通过返回 null
+     * @param unviewableImages 本次存在但未随消息送出的可内联图片数（{@code <= 0} 返回 null）
+     * @return BLOCK finding；不构成「视觉证据不可得」时返回 null
+     */
+    public static Finding visualUnavailable(ReviewVerdict verdict, int unviewableImages) {
+        if (verdict == null || !Boolean.TRUE.equals(verdict.getPass()) || unviewableImages <= 0) {
+            return null;
+        }
+        String text = unviewableImages + " 张可内联图片因所用模型无图片理解能力未随消息提供，"
+                + "本轮却判通过 ⇒ 视觉证据未被核验。处置：换具备图片理解能力的 reviewer 重核，"
+                + "或人工看图裁决。";
+        return new Finding(Severity.BLOCK, VISUAL_UNAVAILABLE,
                 text.length() <= MAX_DETAIL_CHARS ? text : text.substring(0, MAX_DETAIL_CHARS) + "...");
     }
 
