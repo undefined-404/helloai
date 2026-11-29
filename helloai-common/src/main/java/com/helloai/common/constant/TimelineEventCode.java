@@ -96,6 +96,7 @@ public enum TimelineEventCode {
     SUB_TASK_LLM_CALL_FAILED("sub_task_llm_call_failed", "大模型失败", "调用大模型失败（超时或网络异常）"),
     SUB_TASK_LLM_CALL_START("sub_task_llm_call_start", "调用大模型", "执行 Agent 开始请求大模型生成内容"),
     SUB_TASK_MANUAL_INTERVENTION_REQUIRED("sub_task_manual_intervention_required", "人工介入", "系统判定该子任务需要人工处置（改派/人工通过/人工驳回）"),
+    SUB_TASK_MANUAL_INTERVENTION_CLEARED("sub_task_manual_intervention_cleared", "人工介入已解除", "人工拍板（重新调度 / 换人）后清除人工介入标记，自动链恢复可重派（与上方 REQUIRED 成对）"),
     SUB_TASK_MANUAL_REVIEW_PASSED("sub_task_manual_review_passed", "人工验收通过", "管理员人工审定通过，子任务完成（LOG-20260903-005 新增，与自动核验对称）"),
     SUB_TASK_MANUAL_REVIEW_REJECTED("sub_task_manual_review_rejected", "人工驳回", "管理员人工驳回返工/改派（LOG-20260903-005 新增，与自动核验对称）"),
     SUB_TASK_MANUAL_REWORK_RESET("sub_task_manual_rework_reset", "人工改派", "人工驳回并改派执行者，同时重置返工计数"),

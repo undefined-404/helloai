@@ -104,6 +104,18 @@ class SubTaskDispatchServiceTest {
     @Mock
     private SubTaskStateMachineService subTaskStateMachineService;
 
+    /**
+     * 沙箱开关（批次 11 起 {@code hasLocalExecutionCapability} 多了一条「平台代跑」通道）。
+     *
+     * <p><b>为什么必须显式 mock</b>：{@code @InjectMocks} 只填它能对上的字段——新增依赖没配 mock
+     * 就一直是 {@code null}，而失败点落在调用它的那一行（{@code sandboxProperties.isEnabled()}），
+     * 看起来像「实现有 bug」。本次就是踩了这个坑：批次 11 加了字段却没同步本夹具
+     * （判据 30），{@code shouldSkipFallbackWhenExecutionDenseAndNoLocalCapability}
+     * 因此一直 NPE。默认 {@code false} = 沙箱未启用，与改造前行为一致。</p>
+     */
+    @Mock
+    private com.helloai.common.config.OpenSandboxProperties sandboxProperties;
+
     @InjectMocks
     private SubTaskDispatchServiceImpl subTaskDispatchService;
 
@@ -564,6 +576,18 @@ class SubTaskDispatchServiceTest {
         when(subTaskService.resetToPendingForDispatch(any(), any())).thenReturn(subTask);
         when(agentService.getProfileById(11L)).thenReturn(failedAgent);
         when(agentService.listActiveProfiles()).thenReturn(List.of(fallbackAgent));
+        // ★这段 mock 是这条用例的**被测前提**（批次 14 补）：`isLocalExecutionCapable` 在快照判
+        //   false 之后要按实体重核一次沙箱通道，而 `hasLocalExecutionCapability` 的**首条判据就是
+        //   `agent == null ⇒ true`**（「缺失提交者不误拦」）。不 stub 这一行，复核读到的就是 null
+        //   ⇒ 恒判「具备本机能力」⇒ 整条用例变成「验证放行」而不是「验证跳过」。
+        //   此前它一直靠 NPE 假装失败（sandboxProperties 未注入），谁也没发现判据其实是反的。
+        Agent fallbackEntity = new Agent();
+        fallbackEntity.setId(99L);
+        fallbackEntity.setAccessType(AgentAccessType.API_KEY_LLM);
+        fallbackEntity.setCapabilities(new java.util.HashMap<>());   // 未挂 MCP
+        when(agentService.getById(99L)).thenReturn(fallbackEntity);
+        // 沙箱通道关闭 ⇒ 两条路都不通 ⇒ 无本机执行能力（这是本用例要证的那一格）
+        lenient().when(sandboxProperties.isEnabled()).thenReturn(false);
 
         Long newAgentId = subTaskDispatchService.redispatchForFallback(44L, 11L, "consecutive_failure=5");
 
@@ -1453,5 +1477,67 @@ class SubTaskDispatchServiceTest {
                 anyLong(), anyLong(), eq("sub_task_redispatch_skipped"), any(), any(), anyMap());
         verify(subTaskService, never()).resetToPendingForDispatch(anyLong(), any());
         verify(taskDispatchPort, never()).assignNext(any(), any(), any());
+    }
+
+    // ══════════ 批次 14 · C4：人工重派必须摘掉「等人工拍板」标记 ══════════
+    //
+    // 守的是一个**自锁**：`manualIntervention` 的语义是「等人工拍板，自动链一律不碰」，
+    // 而 git 侧三条失败（合并 / 验收 / 发布）全走 markManual 置这个标记。人工点「重新调度」
+    // 本来就是那个拍板动作 —— 拍了不摘标记，子任务回到 PENDING 但自动链照样全 skip，
+    // 于是每次失败都得人肉点一次，而人肉点的这一下又不清标记 ⇒ 永远爬不起来。
+
+    @Test
+    @DisplayName("C4：人工重派成功 ⇒ 清除 manualIntervention 并留痕（否则一次 git 失败即永久失去自愈）")
+    void shouldClearManualInterventionOnManualReassign() {
+        SubTask subTask = blockedSubTask(41L);
+        subTask.setTaskId(51L);
+        subTask.setContext(new java.util.HashMap<>(Map.of(
+                "manualIntervention", Map.of("reason", "git_merge_failed",
+                        "message", "合并失败，需人工确认"))));
+        when(subTaskService.resetToPendingForDispatch(41L, Set.of(SubTaskStatus.BLOCKED)))
+                .thenReturn(subTask);
+
+        subTaskDispatchService.dispatchBlockedSubTask(41L, 11L);
+
+        // ★断言落在「会因该条件而改变的分支」上（判据 32）：清标记这件事只发生在人工路径，
+        //   故这里必须验证它真的被调用，而不是只验证派发成功。
+        verify(subTaskService).clearManualIntervention(41L);
+        verify(taskTimelineService).recordEvent(
+                eq(51L), eq(41L), eq("sub_task_manual_intervention_cleared"),
+                any(), any(), anyMap());
+        // 派发本身不受影响（清标记是附加动作，不是替代动作）
+        verify(taskDispatchPort).assignNext(11L, 41L, null);
+    }
+
+    @Test
+    @DisplayName("C4 反例：自动重派遇到「非自报阻塞」⇒ 不派发，也不得清除人工介入标记")
+    void shouldNotClearManualInterventionOnAutoRedispatch() {
+        SubTask subTask = blockedSubTask(42L);
+        subTask.setTaskId(52L);
+        // reason 不是 executor_reported_blocked ⇒ 属「等人工拍板」，自动链不许碰
+        subTask.setContext(new java.util.HashMap<>(Map.of(
+                "manualIntervention", Map.of("reason", "git_acceptance_failed"))));
+        when(subTaskService.getById(42L)).thenReturn(subTask);
+
+        subTaskDispatchService.dispatchBlockedSubTaskAuto(42L, true);
+
+        // 反例必须落在「你要禁的那条路径」上（判据 35）：不是「没清」，而是「压根没进派发」
+        verify(subTaskService, never()).clearManualIntervention(anyLong());
+        verify(subTaskService, never()).resetToPendingForDispatch(anyLong(), any());
+        verify(taskDispatchPort, never()).assignNext(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("C4：无标记时人工重派不产生多余的清除调用（幂等，不留噪音事件）")
+    void shouldNotClearWhenNoManualInterventionMark() {
+        SubTask subTask = blockedSubTask(43L);
+        subTask.setTaskId(53L);
+        when(subTaskService.resetToPendingForDispatch(43L, Set.of(SubTaskStatus.BLOCKED)))
+                .thenReturn(subTask);
+
+        subTaskDispatchService.dispatchBlockedSubTask(43L, 11L);
+
+        verify(subTaskService, never()).clearManualIntervention(anyLong());
+        verify(taskDispatchPort).assignNext(11L, 43L, null);
     }
 }

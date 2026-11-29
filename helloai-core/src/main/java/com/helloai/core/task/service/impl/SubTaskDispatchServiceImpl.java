@@ -214,8 +214,50 @@ public class SubTaskDispatchServiceImpl implements SubTaskDispatchService {
                         "trigger", "blocked_reassign",
                         "preferredAgentId", preferredAgentId));
         taskDispatchPort.assignNext(preferredAgentId, subTaskId, resolveConstraints(subTask));
-        log.info("阻塞子任务重新进入调度: subTaskId={}, preferredAgentId={}", subTaskId, preferredAgentId);
+        // ★人工路径必须清人工介入标记（2026-11-29 批次 14）。
+        //
+        // 「manualIntervention」的语义是**等人工拍板**（见 dispatchBlockedSubTaskAuto 的注释：
+        // 「人工介入标记 = 等人工拍板，自动链一律不碰」）。人工点「重新调度 / 换人」就是那个拍板动作
+        // ⇒ 拍完不摘标记，等于拍板无效：子任务回到 PENDING，但 context 里仍挂着该键，
+        // 于是自动巡检（本类 :242）、兜底重派（redispatchForFallback :570/623/647）、
+        // PENDING 孤儿巡检、外部 agent 兜底任务**全部 skip**（reason=manual_intervention）。
+        //
+        // ★为什么这条对 git 是致命的：GitBoundarySyncService 在合并失败 / 验收不过 / 发布失败时
+        // 都走 markManual(...) 置本标记。标记不清 ⇒ 一次 git 失败之后，该子任务**永久失去自愈能力**，
+        // 每次失败都要人肉点一次，而人肉点的这一下又不清标记 —— 循环到底。
+        // 这不是「无法重派」，而是「重派了也爬不起来」。
+        //
+        // ★只清（不重建）：标记是「状态位的残留」，清掉它不改任何业务字段；与 reworkFresh
+        // （:704）同口径。放在 assignNext **之后**：先确保派单真成功了再摘标记，否则
+        // 「派单失败 + 标记已清」会让自动链接手一个本该等人工的子任务（判定函数不该有副作用）。
+        if (purpose == GatePurpose.MANUAL && subTask.getContext() != null
+                && subTask.getContext().containsKey("manualIntervention")) {
+            subTaskService.clearManualIntervention(subTaskId);
+            taskTimelineService.recordEvent(
+                    subTask.getTaskId(),
+                    subTask.getId(),
+                    TimelineEventCode.SUB_TASK_MANUAL_INTERVENTION_CLEARED.code(),
+                    AgentRole.SYSTEM,
+                    preferredAgentId,
+                    Map.of("cause", "manual_reassign",
+                            "previousReason", String.valueOf(previousMarkReason(subTask))));
+        }
+        log.info("阻塞子任务重新进入调度: subTaskId={}, preferredAgentId={}, purpose={}",
+                subTaskId, preferredAgentId, purpose);
         return RedispatchResult.ofApplied();
+    }
+
+    /** 取旧的人工介入原因（仅用于留痕；缺失或形态异常一律空串，不抛）。 */
+    private static String previousMarkReason(SubTask subTask) {
+        Map<String, Object> ctx = subTask.getContext();
+        if (ctx == null) {
+            return "";
+        }
+        Object mark = ctx.get("manualIntervention");
+        if (mark instanceof Map<?, ?> markMap && markMap.get("reason") != null) {
+            return String.valueOf(markMap.get("reason"));
+        }
+        return "";
     }
 
     @Override
