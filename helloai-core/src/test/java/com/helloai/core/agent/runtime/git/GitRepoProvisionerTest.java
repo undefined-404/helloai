@@ -257,6 +257,137 @@ class GitRepoProvisionerTest {
     }
 
     @Test
+    @DisplayName("★★浅克隆源 clone 出的执行方仓必须继承 shallow 边界（否则代提交在 RefUpdate 判快进时 MissingObject）")
+    void shouldInheritShallowBoundarySoCommitCanAdvanceRef() throws Exception {
+        // 源仓两条提交：这样 depth=1 才真的会少一个父对象（单提交仓没有「父」可缺）
+        Path origin = newRepoWithTwoCommits();
+        Path root = tempDir.resolve("ws");
+
+        GitProperties git = gitWithAllowlist(origin);
+        // ★必须显式压到 1：默认值虽也是 1，但用例不能靠默认值——一旦有人调大默认，
+        //   这个用例会静默变成「全量 clone 也能过」而不再检验边界继承（判据 32：
+        //   断言要落在会因该条件而改变的那个分支上）
+        git.setCloneDepth(1);
+        GitRepoProvisioner provisioner = provisioner(git, root.toString());
+
+        GitRepoProvisioner.Result platform = provisioner.ensureRepo(TASK_ID,
+                new RepoDeclaration(uri(origin), null, "master", "fresh"));
+        assertThat(platform.status()).isEqualTo(GitRepoProvisioner.Status.CLONED);
+        Path platformRepo = platform.repoDir();
+
+        // 前提校验：平台仓确实是浅克隆，且它的边界提交**没有父对象**。
+        // 没有这两条，下面的断言即使通过也说明不了任何事。
+        assertThat(Files.isRegularFile(platformRepo.resolve(".git").resolve("shallow")))
+                .as("平台仓必须是浅克隆（cloneDepth=1）")
+                .isTrue();
+        String boundary = Files.readAllLines(platformRepo.resolve(".git").resolve("shallow"))
+                .get(0).strip();
+        assertThat(hasObject(platformRepo, parentOf(platformRepo, boundary)))
+                .as("浅克隆下边界提交的父对象本就不该在本地")
+                .isFalse();
+
+        String branch = "helloai/t7-s13-a1";
+        try (Git g = Git.open(platformRepo.toFile())) {
+            g.branchCreate().setName(branch).setStartPoint("HEAD").call();
+        }
+
+        GitRepoProvisioner.Result exec = provisioner.ensureExecutorClone(TASK_ID, 13L, branch);
+        assertThat(exec.status()).isEqualTo(GitRepoProvisioner.Status.CLONED);
+        Path execRepo = exec.repoDir();
+        assertThat(execRepo).isNotNull();
+
+        // ★本用例的核心断言：执行方仓必须也带着 shallow 边界。
+        //   缺失时的症状不是「clone 失败」，而是**建提交到最后一刻才炸**：
+        //   writeTree / insert / parseCommit 全成功，直到
+        //   RefUpdate.update() 里 RevWalk.isMergedInto 沿 parent 链走，
+        //   抛 MissingObjectException: Missing commit <边界提交的父>。
+        assertThat(Files.isRegularFile(execRepo.resolve(".git").resolve("shallow")))
+                .as("执行方 clone 必须继承浅克隆边界；缺失会让仓库「自称完整、实际残缺」")
+                .isTrue();
+        assertThat(Files.readAllLines(execRepo.resolve(".git").resolve("shallow")))
+                .as("边界内容应与平台仓一致")
+                .contains(boundary);
+
+        // 端到端：真走一次「改文件 → 建提交 → 推进 ref」，复刻 ExecutorCommitService 的路径。
+        // 这一步才是真正会因缺少边界而失败的地方（上面两个文件断言只是它的必要前提）。
+        Files.writeString(execRepo.resolve("PROBE-CHANGE.txt"), "changed\n", StandardCharsets.UTF_8);
+        String advanced = commitAndAdvance(execRepo, branch);
+
+        assertThat(advanced)
+                .as("代提交必须能推进分支（浅克隆边界缺失时这里是 MissingObjectException）")
+                .isNotNull();
+        assertThat(headOf(execRepo)).isEqualTo(advanced);
+    }
+
+    @Test
+    @DisplayName("★★复用已有执行方工作区时也必须补上 shallow 边界（只修 clone 路径等于没修）")
+    void shouldHealShallowBoundaryWhenExecutorWorkspaceReused() throws Exception {
+        // 本用例锁定 2026-11-29 真机第二次踩到的缺陷形态：
+        //   修复只加在 cloneExecutor 里 ⇒ 复用分支（isRepository 命中即 return ALREADY_PRESENT）
+        //   永远走不到 ⇒ 修复上线后重跑仍报 Missing commit，且日志里一条 provisioner 记录都没有，
+        //   看日志会误判成「修复没编译进去」。
+        //
+        // 为什么复用分支必然存在：沙箱按 subTask 复用（ADR-005），返工/重跑不重建 exec 目录。
+        // 而首次创建它的 clone 若来自旧版本（无 inheritShallowBoundary），该目录就**永久**缺边界——
+        // isRepository() 的判据是「.git 存在即已就位」，恰好把「残缺」当成「就位」。
+        Path origin = newRepoWithTwoCommits();
+        Path root = tempDir.resolve("ws");
+        GitProperties git = gitWithAllowlist(origin);
+        git.setCloneDepth(1);
+        GitRepoProvisioner provisioner = provisioner(git, root.toString());
+
+        GitRepoProvisioner.Result platform = provisioner.ensureRepo(TASK_ID,
+                new RepoDeclaration(uri(origin), null, "master", "fresh"));
+        assertThat(platform.status()).isEqualTo(GitRepoProvisioner.Status.CLONED);
+        Path platformRepo = platform.repoDir();
+
+        String branch = "helloai/t7-s14-a1";
+        try (Git g = Git.open(platformRepo.toFile())) {
+            g.branchCreate().setName(branch).setStartPoint("HEAD").call();
+        }
+
+        // 第一次：正常 clone，边界应当存在
+        GitRepoProvisioner.Result first = provisioner.ensureExecutorClone(TASK_ID, 14L, branch);
+        assertThat(first.status()).isEqualTo(GitRepoProvisioner.Status.CLONED);
+        Path execRepo = first.repoDir();
+        assertThat(Files.isRegularFile(execRepo.resolve(".git").resolve("shallow")))
+                .as("首次 clone 应已带上边界")
+                .isTrue();
+
+        // ★复现「旧版本留下的残缺目录」：手工删掉边界，模拟修复前创建的 exec 仓。
+        //   这样下一次 ensureExecutorClone 会命中 isRepository() 的复用分支，
+        //   而目录状态与真机现场一致（.git 在、shallow 不在、父对象缺失）。
+        Files.delete(execRepo.resolve(".git").resolve("shallow"));
+        assertThat(Files.exists(execRepo.resolve(".git").resolve("shallow"))).isFalse();
+        // 前提复核：缺边界时仓库「自称完整」，但边界的父对象确实不在
+        String boundary = Files.readAllLines(platformRepo.resolve(".git").resolve("shallow"))
+                .get(0).strip();
+        assertThat(hasObject(execRepo, parentOf(platformRepo, boundary)))
+                .as("复核现场：复用前 exec 仓缺父对象（否则本用例证明不了任何事）")
+                .isFalse();
+
+        // 第二次：走复用分支。必须补回边界，否则下面的 commitAndAdvance 会 MissingObject。
+        GitRepoProvisioner.Result reused = provisioner.ensureExecutorClone(TASK_ID, 14L, branch);
+        assertThat(reused.status())
+                .as("工作区已在位 ⇒ 复用分支（本用例要验的就是这条路径）")
+                .isEqualTo(GitRepoProvisioner.Status.ALREADY_PRESENT);
+        assertThat(Files.isRegularFile(execRepo.resolve(".git").resolve("shallow")))
+                .as("★复用路径必须补回浅克隆边界——这正是「只修 clone 路径等于没修」的缺口")
+                .isTrue();
+        assertThat(Files.readAllLines(execRepo.resolve(".git").resolve("shallow")))
+                .as("边界内容应与平台仓一致")
+                .contains(boundary);
+
+        // 端到端收口：复用后依然要能真的推进 ref（文件断言只是必要前提）
+        Files.writeString(execRepo.resolve("PROBE-REUSE.txt"), "changed\n", StandardCharsets.UTF_8);
+        String advanced = commitAndAdvance(execRepo, branch);
+        assertThat(advanced)
+                .as("复用后补边界也必须足以让代提交推进分支")
+                .isNotNull();
+        assertThat(headOf(execRepo)).isEqualTo(advanced);
+    }
+
+    @Test
     @DisplayName("执行方 clone 的分支不存在 ⇒ FAILED 并清场（不降级到 master）")
     void shouldFailWhenExecutorBranchAbsentInPlatformRepo() throws Exception {
         Path origin = newRepoWithOneCommit();
@@ -361,6 +492,113 @@ class GitRepoProvisionerTest {
     private static String headOf(Path repo) throws Exception {
         try (Git git = Git.open(repo.toFile())) {
             return git.getRepository().resolve("HEAD").getName();
+        }
+    }
+
+    // ------------------------------------------------- 浅克隆边界继承用例的夹具
+
+    /** 两条提交的源仓：depth=1 时才会真的少一个父对象（单提交仓没有「父」可缺）。 */
+    private Path newRepoWithTwoCommits() throws Exception {
+        Path origin = tempDir.resolve("origin-two");
+        Files.createDirectories(origin);
+        try (Git git = Git.init().setDirectory(origin.toFile()).setInitialBranch("master").call()) {
+            Files.writeString(origin.resolve("a.txt"), "first\n", StandardCharsets.UTF_8);
+            git.add().addFilepattern(".").call();
+            git.commit().setMessage("first").setAuthor(WHO).setCommitter(WHO).call();
+
+            Files.writeString(origin.resolve("b.txt"), "second\n", StandardCharsets.UTF_8);
+            git.add().addFilepattern(".").call();
+            git.commit().setMessage("second").setAuthor(WHO).setCommitter(WHO).call();
+        }
+        return origin;
+    }
+
+    /** 读某提交的父提交 sha（无父 ⇒ null）。 */
+    private static String parentOf(Path repo, String sha) throws Exception {
+        try (Git git = Git.open(repo.toFile());
+             org.eclipse.jgit.revwalk.RevWalk walk =
+                     new org.eclipse.jgit.revwalk.RevWalk(git.getRepository())) {
+            org.eclipse.jgit.revwalk.RevCommit c =
+                    walk.parseCommit(git.getRepository().resolve(sha));
+            return c.getParentCount() == 0 ? null : c.getParent(0).getName();
+        }
+    }
+
+    /** 该仓库对象库里有没有这个对象（null ⇒ false）。 */
+    private static boolean hasObject(Path repo, String sha) throws Exception {
+        if (sha == null) {
+            return false;
+        }
+        try (Git git = Git.open(repo.toFile())) {
+            return git.getRepository().getObjectDatabase().has(
+                    org.eclipse.jgit.lib.ObjectId.fromString(sha));
+        }
+    }
+
+    /**
+     * 复刻 {@code ExecutorCommitService.createCommit} 的关键路径并返回新 commit sha。
+     *
+     * <p><b>为什么不能只断言「shallow 文件在」就收工</b>：这个缺陷的症状是
+     * 「所有前置步骤都成功、只在 {@code RefUpdate.update()} 最后一刻炸」。
+     * 只断言文件存在，等于只验证了「补丁写进去了」，没验证「补丁确实让那条会炸的路径不炸了」。
+     * 故这里必须真走一次建提交 + 推进 ref（判据 32）。</p>
+     *
+     * @return 新 commit sha；失败返回 null（不抛，由调用方断言非 null 以给出可读的失败信息）
+     */
+    private static String commitAndAdvance(Path repoDir, String branch) {
+        java.io.File tempIndex;
+        try {
+            tempIndex = java.io.File.createTempFile("test-idx-", ".tmp");
+            // 0 字节不是合法索引；删掉让 JGit 按「索引不存在 = 空索引」处理
+            if (!tempIndex.delete()) {
+                tempIndex = null;
+            }
+        } catch (Exception e) {
+            return null;
+        }
+        try (org.eclipse.jgit.lib.Repository repo =
+                     new org.eclipse.jgit.storage.file.FileRepositoryBuilder()
+                             .setGitDir(repoDir.resolve(".git").toFile())
+                             .setWorkTree(repoDir.toFile())
+                             .setIndexFile(tempIndex)
+                             .setMustExist(true)
+                             .build()) {
+            String refName = org.eclipse.jgit.lib.Constants.R_HEADS + branch;
+            org.eclipse.jgit.lib.ObjectId tip = repo.resolve(refName);
+            if (tip == null) {
+                return null;
+            }
+            org.eclipse.jgit.dircache.DirCache cache =
+                    new org.eclipse.jgit.api.AddCommand(repo).addFilepattern(".").call();
+            org.eclipse.jgit.lib.ObjectId treeId;
+            try (org.eclipse.jgit.lib.ObjectInserter ins = repo.newObjectInserter()) {
+                treeId = cache.writeTree(ins);
+                ins.flush();
+            }
+            org.eclipse.jgit.lib.CommitBuilder builder = new org.eclipse.jgit.lib.CommitBuilder();
+            builder.setTreeId(treeId);
+            builder.setParentId(tip);
+            builder.setAuthor(WHO);
+            builder.setCommitter(WHO);
+            builder.setMessage("test commit");
+            org.eclipse.jgit.lib.ObjectId commitId;
+            try (org.eclipse.jgit.lib.ObjectInserter ins = repo.newObjectInserter()) {
+                commitId = ins.insert(builder);
+                ins.flush();
+            }
+            org.eclipse.jgit.lib.RefUpdate update = repo.updateRef(refName);
+            update.setExpectedOldObjectId(tip);
+            update.setNewObjectId(commitId);
+            update.setForceUpdate(false);
+            update.setRefLogMessage("test", false);
+            update.update();
+            return commitId.getName();
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (tempIndex != null) {
+                tempIndex.delete();
+            }
         }
     }
 }

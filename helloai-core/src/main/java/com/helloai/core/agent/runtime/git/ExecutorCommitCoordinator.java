@@ -5,6 +5,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -140,7 +141,31 @@ public class ExecutorCommitCoordinator {
                 return Outcome.of(Status.FAILED, "载荷声明了执行方工作目录但定位不到对应目录"
                         + "（exec/s" + subTaskId + "）: taskId=" + taskId);
             }
+            // ★★★建提交之前必须确认浅克隆边界在位（2026-11-29 真机，两次踩到）
+            //
+            //   为什么放在这里、而不是只放在 GitRepoProvisioner 里：
+            //   {@code ensureExecutorClone} 只在**派发链**（SubTaskDispatchServiceImpl#prepareGitDispatch）
+            //   被调用；而人工驳回重跑（ReviewServiceImpl#createReview → reworkFresh →
+            //   createAssignedCommand）**直接建执行命令、绕过派发链** ⇒ 那条路径上
+            //   provisioner 一次都不会执行。可 payload（含 workDir）是从上一轮 context 里带过来的，
+            //   代提交照样会跑 —— 于是「边界继承」这件事在重跑路径上无人负责。
+            //   代提交是唯一真正需要边界的动作（建提交要沿 parent 链判快进），
+            //   就应当在它之前把前置条件核实到，而不是依赖某个可能不被走到的上游。
+            //
+            //   症状与修复前完全一样：MissingObjectException: Missing commit <边界提交的父>。
+            //   上游修了却不生效时，看日志会误判成「修复没编译进去」，排查成本极高。
+            //
+            //   ★★传 exec 而不是 commitRepo：本方法执行到这里时 commitRepo 还没被赋值
+            //   （`commitRepo = exec` 在下面），传它进去等于把两个相同路径当「共享形态」跳过。
+            //   这个顺序错误真机上表现为「诊断显示 workDir 读到了、边界检查却报共享形态」——
+            //   看起来像载荷解析失败，实际是赋值顺序。先把 exec 赋给 commitRepo 再调用。
             commitRepo = exec;
+            try {
+                ensureShallowBoundary(repoDir, commitRepo);
+            } catch (IOException e) {
+                return Outcome.of(Status.FAILED, "建提交前补浅克隆边界失败（否则 RefUpdate 判快进会 "
+                        + "MissingObject）: " + e.getMessage());
+            }
         }
         try {
             ExecutorCommitService.CommitResult result = commitService.commit(
@@ -183,6 +208,34 @@ public class ExecutorCommitCoordinator {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /**
+     * 确保 {@code commitRepo} 带着与平台仓一致的浅克隆边界（建提交前的必要条件）。
+     *
+     * <p><b>为什么代提交要自己管这件事</b>：平台仓是 {@code cloneDepth=1} 浅克隆，
+     * 而 JGit 从浅克隆源再 clone 时<b>不会</b>把 {@code .git/shallow} 带过去 —— 新仓
+     * {@code rev-parse --is-shallow-repository} 返回 false（自称完整），但边界提交的父对象
+     * 根本不存在。这种「自称完整、实际残缺」的仓库，{@code writeTree} /
+     * {@code CommitBuilder.insert} / {@code parseCommit(tip)} <b>全部成功</b>，只在
+     * {@code RefUpdate.update()} 里 {@code RevWalk.isMergedInto} 沿 parent 链走时抛
+     * {@code MissingObjectException: Missing commit <父sha>} —— 失败点在最末端，
+     * 报出的原因与真实成因（边界丢失）差得很远。</p>
+     *
+     * <p><b>为什么不只依赖 {@link GitRepoProvisioner}</b>：那条路径只在派发链上执行；
+     * 人工驳回重跑直接建执行命令、绕过派发链，payload 却从上一轮 context 带过来，
+     * 代提交照样会跑。所以「边界在位」必须由真正需要它的这一步自己核实。</p>
+     *
+     * <p>修法取「如实承认自己是浅克隆」而不是 {@code forceUpdate=true}：后者也能过，
+     * 但它是让 JGit <b>跳过</b>这次检查，等于把「父链不完整」继续藏起来，
+     * 下一个遍历历史的环节（合并、审计、merge-base）会以别的方式再炸一次。</p>
+     */
+    private static void ensureShallowBoundary(Path platformRepo, Path commitRepo) throws IOException {
+        if (commitRepo == null || commitRepo.equals(platformRepo)) {
+            // 共享形态：平台仓本身就是浅克隆源，边界天然在（它就是那个 .git/shallow 的持有者）
+            return;
+        }
+        GitRepoProvisioner.inheritShallowBoundary(platformRepo, commitRepo);
     }
 
     /** 读载荷；没有 / 结构不符 ⇒ {@code null}（= 非 git 任务）。 */

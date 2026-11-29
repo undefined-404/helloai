@@ -12,8 +12,10 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 /**
  * 平台代 clone（`GT-2`）：把任务仓库拉到宿主工作区目录，供沙箱以 {@code /workspace/repo} 看到。
@@ -105,8 +107,33 @@ public class GitRepoProvisioner {
                     "执行方工作区分支必须是执行者分支（helloai/t{..}-s{..}-a{n}），实际 " + branch);
         }
         if (isRepository(execRepo)) {
+            // ★★★复用路径也要补边界（2026-11-29 真机第二次踩到，判据 40「能力位类缺陷第二形态」）
+            //
+            //   上一版只把 {@link #inheritShallowBoundary} 加在 {@link #cloneExecutor} 里，
+            //   于是在「执行方工作区已存在」时**永远执行不到**：`isRepository()` 命中即 return
+            //   ALREADY_PRESENT，clone 分支根本不进。实测后果是修复上线后重跑仍报
+            //   `Missing commit 93785dc5...`，且日志里连一条 GitRepoProvisioner 记录都没有——
+            //   看日志会误判成「修复没编译进去」，实际是「这段代码没被走到」。
+            //
+            //   为什么复用路径必然存在：沙箱按 subTask 复用（ADR-005），同个子任务返工/重跑时
+            //   exec 目录**不重建**。而首次创建它的那次 clone 若是旧版本（无本方法）留下的，
+            //   该目录就永久缺边界——`isRepository()` 的判据是「.git 存在即已就位」，
+            //   恰恰把「残缺」当成了「就位」。补这一行才是幂等判据与真实状态对齐。
+            //
+            //   仅补边界、不重建仓库：目录里可能已有执行者本轮写的产物，重建=丢活儿。
+            try {
+                inheritShallowBoundary(platformRepo, execRepo);
+            } catch (IOException e) {
+                // 补不上就明确失败，不静默放行——放行的后果是代提交在链路最末端报一个
+                // 与真实成因（边界缺失）相差很远的 `Missing commit`。
+                return new Result(Status.FAILED, execRepo, null,
+                        "执行方工作区复用前补浅克隆边界失败: " + execRepo + " (" + e.getMessage() + ")");
+            }
             String head = headSha(execRepo);
-            log.debug("执行方工作区已在位，复用: taskId={}, subTaskId={}, dir={}, head={}",
+            // ★info 而非 debug：这条是「代提交能不能成立」的唯一判据行。上一轮它藏在 debug 里，
+            //   排障时 grep 结果为空，被误读成「provisioner 根本没被调用」，
+            //   实际是走的就是这条复用分支——日志级别把一个「走了 A 分支」误报成「没走任何分支」。
+            log.info("执行方工作区已在位，复用（已确保浅克隆边界）: taskId={}, subTaskId={}, dir={}, head={}",
                     taskId, subTaskId, execRepo, head);
             return new Result(Status.ALREADY_PRESENT, execRepo, head, "执行方工作区已在位");
         }
@@ -134,6 +161,25 @@ public class GitRepoProvisioner {
             // 与平台仓同一套确定性配置：否则执行方 clone 里算出的 diff 会带宿主 autocrlf 的噪声，
             // 而平台仓那份是干净的 ⇒ 「同一个改动在两个仓库里结论不同」
             GitDeterministicConfig.apply(repository);
+            // ★★必须继承浅克隆边界（2026-11-29 真机，代提交 `Missing commit <parent>` 的根因）
+            //
+            //   平台仓是 depth=1 浅克隆（GitProperties.cloneDepth 默认 1），`.git/shallow` 里记着
+            //   边界提交 ce02f81。但**从这个浅克隆再 clone 一次，JGit 不会把边界写进新仓**——
+            //   新仓 `rev-parse --is-shallow-repository` 返回 false（自称完整），可边界提交的
+            //   **父对象根本不存在**。于是仓库进入一种最坏的状态：**自称完整、实际残缺**。
+            //
+            //   后果不是「clone 坏了」而是**建提交时才炸**：`ExecutorCommitService.applyRefUpdate`
+            //   里 `RefUpdate.update()` 会调 `RevWalk.isMergedInto(expectedOld, newId)` 判快进，
+            //   该判定要沿 parent 链走，一走到边界之外就抛
+            //   `MissingObjectException: Missing commit 93785dc5...`。而在此之前
+            //   `writeTree` / `CommitBuilder.insert` / `parseCommit(tip)` **全部成功**——
+            //   所以失败点在链路最末端，报出来的原因与真实成因（浅克隆边界丢失）差得很远。
+            //
+            //   修法取「如实承认自己是浅克隆」而不是「force 覆盖 ref」：后者虽然也能过
+            //   （实测 forceUpdate=true + CAS 得 FORCED），但它是让 JGit **跳过**这次检查，
+            //   等于把「父链不完整」这个事实继续藏起来，下一个需要遍历历史的环节（合并、
+            //   审计、merge-base）会以别的方式再炸一次。补回边界是让仓库说真话。
+            inheritShallowBoundary(platformRepo, execRepo);
             // ★clone 只建 refs/remotes/origin/*，**不建本地分支**（探针实测：本地 heads 只有
             //   master，拿执行者分支名去 resolve 得 null）⇒ 直接 checkout 会抛
             //   RefNotFoundException。必须显式从远端跟踪引用建本地分支，否则代提交随后会命中
@@ -390,6 +436,53 @@ public class GitRepoProvisioner {
     private static String headSha(Repository repository) throws IOException {
         ObjectId head = repository.resolve("HEAD");
         return head == null ? null : head.getName();
+    }
+
+    /**
+     * 把源仓的浅克隆边界复制到目标仓（`GT-4` 丙形态代提交 `Missing commit <parent>` 的修法）。
+     *
+     * <p><b>为什么必须显式复制</b>：平台仓是 {@code cloneDepth=1} 的浅克隆，{@code .git/shallow}
+     * 里记着边界提交。从它再 clone 一次时，<b>JGit 不会把边界写进新仓</b>——新库
+     * {@code rev-parse --is-shallow-repository} 返回 {@code false}，可边界提交的父对象根本不存在。
+     * 仓库于是处于「自称完整、实际残缺」的状态，而这比明确报「我是浅克隆」危险得多：
+     * 所有**只读当前提交**的操作（{@code writeTree} / {@code insert} / {@code parseCommit(tip)}）
+     * 都正常，直到 {@link org.eclipse.jgit.lib.RefUpdate#update()} 里
+     * {@code RevWalk.isMergedInto} 需要沿 parent 链走，才抛 {@code MissingObjectException}——
+     * 失败点落在链路最末端，报出的原因与真实成因差得很远。</p>
+     *
+     * <p><b>为什么不是「没边界就跳过」</b>：源仓不是浅克隆时目标仓本来就不需要边界，
+     * 那是正常情形而非「信息缺失」；分成两路会把「源仓异常」也一并静默掉。
+     * 故判据只有一条：<b>源有边界就抄，源没有就什么都不做</b>。</p>
+     *
+     * <p><b>失败为什么必须抛</b>：抄不动等于目标仓仍是「自称完整、实际残缺」，
+     * 后续一定在建提交时炸；此时外层 {@code catch} 会清场并返回可读原因，
+     * 比放行到一个必然会失败、且失败原因指向别处的状态要好。</p>
+     *
+     * @param sourceRepo 源仓（平台仓，浅克隆方）
+     * @param targetRepo 目标仓（执行方 clone，需要继承边界）
+     */
+    static void inheritShallowBoundary(Path sourceRepo, Path targetRepo) throws IOException {
+        Path sourceShallow = sourceRepo.resolve(".git").resolve("shallow");
+        if (!Files.isRegularFile(sourceShallow)) {
+            // 源仓不是浅克隆 ⇒ 目标仓对象本就齐全，无需边界（正常路径，不是异常）
+            return;
+        }
+        List<String> boundaries = Files.readAllLines(sourceShallow, StandardCharsets.UTF_8).stream()
+                .map(String::strip)
+                .filter(s -> !s.isEmpty())
+                .toList();
+        if (boundaries.isEmpty()) {
+            return;
+        }
+        Path targetShallow = targetRepo.resolve(".git").resolve("shallow");
+        // ★无条件覆盖，不做「已存在就跳过」：复用路径上目标仓可能带着一份**过期的**边界
+        //   （平台仓重建后边界提交换了 sha）。跳过会让新旧边界并存或残留旧边界，
+        //   症状仍是 `Missing commit`，但这次缺的是新边界——比没有边界更难查。
+        Files.createDirectories(targetShallow.getParent());
+        Files.write(targetShallow, boundaries, StandardCharsets.UTF_8);
+        log.info("执行方仓已对齐浅克隆边界（否则代提交会在 RefUpdate 判快进时 MissingObject）: "
+                        + "source={}, target={}, boundaries={}",
+                sourceRepo, targetRepo, boundaries.size());
     }
 
     /**
