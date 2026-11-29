@@ -1,14 +1,19 @@
 package com.helloai.core.task.adapter;
 
 import com.helloai.common.base.BizException;
+import com.helloai.common.constant.SubTaskContextKeys;
 import com.helloai.common.constant.SubTaskStatus;
 import com.helloai.core.agent.port.SubTaskCommandPort;
 
+import com.helloai.core.task.port.SubTaskView;
 import com.helloai.core.task.service.SubTaskService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -105,6 +110,38 @@ public class SubTaskCommandPortAdapter implements SubTaskCommandPort {
     @Transactional(rollbackFor = Exception.class)
     public void block(Long subTaskId, String reason, Long agentId) {
         subTaskService.block(subTaskId, reason, agentId);
+    }
+
+    /** 阶段提交登记上限：只保留最近 20 条（旧条目被挤掉，避免 context 无限膨胀）。 */
+    private static final int MAX_CODE_COMMITS = 20;
+
+    @Override
+    public void appendCodeCommit(Long subTaskId, Map<String, Object> entry) {
+        if (subTaskId == null || entry == null || entry.isEmpty()) {
+            return;
+        }
+        SubTaskView view = subTaskService.getView(subTaskId);
+        if (view == null) {
+            return;
+        }
+        List<Map<String, Object>> commits = new ArrayList<>();
+        Object raw = view.context() == null ? null : view.context().get(SubTaskContextKeys.CODE_COMMITS);
+        if (raw instanceof List<?> list) {
+            for (Object item : list) {
+                if (item instanceof Map<?, ?> map) {
+                    Map<String, Object> copy = new LinkedHashMap<>();
+                    map.forEach((key, value) -> copy.put(String.valueOf(key), value));
+                    commits.add(copy);
+                }
+            }
+        }
+        commits.add(new LinkedHashMap<>(entry));
+        while (commits.size() > MAX_CODE_COMMITS) {
+            commits.remove(0);
+        }
+        // 只写一个键、独立事务：不覆盖并发写入的其他 context 键（工具调用串行，窗口仅人工编辑）
+        subTaskService.updateContextInNewTx(subTaskId,
+                Map.of(SubTaskContextKeys.CODE_COMMITS, commits));
     }
 
     /**

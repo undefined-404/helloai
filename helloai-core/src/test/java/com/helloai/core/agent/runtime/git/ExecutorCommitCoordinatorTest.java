@@ -81,6 +81,35 @@ class ExecutorCommitCoordinatorTest {
         verify(commitService, never()).commit(any(), anyString(), anyLong(), anyLong(), any(), any());
     }
 
+    // ---------------------------------------------------------------- 阶段提交（GT-4②）
+
+    @Test
+    @DisplayName("GT-4② 阶段提交：非 git 任务 ⇒ NOT_APPLICABLE，不调提交")
+    void stagedSkipsNonGitTask() throws Exception {
+        ExecutorCommitCoordinator.Outcome outcome = coordinator.commitStaged(
+                TASK_ID, SUB_TASK_ID, AGENT_ID, Map.of("gateFindings", "x"), "阶段一", null);
+
+        assertThat(outcome.status()).isEqualTo(ExecutorCommitCoordinator.Status.NOT_APPLICABLE);
+        verify(commitService, never()).commit(any(), anyString(), anyLong(), anyLong(), any(), any());
+    }
+
+    @Test
+    @DisplayName("GT-4② 阶段提交：模型给的 subject 原样传给代提交")
+    void stagedUsesProvidedSubject() throws Exception {
+        when(workspaceLocator.repoDir(TASK_ID)).thenReturn(tempDir);
+        when(commitService.commit(eq(tempDir), eq(BRANCH), eq(SUB_TASK_ID), eq(AGENT_ID),
+                eq("阶段一：补 EnvUtils"), any()))
+                .thenReturn(new ExecutorCommitService.CommitResult("sha-1", "parent", true));
+
+        ExecutorCommitCoordinator.Outcome outcome = coordinator.commitStaged(
+                TASK_ID, SUB_TASK_ID, AGENT_ID, fullContext(), "阶段一：补 EnvUtils", null);
+
+        assertThat(outcome.status()).isEqualTo(ExecutorCommitCoordinator.Status.COMMITTED);
+        assertThat(outcome.sha()).isEqualTo("sha-1");
+        verify(commitService).commit(eq(tempDir), eq(BRANCH), eq(SUB_TASK_ID), eq(AGENT_ID),
+                eq("阶段一：补 EnvUtils"), any());
+    }
+
     // ---------------------------------------------------------------- 载荷 / 坐标不完整
 
     @Test

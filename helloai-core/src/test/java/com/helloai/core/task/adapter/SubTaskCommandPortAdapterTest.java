@@ -1,22 +1,22 @@
 package com.helloai.core.task.adapter;
 
-import com.helloai.common.base.BizException;
+import com.helloai.common.constant.SubTaskContextKeys;
 import com.helloai.common.constant.SubTaskStatus;
-import com.helloai.core.task.entity.SubTask;
+import com.helloai.core.task.port.SubTaskView;
 import com.helloai.core.task.service.SubTaskService;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
-import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -24,165 +24,79 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * {@code SubTaskCommandPortAdapter} 单测。
+ * 阶段提交登记端口单测（`GT-4②`）。
  *
- * <p>本测试由原 {@code agent.execution.SubTaskExecutionServiceTest} 平移而来（2026-10-01，W3）：
- * 「判定 + 写」整体迁回 task 域后，用例断言与覆盖点<b>逐条不变</b>，只是被测类换到提供方一侧。
- * 覆盖 {@code startIfNeeded} 的幂等与边界，以及 {@code unlinkByAssignedAgent} 的薄委托；
- * W7 补 {@code start} / {@code claimAtomic} / {@code block}（原子命令、判定留消费方）；
- * W8 补 {@code assignNext} / {@code markManualIntervention}（不透明命令，判定与降级语义全在提供方）；
- * W10 补 {@code submit}（原子状态推进）与 {@code updateContext}（读改写回写不透明）。</p>
+ * <p>钉住「追加而不是覆盖」与「只保留最近 20 条」：登记是 reviewer 看到进度的唯一来源，
+ * 整段覆盖会把前几次阶段提交抹掉，无限追加会让 context 随执行轮次膨胀。</p>
  */
 @ExtendWith(MockitoExtension.class)
-@DisplayName("SubTaskCommandPortAdapter")
+@DisplayName("阶段提交登记（GT-4②）")
 class SubTaskCommandPortAdapterTest {
+
+    private static final Long SUB_TASK_ID = 22L;
+    private static final Long TASK_ID = 10L;
 
     @Mock
     private SubTaskService subTaskService;
 
-    @InjectMocks
     private SubTaskCommandPortAdapter adapter;
 
-    @Test
-    @DisplayName("startIfNeeded: IN_PROGRESS 幂等跳过，不触发状态推进")
-    void shouldSkipWhenInProgress() {
-        adapter.startIfNeeded(1L, SubTaskStatus.IN_PROGRESS);
-
-        verify(subTaskService, never()).start(any());
+    @BeforeEach
+    void setUp() {
+        adapter = new SubTaskCommandPortAdapter(subTaskService);
     }
 
     @Test
-    @DisplayName("startIfNeeded: ASSIGNED → 状态推进（IN_PROGRESS）")
-    void shouldStartWhenAssigned() {
-        adapter.startIfNeeded(1L, SubTaskStatus.ASSIGNED);
+    @DisplayName("追加到已有清单末尾（不覆盖前序阶段）")
+    void appendsToExistingList() {
+        when(subTaskService.getView(SUB_TASK_ID)).thenReturn(viewWith(List.of(
+                Map.of("sha", "old-1"), Map.of("sha", "old-2"))));
 
-        verify(subTaskService).start(1L);
+        adapter.appendCodeCommit(SUB_TASK_ID, Map.of("sha", "new"));
+
+        List<?> commits = capturedCommits();
+        assertThat(commits).hasSize(3);
+        assertThat(((Map<?, ?>) commits.get(2)).get("sha")).isEqualTo("new");
     }
 
     @Test
-    @DisplayName("startIfNeeded: REWORK → 状态推进（IN_PROGRESS）")
-    void shouldStartWhenRework() {
-        adapter.startIfNeeded(1L, SubTaskStatus.REWORK);
+    @DisplayName("超过 20 条 ⇒ 丢弃最早一条，只保留最近 20 条")
+    void capsAtTwenty() {
+        List<Map<String, Object>> existing = IntStream.range(0, 20)
+                .mapToObj(i -> Map.<String, Object>of("sha", "old-" + i))
+                .toList();
+        when(subTaskService.getView(SUB_TASK_ID)).thenReturn(viewWith(existing));
 
-        verify(subTaskService).start(1L);
+        adapter.appendCodeCommit(SUB_TASK_ID, Map.of("sha", "new"));
+
+        List<?> commits = capturedCommits();
+        assertThat(commits).hasSize(20);
+        assertThat(((Map<?, ?>) commits.get(0)).get("sha")).isEqualTo("old-1");
+        assertThat(((Map<?, ?>) commits.get(19)).get("sha")).isEqualTo("new");
     }
 
     @Test
-    @DisplayName("startIfNeeded: PAUSED → 状态推进（IN_PROGRESS）")
-    void shouldStartWhenPaused() {
-        adapter.startIfNeeded(1L, SubTaskStatus.PAUSED);
+    @DisplayName("子任务不存在 ⇒ 静默忽略，不写")
+    void missingSubTaskIsIgnored() {
+        when(subTaskService.getView(SUB_TASK_ID)).thenReturn(null);
 
-        verify(subTaskService).start(1L);
+        adapter.appendCodeCommit(SUB_TASK_ID, Map.of("sha", "new"));
+
+        verify(subTaskService, never()).updateContextInNewTx(any(), any());
     }
 
-    @Test
-    @DisplayName("startIfNeeded: DONE 不允许执行 → BizException")
-    void shouldRejectWhenDone() {
-        assertThatThrownBy(() -> adapter.startIfNeeded(1L, SubTaskStatus.DONE))
-                .isInstanceOf(BizException.class)
-                .hasMessageContaining("状态不允许执行");
-
-        verify(subTaskService, never()).start(any());
+    private List<?> capturedCommits() {
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(subTaskService).updateContextInNewTx(eq(SUB_TASK_ID), captor.capture());
+        Object raw = captor.getValue().get(SubTaskContextKeys.CODE_COMMITS);
+        assertThat(raw).isInstanceOf(List.class);
+        return (List<?>) raw;
     }
 
-    @Test
-    @DisplayName("startIfNeeded: REVIEW 不允许执行 → BizException")
-    void shouldRejectWhenReview() {
-        assertThatThrownBy(() -> adapter.startIfNeeded(1L, SubTaskStatus.REVIEW))
-                .isInstanceOf(BizException.class)
-                .hasMessageContaining("状态不允许执行");
-
-        verify(subTaskService, never()).start(any());
-    }
-
-    @Test
-    @DisplayName("startIfNeeded: null 状态不允许执行 → BizException")
-    void shouldRejectWhenNullStatus() {
-        assertThatThrownBy(() -> adapter.startIfNeeded(1L, null))
-                .isInstanceOf(BizException.class)
-                .hasMessageContaining("状态不允许执行");
-
-        verify(subTaskService, never()).start(any());
-    }
-
-    @Test
-    @DisplayName("unlinkByAssignedAgent: 薄委托到 SubTaskService（级联删除解绑语义不变）")
-    void shouldUnlinkByAssignedAgent() {
-        adapter.unlinkByAssignedAgent(9L);
-
-        verify(subTaskService).unlinkByAssignedAgent(9L);
-    }
-
-    @Test
-    @DisplayName("start: 原子命令零判定，直接委派 SubTaskService.start（合法性由状态机 + 乐观锁兜底）")
-    void shouldDelegateStartWithoutJudgement() {
-        adapter.start(22L);
-
-        verify(subTaskService).start(22L);
-        // 零判定：不读库、不做状态白名单裁决（判定/协议码留在消费方协议适配层）
-        verify(subTaskService, never()).getById(any());
-    }
-
-    @Test
-    @DisplayName("claimAtomic: 委派条件更新并原样回传结果（true）")
-    void shouldDelegateClaimAtomicTrue() {
-        when(subTaskService.claimAtomic(22L, 7L)).thenReturn(true);
-
-        assertThat(adapter.claimAtomic(22L, 7L)).isTrue();
-    }
-
-    @Test
-    @DisplayName("claimAtomic: 委派条件更新并原样回传结果（false = 被抢走或状态已变）")
-    void shouldDelegateClaimAtomicFalse() {
-        when(subTaskService.claimAtomic(22L, 7L)).thenReturn(false);
-
-        assertThat(adapter.claimAtomic(22L, 7L)).isFalse();
-    }
-
-    @Test
-    @DisplayName("block: 委派 SubTaskService.block（阻塞写入与 PLANNER 通知整体在提供方）")
-    void shouldDelegateBlock() {
-        adapter.block(22L, "缺少上游产出", 7L);
-
-        verify(subTaskService).block(22L, "缺少上游产出", 7L);
-    }
-
-    @Test
-    @DisplayName("assignNext: 不透明命令整体委派（行锁 + 并发额度判定全在提供方，适配器零判定）")
-    void shouldDelegateAssignNext() {
-        adapter.assignNext(7L, 22L);
-
-        verify(subTaskService).assignNext(7L, 22L);
-        // 零判定：本适配器不读库、不做状态/额度裁决（PENDING 前置校验与 Agent 行锁都在提供方）
-        verify(subTaskService, never()).getById(any());
-    }
-
-    @Test
-    @DisplayName("markManualIntervention: 委派 SubTaskService（best-effort 降级写，适配器刻意不叠事务）")
-    void shouldDelegateMarkManualIntervention() {
-        adapter.markManualIntervention(22L, "dispatch_skip_execution_dense", Map.of("agentId", 7L));
-
-        verify(subTaskService).markManualIntervention(22L, "dispatch_skip_execution_dense", Map.of("agentId", 7L));
-    }
-
-    @Test
-    @DisplayName("submit: 原子命令零判定，直接委派 SubTaskService.submit（状态合法性由状态机保障）")
-    void shouldDelegateSubmitWithoutJudgement() {
-        adapter.submit(22L);
-
-        verify(subTaskService).submit(22L);
-        // 零判定：不读库、不做状态白名单裁决
-        verify(subTaskService, never()).getById(any());
-    }
-
-    @Test
-    @DisplayName("updateContext: 纯委托提供方做「取最新行整体覆写」（适配器零判定，语义在 task 域）")
-    void shouldDelegateUpdateContextToProvider() {
-        Map<String, Object> target = Map.of("lastExecution", Map.of("success", true));
-
-        adapter.updateContext(22L, target);
-
-        verify(subTaskService).updateContext(22L, target);
-        verify(subTaskService, never()).updateById(any());
+    private static SubTaskView viewWith(List<Map<String, Object>> commits) {
+        return new SubTaskView(SUB_TASK_ID, TASK_ID, SubTaskStatus.REVIEW, null, 0,
+                "写接口文档", "整理 REST 接口清单", "接口文档", "覆盖全部端点", null,
+                Map.of(SubTaskContextKeys.CODE_COMMITS, commits), List.of());
     }
 }

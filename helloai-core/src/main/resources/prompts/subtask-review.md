@@ -27,6 +27,10 @@
 
 {{EXECUTION_OUTPUT}}
 
+## 阶段提交清单（平台代提交，GT-4②）
+
+{{CODE_COMMITS}}
+
 ## 物化附件清单
 
 {{ATTACHMENT_LIST}}

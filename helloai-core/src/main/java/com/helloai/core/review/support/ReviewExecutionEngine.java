@@ -2,6 +2,7 @@ package com.helloai.core.review.support;
 
 import com.helloai.common.config.ReviewProperties;
 import com.helloai.common.constant.AgentRole;
+import com.helloai.common.constant.SubTaskContextKeys;
 import com.helloai.common.constant.TimelineEventCode;
 import com.helloai.core.agent.domain.AgentResult;
 import com.helloai.core.agent.domain.AgentTask;
@@ -586,6 +587,7 @@ public class ReviewExecutionEngine {
                 .replace("{{UNCERTAINTIES}}", renderUncertainties(subTask))
                 .replace("{{SELF_REVIEW_SIGNAL}}", evidence.selfReviewSignal())
                 .replace("{{EXECUTION_OUTPUT}}", evidence.executionOutput())
+                .replace("{{CODE_COMMITS}}", renderCodeCommits(subTask))
                 .replace("{{ATTACHMENT_LIST}}", evidence.attachmentList())
                 .replace("{{ATTACHMENT_CONTENT}}", evidence.attachmentContent())
                 .replace("{{MECHANICAL_CHECK}}", blankToPlaceholder(evidence.mechanicalCheck(),
@@ -601,6 +603,38 @@ public class ReviewExecutionEngine {
                 // （留空会让模型把「本段为空」当成「平台忘了说」，与 `VU-2` I-4 同一个坑）
                 .replace("{{TEST_DIMENSION_SIGNAL}}", blankToPlaceholder(evidence.testDimensionSignal(),
                         "（本次交付物非前端 / 界面类，测试维度按常规处理）"));
+    }
+
+    /**
+     * `GT-4②`：阶段提交清单（reviewer 可见）。
+     *
+     * <p>只读 {@code sub_task.context.codeCommits}；空 / 非法形态给显式占位，不留空——
+     * 留空会让模型把「本段为空」当成「平台忘了说」，与 `VU-2` / `GT-6②` 的占位口径一致。</p>
+     */
+    private static String renderCodeCommits(SubTaskView subTask) {
+        Object raw = subTask.context() == null ? null
+                : subTask.context().get(SubTaskContextKeys.CODE_COMMITS);
+        if (!(raw instanceof List<?> list) || list.isEmpty()) {
+            return "（本子任务无阶段提交登记）";
+        }
+        StringBuilder sb = new StringBuilder();
+        int shown = 0;
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> map)) {
+                continue;
+            }
+            if (shown++ >= 20) {
+                break;
+            }
+            sb.append("- sha=").append(map.get("sha"))
+                    .append(" | note=").append(map.get("note"));
+            Object paths = map.get("paths");
+            if (paths instanceof List<?> pathList && !pathList.isEmpty()) {
+                sb.append(" | paths=").append(pathList);
+            }
+            sb.append('\n');
+        }
+        return sb.toString().trim();
     }
 
     private static String blankToPlaceholder(String value, String placeholder) {

@@ -210,6 +210,15 @@ public final class SubTaskContextKeys {
     public static final String ACCEPTANCE_COMMAND = com.helloai.common.util.AcceptanceCommand.CONTEXT_KEY;
 
     /**
+     * 执行中阶段提交登记（`GT-4②`）：`[{sha, branch, note, paths, at, storageUrl}]`，保留最近 20 条。
+     *
+     * <p>写方是执行者工具 {@code internal_commit_stage}（经 task 域端口追加），读方是 reviewer prompt。
+     * {@code storageUrl} 是逻辑定位（{@code commit:<branch>@<sha>}），不是对象存储地址——代码文件集
+     * 的权威副本就是执行者分支上的 commit，不需要再上传一份。</p>
+     */
+    public static final String CODE_COMMITS = "codeCommits";
+
+    /**
      * 返工起点策略（{@code String}：{@code continue} / {@code fresh}，`GT-11`）。
      *
      * <p>语义 = 「这一次新的执行者分支从哪儿拉出来」：{@code continue} 从该子任务上一次尝试的

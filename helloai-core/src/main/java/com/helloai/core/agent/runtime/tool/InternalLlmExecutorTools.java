@@ -2,7 +2,9 @@ package com.helloai.core.agent.runtime.tool;
 
 import com.helloai.common.base.BizException;
 import com.helloai.common.constant.ManualInterventionReasons;
+import com.helloai.common.constant.SubTaskContextKeys;
 import com.helloai.common.constant.TimelineEventCode;
+import com.helloai.core.agent.runtime.git.ExecutorCommitCoordinator;
 import com.helloai.core.agent.port.AttachmentPort;
 import com.helloai.core.agent.port.AttachmentRef;
 import com.helloai.core.agent.port.ChatAttachmentMediaPort;
@@ -37,6 +39,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -126,6 +129,9 @@ public class InternalLlmExecutorTools {
      * （{@code GitWorkspaceLocator}），不在此处重算。
      */
     private final com.helloai.core.agent.runtime.git.GitWorkspaceLocator gitWorkspaceLocator;
+
+    /** `GT-4②`：执行中途按阶段代提交（与执行结束的最终提交共用同一路径）。 */
+    private final ExecutorCommitCoordinator commitCoordinator;
 
     /** 自报阻塞前置：必须先读过子任务详情（知情拒绝闸门，见 {@code internal_report_blocked}）。 */
     private static final String TOOL_GET_SUB_TASK_DETAIL = "internal_get_sub_task_detail";
@@ -1010,6 +1016,98 @@ public class InternalLlmExecutorTools {
                 ? SandboxCallOrigin.REVIEWER : SandboxCallOrigin.EXECUTOR;
         return sandboxExecutionService.execute(ids.subTaskId(), null, command, timeoutSeconds,
                 origin, ids.round());
+    }
+
+    /**
+     * `GT-4②`：执行中途按阶段代提交当前工作区改动。
+     *
+     * <p><b>它不是最终交付</b>：最终提交由平台在执行结束时自动完成；本工具只让 reviewer 在中途
+     * 看到「已经保存过哪些阶段」。提交目标固定为执行者分支，不接受分支名 / 凭据参数，
+     * 也不允许 reviewer 调用。</p>
+     *
+     * @param agentId   执行者 Agent ID（平台自动注入）
+     * @param subTaskId 目标子任务 ID（平台自动注入）
+     * @param note      本阶段改动说明（必填，一句话；超过 72 字截断）
+     * @param paths     本阶段改动文件路径（逗号分隔，可选；仅供登记，不参与提交决策）
+     * @return {status, sha, branch, registered}；status=COMMITTED / UNCHANGED / FAILED / NOT_APPLICABLE
+     */
+    @Tool(name = "internal_commit_stage", description = """
+            【何时使用】git 任务执行到**阶段性节点**（写完一组文件 / 完成一个步骤）时调用，
+            把当前工作区的改动保存为一个阶段提交，供 reviewer 看到进度与改动说明。
+            【不要滥用】它不是最终交付：最终提交由平台在执行结束时自动完成；
+            一次任务建议 1~5 次，note 必须说明「这一阶段做了什么」。
+            【限制】只对声明了 gitDispatch 的子任务有效；分支由平台决定（执行者分支），
+            不接受分支名 / 凭据参数；沙箱内不要自己跑 git（镜像无 git）。
+            【返回】{status, sha, branch, registered}；status=COMMITTED 表示已提交，
+            UNCHANGED 表示本阶段无改动，FAILED 表示提交失败（原因见 message），
+            NOT_APPLICABLE 表示非 git 任务。
+            【相关工具】internal_run_in_sandbox / internal_git_diff
+            """)
+    public Object internalCommitStage(
+            @ToolParam(description = "执行者 Agent ID（平台自动注入，无需填写）", required = false) Long agentId,
+            @ToolParam(description = "目标子任务 ID（平台自动注入，无需填写）", required = false) Long subTaskId,
+            @ToolParam(description = "本阶段改动说明（一句话，必填）", required = true) String note,
+            @ToolParam(description = "本阶段改动文件路径（逗号分隔，可选）", required = false) String paths) {
+        ToolInvocationContext.Ids ids = requireInternalChain();
+        if (ids.reviewer()) {
+            throw new BizException(400, "reviewer 不执行代码提交");
+        }
+        SubTaskSnapshot subTask = subTaskQueryPort.findById(ids.subTaskId());
+        if (subTask == null) {
+            throw new BizException(400, "子任务不存在: " + ids.subTaskId());
+        }
+        String subject = commitSubject(note);
+        ExecutorCommitCoordinator.Outcome outcome = commitCoordinator.commitStaged(
+                ids.taskId(), ids.subTaskId(), ids.agentId(), subTask.context(), subject, null);
+        if (outcome.status() == ExecutorCommitCoordinator.Status.NOT_APPLICABLE) {
+            return Map.of("status", "NOT_APPLICABLE", "message", "非 git 任务，无需阶段提交");
+        }
+        if (outcome.committed()) {
+            boolean registered = true;
+            try {
+                Map<String, Object> entry = new LinkedHashMap<>();
+                entry.put("sha", outcome.sha());
+                entry.put("branch", outcome.branch());
+                entry.put("note", subject);
+                entry.put("paths", commitPaths(paths));
+                entry.put("at", java.time.OffsetDateTime.now().toString());
+                // 逻辑定位而非对象存储地址：代码文件集的权威副本就是执行者分支上的 commit
+                entry.put("storageUrl", "commit:" + outcome.branch() + "@" + outcome.sha());
+                subTaskCommandPort.appendCodeCommit(ids.subTaskId(), entry);
+            } catch (Exception e) {
+                // 登记是旁挂观测：提交已成功，不能因登记失败让模型以为提交没做
+                registered = false;
+                log.warn("阶段提交登记失败（提交已成功）: subTaskId={}, err={}",
+                        ids.subTaskId(), e.toString());
+            }
+            return Map.of("status", "COMMITTED", "sha", outcome.sha(),
+                    "branch", outcome.branch(), "registered", registered);
+        }
+        return Map.of("status", outcome.status().name(),
+                "message", outcome.message() == null ? "" : outcome.message());
+    }
+
+    /** 阶段提交说明：折叠空白、限 72 字（与平台代提交的 subject 上限一致）。 */
+    private static String commitSubject(String note) {
+        String normalized = note == null ? "" : note.replaceAll("\\s+", " ").trim();
+        if (normalized.isEmpty()) {
+            throw new BizException(400, "note 不能为空：阶段提交必须说明改了什么");
+        }
+        return normalized.length() <= 72 ? normalized : normalized.substring(0, 72);
+    }
+
+    /** 阶段改动路径：逗号分隔、去重、单条限 200 字、最多 50 条（仅供登记，不参与提交决策）。 */
+    private static List<String> commitPaths(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        return Arrays.stream(raw.split(","))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .distinct()
+                .limit(50)
+                .map(s -> s.length() <= 200 ? s : s.substring(0, 200))
+                .toList();
     }
 
     /**

@@ -106,6 +106,18 @@ public interface SubTaskCommandPort {
     void block(Long subTaskId, String reason, Long agentId);
 
     /**
+     * 追加一条代码阶段提交登记（`GT-4②`）。
+     *
+     * <p>提供方在 {@code sub_task.context.codeCommits} 末尾追加，保留最近 20 条；
+     * 子任务不存在 / entry 为空时静默忽略（登记是旁挂观测，不能反向阻断执行）。
+     * 同一子任务的工具调用串行，读-改-写窗口由该串行性兜住。</p>
+     *
+     * @param subTaskId 子任务 ID
+     * @param entry     登记项（sha / branch / note / paths / at / storageUrl）
+     */
+    void appendCodeCommit(Long subTaskId, Map<String, Object> entry);
+
+    /**
      * 把 PENDING 子任务分配给指定 Agent（<b>不透明命令</b>，W8 新增）。
      *
      * <p>「判定 + 写」整体在 task 域：{@code SubTaskService#assignNext} 内含 PENDING 前置校验 +

@@ -74,13 +74,16 @@ class InternalLlmExecutorToolsTest {
     /** GT-3：仓库定位（约束文档 repoPath 通道用）；单测里默认解析为 null ⇒ 走平台通道。 */
     private final com.helloai.core.agent.runtime.git.GitWorkspaceLocator gitWorkspaceLocator =
             mock(com.helloai.core.agent.runtime.git.GitWorkspaceLocator.class);
+    /** GT-4②：阶段提交通道；提交本体由 ExecutorCommitCoordinatorTest 覆盖。 */
+    private final com.helloai.core.agent.runtime.git.ExecutorCommitCoordinator commitCoordinator =
+            mock(com.helloai.core.agent.runtime.git.ExecutorCommitCoordinator.class);
     private final InternalLlmExecutorTools tools =
             new InternalLlmExecutorTools(mcpToolService, attachmentPort, agentSkillSpecService,
                     subTaskCommandPort, sandboxExecutionService, skillExecutionSupport,
                     skillArtifactExportService, conversationService, sandboxCallLedger,
                     toolRegistryProvider, constraintDocCatalog,
                     subTaskQueryPort, conversationMediaRefPort, chatAttachmentMediaPort,
-                    gitWorkspaceLocator);
+                    gitWorkspaceLocator, commitCoordinator);
 
     /** REF-8.1 A1 强制闸门：本类工具仅可由内部执行链调用，单测需先绑定执行链上下文。 */
     @BeforeEach

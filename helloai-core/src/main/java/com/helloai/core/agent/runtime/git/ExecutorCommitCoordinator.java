@@ -113,6 +113,28 @@ public class ExecutorCommitCoordinator {
         if (payload == null) {
             return Outcome.of(Status.NOT_APPLICABLE, "未声明 git 派发载荷，按非 git 任务处理");
         }
+        return doCommit(taskId, subTaskId, agentId, payload,
+                subjectOf(subTaskTitle, subTaskId), excerptOf(executionOutput));
+    }
+
+    /**
+     * `GT-4②`：执行中途按阶段提交（subject 由执行者模型给出）。
+     *
+     * <p>与 {@link #commitIfDeclared} 共用同一提交路径（载荷 / 目录 / 边界 / 写者切分 / 幂等），
+     * 差异只有提交说明来源；最终提交仍由执行结束时的 {@code commitIfDeclared} 负责，
+     * 阶段提交之后若已无新改动会得到 {@code UNCHANGED}，不会建空提交。</p>
+     */
+    public Outcome commitStaged(Long taskId, Long subTaskId, Long agentId,
+                                Map<String, Object> subTaskContext, String subject, String body) {
+        GitDispatchPayload payload = payloadOf(subTaskContext);
+        if (payload == null) {
+            return Outcome.of(Status.NOT_APPLICABLE, "未声明 git 派发载荷，按非 git 任务处理");
+        }
+        return doCommit(taskId, subTaskId, agentId, payload, subject, body);
+    }
+
+    private Outcome doCommit(Long taskId, Long subTaskId, Long agentId, GitDispatchPayload payload,
+                             String subject, String body) {
         // 载荷残缺不能猜着补：缺 baseSha 就不知道父提交，缺 branchName 就不知道写哪
         List<String> missing = payload.missingFields();
         if (!missing.isEmpty()) {
@@ -129,8 +151,6 @@ public class ExecutorCommitCoordinator {
             return Outcome.of(Status.FAILED, "仓库目录无法定位：请检查 helloai.git.enabled 与"
                     + " helloai.sandbox.opensandbox.volume.workspace-root: taskId=" + taskId);
         }
-        String subject = subjectOf(subTaskTitle, subTaskId);
-        String body = excerptOf(executionOutput);
         // ★GT-8 丙形态：载荷带 workDir ⇒ 工作区在执行方独立 clone 里，提交必须**在那里**算。
         //   在平台仓算会得到「工作区与父提交相同」的空提交——因为平台仓里根本没有 agent 写的文件，
         //   而 UNCHANGED 会被读成「这次执行没改动」，与事实相反且不报错。
