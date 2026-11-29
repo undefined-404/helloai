@@ -28,4 +28,29 @@ public final class ManualInterventionReasons {
      * 即「当前执行者做不到」，而非「任务本身有缺陷」。</p>
      */
     public static final String EXECUTOR_REPORTED_BLOCKED = "executor_reported_blocked";
+
+    // ══════════════════════════════════════════════════════════════
+    //  阻塞来源（`sub_task.context.blockedSource`，`GT-5`）
+    // ══════════════════════════════════════════════════════════════
+
+    /**
+     * 阻塞来源的 context 键。
+     *
+     * <p>写入：{@code SubTaskStateMachineServiceImpl#block}（唯一写点）。
+     * 读取：{@code SubTaskBlockedAutoRedispatchTask}（据此决定要不要自动重派）。</p>
+     */
+    public static final String KEY_BLOCKED_SOURCE = "blockedSource";
+
+    /** 执行方上报的阻塞（可能靠换人 / 重试缓解 ⇒ 值得自动重派）。 */
+    public static final String BLOCKED_SOURCE_EXECUTOR = "executor";
+
+    /**
+     * 平台派发前判定的阻塞（配置缺项 / 环境不支持 ⇒ <b>不自动重派</b>）。
+     *
+     * <p><b>为什么要区分</b>（2026-11-27 实测依据）：git 开关没开时派发被 fail-close 拒，
+     * 子任务留在 PENDING，孤儿巡检每 5 分钟拾起一次、每次都撞同一条错——单个探针任务
+     * 在十几分钟内触发了 <b>32 次</b>孤儿巡检日志。配置不改，重派一万次结果都一样，
+     * 只会烧掉重派预算、把日志刷满，而真正的动作是「人去改配置」。</p>
+     */
+    public static final String BLOCKED_SOURCE_PRECHECK = "precheck";
 }

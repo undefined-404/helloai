@@ -25,6 +25,7 @@ import com.helloai.core.agent.runtime.AgentContext;
 import com.helloai.core.agent.runtime.AgentExecutionResult;
 import com.helloai.core.agent.runtime.ExecutionEnvironment;
 import com.helloai.core.agent.runtime.ExecutionProgressRecorder;
+import com.helloai.core.agent.runtime.git.GitDispatchPayload;
 import com.helloai.core.agent.runtime.loop.LoopCheckpointListener;
 import com.helloai.core.agent.session.service.AgentSessionService;
 import com.helloai.core.agent.skill.AgentSkillSpecService;
@@ -624,6 +625,24 @@ public class AgentRuntimeContextAssembler {
      * 执行恢复上下文（重派接续，仅命中时注入；B3 Resume 起附带事件流已完成事实）+
      * 返工修正指引 + 回填要求。
      */
+    /**
+     * 从子任务 context 里取 git 任务的执行方工作目录（`GT-8` 丙形态），非 git 任务返回 {@code null}。
+     *
+     * <p><b>为什么复用 {@link GitDispatchPayload#from}</b>：载荷形状由那个类拥有，键名常量也在那里
+     * （`GT-8` 的设计注释已写明「定义载荷形状的类拥有它的键」）。在这里直接 {@code get("gitDispatch")}
+     * 再 {@code get("workDir")} 等于把同一形状抄第二份，两侧改动必然分叉（判据 4）。</p>
+     */
+    private static String gitWorkDirOf(Map<String, Object> context) {
+        if (context == null || context.isEmpty()) {
+            return null;
+        }
+        GitDispatchPayload payload = GitDispatchPayload.from(context.get(GitDispatchPayload.KEY));
+        if (payload == null || payload.workDir() == null || payload.workDir().isBlank()) {
+            return null;
+        }
+        return payload.workDir();
+    }
+
     private String buildUserPrompt(SubTaskSnapshot subTask, String runningSpecSection, String dependencySection,
                                    RecoveryContext recovery,
                                    List<AgentEventTraceItem> completedTrace) {
@@ -644,6 +663,22 @@ public class AgentRuntimeContextAssembler {
         // 当前子任务四要素
         sb.append("## 当前任务\n");
         sb.append("任务标题: ").append(subTask.title()).append("\n");
+        // GT-8 丙形态：git 任务的执行方工作目录（`sub_task.context.gitDispatch.workDir`）。
+        // ★为什么必须显式注入：派发侧一定会写 workDir（`prepareExecutorWorkspace` 返回 null 即整条
+        //   派发失败），代提交也一定会按它去 `exec/s{subId}/repo` 算改动——但执行方此前拿不到这个值，
+        //   只能从子任务正文里猜 `/workspace/repo`。猜错的后果是静默的：文件写进平台仓、
+        //   平台去 exec 仓提交，`ExecutorCommitService` 判「工作区与父提交树相同」⇒ UNCHANGED，
+        //   而 UNCHANGED 的语义是「这次执行没改动」，与事实正相反，不报错也不留痕（判据 1）。
+        //   真机实证（2026-11-29，任务 2126884607122427905 子任务 2）：执行方写出 EnvUtils.java +
+        //   EnvUtilsTest.java 到 /workspace/repo，exec 仓 `git status` 为空，代提交 status=UNCHANGED。
+        String workDir = gitWorkDirOf(subTask.context());
+        if (workDir != null) {
+            sb.append("工作目录: ").append(workDir).append("\n");
+            sb.append("（★本子任务是 git 任务：所有代码文件的读、写、改都必须在该目录下进行，")
+                    .append("不要使用其它路径。该目录是本子任务独占的克隆，平台只在该目录里计算你的改动。")
+                    .append("沙箱内禁止执行任何 git 命令（add/commit/branch/checkout/push 一律不许）——")
+                    .append("分支创建与提交由平台代办。写文件即可，无需自行提交。）\n");
+        }
         if (subTask.content() != null && !subTask.content().isBlank()) {
             sb.append("任务描述: ").append(subTask.content()).append("\n");
         }

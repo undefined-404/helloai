@@ -49,7 +49,7 @@ import java.util.Map;
  *   <li>分配前「需读原始附件」能力预检（`LOG-20261011-007` A 能力闸）
  *       ——验收要求「逐项核对导出文件原始列 / 原始字段」的任务不分配给
  *       无结构化附件解析能力的 Agent（内部 LLM 的 `internal_read_attachment`
- *       只做 UTF-8 解码，二进制 xlsx/docx/pdf 读不出结构化列）。
+ *       **只服务文本族**，二进制 xlsx/docx/pdf 它解不出结构化列，只会明确拒绝并指路沙箱）。
  *       与上一条**同族、同处置**（共用 timeline 事件与人工介入标记），仅信号源不同</li>
  * </ul>
  *
@@ -77,6 +77,20 @@ public class ResilientDispatcher implements TaskDispatchPort {
     private final AgentDispatchProperties agentDispatchProperties;
     private final TaskTimelinePort taskTimelinePort;
     private final AgentExecutionRecordService agentExecutionRecordService;
+    /**
+     * 沙箱执行通道的唯一启用事实源（{@code internal_run_in_sandbox} 是否在册）。
+     *
+     * <p><b>为什么派发器需要它</b>：{@code §6.52} 执行密集闸问「这个 Agent 有没有可用的执行手段」，
+     * 而执行手段有两个来源——Agent 自带（{@code supportsMCP}）<b>或</b>平台代跑（沙箱）。只看前者
+     * 会把内部 LLM 全部拦下（它的 {@code supportsMCP} 恒 {@code false}），而它实际上能在沙箱里执行
+     * shell 并改仓库文件。判据口径订正的完整理由见
+     * {@link AgentCapability#hasLocalExecutionCapability(Agent, boolean)}。</p>
+     *
+     * <p><b>取「启用事实源」而不是自己读配置</b>：{@code OpenSandboxProperties#isEnabled()} 同时决定
+     * 工具是否出现在模型可见列表里（{@code SandboxExecutionToolContributor}）。若两处各判一次，
+     * 会出现「闸认为有沙箱能力、工具却被摘除」——被拦的反面是派下去必然失败。故读同一个方法。</p>
+     */
+    private final com.helloai.common.config.OpenSandboxProperties sandboxProperties;
 
     private static final String DISPATCH_CB_NAME = "agentDispatch";
 
@@ -168,7 +182,7 @@ public class ResilientDispatcher implements TaskDispatchPort {
             // 心跳新鲜度 fast-fail —— online_status 翻 OFFLINE 依赖 5min 阈值 + 60s 巡检，
             // 存在"DB 仍 ONLINE 但 Agent 已死"的滞后窗口；对需运行时存活的 Agent（CLI_CLIENT）
             // 复用 AgentSelector 的心跳新鲜度判断，不新鲜直接走 fallback 选替代 Agent。
-            // API_KEY_LLM / WEB_BROWSER 在 isHeartbeatFresh 内部已豁免。
+            // API_KEY_LLM 在 isHeartbeatFresh 内部已豁免。
             if (!agentSelector.isHeartbeatFresh(agent)) {
                 throw new AgentUnavailableException("Agent 心跳已陈旧（疑似失联），不可分配: " + agentId, agentId);
             }
@@ -180,8 +194,8 @@ public class ResilientDispatcher implements TaskDispatchPort {
             }
             // LOG-20261011-007 A 能力闸：需读原始附件预检（与上一条并列同风格、同处置）。
             // 治「接错活」——验收要求「逐项核对导出文件原始列」的子任务被派给
-            // API_KEY_LLM 内部执行者（其 internal_read_attachment 只做 UTF-8 解码，
-            // 二进制 xlsx 读不出结构化列）⇒ 注定返工至死信。
+            // API_KEY_LLM 内部执行者（其 internal_read_attachment 只服务文本族，
+            // 二进制 xlsx 解不出结构化列）⇒ 注定返工至死信。
             if (isAttachmentReadMismatch(agentId, subTaskId, agent)) {
                 throw new AgentUnavailableException(
                         "需读原始附件任务不匹配无结构化解析能力 Agent: agentId=" + agentId
@@ -206,7 +220,7 @@ public class ResilientDispatcher implements TaskDispatchPort {
         if (subTask == null || !subTaskQueryPort.isExecutionDense(subTaskId)) {
             return false;
         }
-        if (AgentCapability.hasLocalExecutionCapability(agent)) {
+        if (AgentCapability.hasLocalExecutionCapability(agent, sandboxProperties.isEnabled())) {
             return false;
         }
         taskTimelinePort.recordEvent(subTask.taskId(), subTask.id(),

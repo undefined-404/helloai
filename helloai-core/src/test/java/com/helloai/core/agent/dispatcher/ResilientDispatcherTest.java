@@ -78,6 +78,15 @@ class ResilientDispatcherTest {
     @Mock
     private com.helloai.core.agent.service.AgentExecutionRecordService agentExecutionRecordService;
 
+    /**
+     * 沙箱配置用<b>真实实例</b>而不是 {@code @Mock}：{@code §6.52} 执行密集闸的新判据要读
+     * {@code isEnabled()}，mock 的 {@code boolean} 默认 {@code false} 会让「有沙箱能力」那条分支
+     * 在本类里<b>永远走不到</b>（判据 39 第二形态：有实现、零调用方，测试全绿也看不出）。故显式给实例，
+     * 需要「沙箱关」的场景在具体用例内改这个真实对象的开关。
+     */
+    private final com.helloai.common.config.OpenSandboxProperties sandboxProperties =
+            new com.helloai.common.config.OpenSandboxProperties();
+
     private CircuitBreakerRegistry circuitBreakerRegistry;
     private ResilientDispatcher resilientDispatcher;
 
@@ -97,7 +106,8 @@ class ResilientDispatcherTest {
                 agentSelector,
                 agentDispatchProperties,
                 taskTimelinePort,
-                agentExecutionRecordService);
+                agentExecutionRecordService,
+                sandboxProperties);
         // assignNext fast-fail 段新增心跳新鲜度检查，默认桩为“新鲜”，
         // 心跳陈旧场景在具体用例中单独覆盖
         lenient().when(agentSelector.isHeartbeatFresh(any())).thenReturn(true);
@@ -280,7 +290,8 @@ class ResilientDispatcherTest {
                     agentSelector,
                     agentDispatchProperties,
                     taskTimelinePort,
-                    agentExecutionRecordService);
+                    agentExecutionRecordService,
+                    sandboxProperties);
             Agent online = onlineAgent(1L);
             when(agentService.getById(1L)).thenReturn(online);
 
@@ -410,6 +421,43 @@ class ResilientDispatcherTest {
             verify(taskTimelinePort).recordEvent(
                     eq(1100L), eq(100L), eq("sub_task_dispatch_skip_no_capability"),
                     eq(AgentRole.SYSTEM), eq(1L), anyMap());
+        }
+
+        @Test
+        @DisplayName("执行密集 + supportsMCP=false 的内部 LLM + 沙箱启用 → 正常分配（判据订正）")
+        void shouldAllowExecutionDenseToInternalLlmWhenSandboxEnabled() {
+            when(agentDispatchProperties.isFallbackSkipExecutionDense()).thenReturn(true);
+            // supportsMCP=false 是内部 LLM 的**事实**（它挂不了 MCP），但沙箱通道给了它执行手段。
+            Agent internalLlm = apiKeyLlmAgent(1L, false);
+            when(agentService.getById(1L)).thenReturn(internalLlm);
+            when(subTaskQueryPort.findById(100L)).thenReturn(executionDenseSubTask(100L));
+            when(subTaskQueryPort.isExecutionDense(100L)).thenReturn(true);
+
+            sandboxProperties.setEnabled(true);
+            try {
+                resilientDispatcher.assignNext(1L, 100L);
+            } finally {
+                sandboxProperties.setEnabled(false);
+            }
+
+            verify(subTaskCommandPort).assignNext(eq(1L), eq(100L));
+            verify(subTaskCommandPort, never()).markManualIntervention(anyLong(), anyString(), anyMap());
+        }
+
+        @Test
+        @DisplayName("同一 Agent：沙箱关 → 仍拒绝（证明放行来自沙箱判据而非别的条件）")
+        void shouldStillRejectSameInternalLlmWhenSandboxDisabled() {
+            when(agentDispatchProperties.isFallbackSkipExecutionDense()).thenReturn(true);
+            Agent internalLlm = apiKeyLlmAgent(1L, false);
+            when(agentService.getById(1L)).thenReturn(internalLlm);
+            when(subTaskQueryPort.findById(100L)).thenReturn(executionDenseSubTask(100L));
+            when(subTaskQueryPort.isExecutionDense(100L)).thenReturn(true);
+
+            assertThatThrownBy(() -> resilientDispatcher.assignNext(1L, 100L))
+                    .isInstanceOf(AgentUnavailableException.class)
+                    .hasMessageContaining("执行密集任务不匹配无本机能力 Agent");
+
+            verify(subTaskCommandPort, never()).assignNext(anyLong(), anyLong());
         }
 
         @Test

@@ -20,6 +20,8 @@ import com.helloai.core.task.entity.Task;
 import com.helloai.core.task.mapper.SubTaskMapper;
 import com.helloai.core.task.policy.TaskAgentPolicy;
 import com.helloai.core.agent.port.TaskDispatchPort;
+import com.helloai.core.agent.runtime.git.GitDispatchPayload;
+import com.helloai.core.agent.runtime.git.GitDispatchPreparer;
 import com.helloai.core.task.service.impl.SubTaskDispatchServiceImpl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -45,6 +47,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.verify;
@@ -82,6 +85,25 @@ class SubTaskDispatchServiceTest {
     @Mock
     private com.helloai.core.agent.service.CircuitBreakerAlertService alertService;
 
+    /**
+     * GT-4 的 git 派发前置。
+     *
+     * <p><b>默认桩是「非 git 任务」</b>：本组用例全部与 git 无关，默认桩让它们走原路径。
+     * 若不加桩，mock 返回 {@code null} 会让上游 NPE——那看起来像「派发坏了」，
+     * 实际只是「忘了告诉测试这条任务不是 git 任务」。</p>
+     */
+    @Mock
+    private GitDispatchPreparer gitDispatchPreparer;
+
+    /**
+     * 状态机服务（`GT-5`：派发前置不满足时落 BLOCKED 要经状态机，不直写 status）。
+     *
+     * <p>缺这个 mock 的症状是 NPE——`@InjectMocks` 只填它能对上的字段，新增字段没配 mock
+     * 就一直为 null，而失败点会落在调用它的那一行、看起来像「实现有 bug」。</p>
+     */
+    @Mock
+    private SubTaskStateMachineService subTaskStateMachineService;
+
     @InjectMocks
     private SubTaskDispatchServiceImpl subTaskDispatchService;
 
@@ -89,6 +111,12 @@ class SubTaskDispatchServiceTest {
     void setUp() {
         // 熔断默认禁用（现有测试不改动行为）
         lenient().when(agentDispatchProperties.getMaxReassignAttempts()).thenReturn(0);
+        // 默认「非 git 任务」：不建仓库、不建分支、不写载荷
+        lenient().when(gitDispatchPreparer.prepare(any(), any(), any(), any(), any(), any()))
+                .thenReturn(new GitDispatchPreparer.Result(
+                        GitDispatchPreparer.Status.NOT_GIT_TASK, null, 0, false, "测试默认：非 git 任务",
+                        // 非 git 任务不存在「远端分支就绪」这回事；false 表示不参与该判据
+                        false));
     }
 
     @Test
@@ -767,6 +795,124 @@ class SubTaskDispatchServiceTest {
                 any(), any(), eq("sub_task_dispatch_prepare"), any(), any(), any());
     }
 
+    // ══════════════════════════════════════════════════════════════
+    //  GT-4：git 派发前置（建执行者分支 + 载荷写入）
+    // ══════════════════════════════════════════════════════════════
+
+    @Test
+    @DisplayName("GT-4: 前置 PREPARED ⇒ 载荷写入 sub_task.context 后照常派发")
+    void shouldWriteGitPayloadThenDispatchWhenPrereqPrepared() {
+        when(agentDispatchProperties.getMaxReassignAttempts()).thenReturn(5);
+
+        GitDispatchPayload payload = new GitDispatchPayload(
+                "https://git.example.com/a.git", "abc1234", "helloai/t92-s82-a1", "fresh");
+
+        SubTask subTask = new SubTask();
+        subTask.setId(82L);
+        subTask.setTaskId(92L);
+        subTask.setStatus(SubTaskStatus.PENDING);
+        subTask.setAttemptTotal(0);
+        // 写完载荷后才「读得到」的那一行（含 gitDispatch）。
+        // 用状态位而不是 thenReturn 的调用序列：派发链里 getById 的调用次数会随实现变化，
+        // 数调用次数的桩在别人加一次查询时就会静默错位——而错位的表现是「前置拿到了别人的载荷」。
+        SubTask afterWrite = new SubTask();
+        afterWrite.setId(82L);
+        afterWrite.setTaskId(92L);
+        afterWrite.setStatus(SubTaskStatus.PENDING);
+        afterWrite.setContext(Map.of(GitDispatchPayload.KEY, payload.toMap()));
+        java.util.concurrent.atomic.AtomicBoolean written =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        when(subTaskService.getById(82L))
+                .thenAnswer(inv -> written.get() ? afterWrite : subTask);
+        doAnswer(inv -> {
+            written.set(true);
+            return null;
+        }).when(subTaskService).updateContextInNewTx(eq(82L), anyMap());
+        when(subTaskService.isReady(subTask)).thenReturn(true);
+        Agent preferred = new Agent();
+        preferred.setId(99L);
+        when(agentSelector.pickPreferredWithSnapshot(AgentRole.EXECUTOR, null))
+                .thenReturn(selectionOf(preferred));
+        when(gitDispatchPreparer.prepare(any(), any(), any(), any(), any(), any()))
+                .thenReturn(new GitDispatchPreparer.Result(
+                        // 默认装配（内部 LLM 也走这条路）不要求远端分支就绪 ⇒ remoteBranchReady=true
+                        // 只有在显式声明 CLI_CLIENT 时才由 GT-7 判它，见专用用例
+                        GitDispatchPreparer.Status.PREPARED, payload, 1, false, "已建 helloai/t92-s82-a1",
+                        true));
+
+        Long result = subTaskDispatchService.dispatchPendingSubTaskAuto(82L, AgentRole.EXECUTOR);
+
+        assertThat(result).isEqualTo(99L);
+        // 前置拿到的必须是本子任务的身份，且首次派发「没有上一份载荷 / 没有显式起点」
+        verify(gitDispatchPreparer).prepare(eq(92L), eq(82L), isNull(), isNull(), isNull(), isNull());
+        verify(subTaskService).updateContextInNewTx(82L, Map.of(GitDispatchPayload.KEY, payload.toMap()));
+        verify(taskDispatchPort).assignNext(99L, 82L, null);
+    }
+
+    @Test
+    @DisplayName("★GT-4: 前置失败 ⇒ 抛 BizException、不派发、且不消耗重派预算（未派出就不烧预算）")
+    void shouldRefuseDispatchAndKeepBudgetWhenGitPrereqFails() {
+        when(agentDispatchProperties.getMaxReassignAttempts()).thenReturn(5);
+
+        SubTask subTask = new SubTask();
+        subTask.setId(82L);
+        subTask.setTaskId(92L);
+        subTask.setStatus(SubTaskStatus.PENDING);
+        subTask.setAttemptTotal(0);
+        when(subTaskService.getById(82L)).thenReturn(subTask);
+        when(subTaskService.isReady(subTask)).thenReturn(true);
+        Agent preferred = new Agent();
+        preferred.setId(99L);
+        when(agentSelector.pickPreferredWithSnapshot(AgentRole.EXECUTOR, null))
+                .thenReturn(selectionOf(preferred));
+        when(gitDispatchPreparer.prepare(any(), any(), any(), any(), any(), any()))
+                .thenReturn(new GitDispatchPreparer.Result(
+                        GitDispatchPreparer.Status.START_POINT_UNDECIDED, null, 0, false,
+                        "子任务已有执行者分支（下一次是 a2），但没有声明本次起点", false));
+
+        assertThatThrownBy(() -> subTaskDispatchService.dispatchPendingSubTaskAuto(82L, AgentRole.EXECUTOR))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("git 派发前置未满足")
+                .hasMessageContaining("START_POINT_UNDECIDED");
+
+        // 未派出 ⇒ 三条都不得发生：不烧预算、不派发、不写载荷
+        verify(subTaskMapper, never()).incrementAttemptTotal(anyLong(), any(OffsetDateTime.class));
+        verify(taskDispatchPort, never()).assignNext(any(), any(), any());
+        verify(subTaskService, never()).updateContextInNewTx(any(), anyMap());
+    }
+
+    @Test
+    @DisplayName("★GT-4: 载荷回读为空 ⇒ 抛异常不派发（mergeContext 会静默不写，不能默认它写成功了）")
+    void shouldRefuseDispatchWhenPayloadReadBackEmpty() {
+        when(agentDispatchProperties.getMaxReassignAttempts()).thenReturn(5);
+
+        GitDispatchPayload payload = new GitDispatchPayload(
+                "https://git.example.com/a.git", "abc1234", "helloai/t92-s82-a1", "fresh");
+
+        SubTask subTask = new SubTask();
+        subTask.setId(82L);
+        subTask.setTaskId(92L);
+        subTask.setStatus(SubTaskStatus.PENDING);
+        subTask.setAttemptTotal(0);
+        // 始终返回没有 context 的那一行：模拟「写了个寂寞」
+        when(subTaskService.getById(82L)).thenReturn(subTask);
+        when(subTaskService.isReady(subTask)).thenReturn(true);
+        Agent preferred = new Agent();
+        preferred.setId(99L);
+        when(agentSelector.pickPreferredWithSnapshot(AgentRole.EXECUTOR, null))
+                .thenReturn(selectionOf(preferred));
+        when(gitDispatchPreparer.prepare(any(), any(), any(), any(), any(), any()))
+                .thenReturn(new GitDispatchPreparer.Result(
+                        GitDispatchPreparer.Status.PREPARED, payload, 1, false, "ok", true));
+
+        assertThatThrownBy(() -> subTaskDispatchService.dispatchPendingSubTaskAuto(82L, AgentRole.EXECUTOR))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("载荷未能写入");
+
+        verify(taskDispatchPort, never()).assignNext(any(), any(), any());
+        verify(subTaskMapper, never()).incrementAttemptTotal(anyLong(), any(OffsetDateTime.class));
+    }
+
     @Test
     @DisplayName("redispatchDeadLetter 清零计数并直接指派 ASSIGNED")
     void shouldResetCountAndAssignWhenRedispatchDeadLetter() {
@@ -815,6 +961,82 @@ class SubTaskDispatchServiceTest {
 
         verify(subTaskMapper, never()).resetAttemptTotal(anyLong(), any());
         verify(subTaskService, never()).changeStatus(anyLong(), any(), anyLong());
+    }
+
+    @Test
+    @DisplayName("★GT-5: 前置阻塞 ⇒ block() 必须**显式**传 precheck，不能靠 reporterAgentId==null 推导")
+    void shouldDeclarePrecheckSourceExplicitlyWhenGitPrereqFails() {
+        when(agentDispatchProperties.getMaxReassignAttempts()).thenReturn(5);
+
+        SubTask subTask = new SubTask();
+        subTask.setId(86L);
+        subTask.setTaskId(96L);
+        subTask.setStatus(SubTaskStatus.PENDING);
+        when(subTaskService.getById(86L)).thenReturn(subTask);
+        when(subTaskService.isReady(subTask)).thenReturn(true);
+        Agent preferred = new Agent();
+        preferred.setId(99L);
+        when(agentSelector.pickPreferredWithSnapshot(AgentRole.EXECUTOR, null))
+                .thenReturn(selectionOf(preferred));
+        when(gitDispatchPreparer.prepare(any(), any(), any(), any(), any(), any()))
+                .thenReturn(new GitDispatchPreparer.Result(
+                        GitDispatchPreparer.Status.ENV_UNSUPPORTED, null, 0, false,
+                        "沙箱未启用工作区卷（volume-enabled=false）", false));
+
+        assertThatThrownBy(() -> subTaskDispatchService.dispatchPendingSubTaskAuto(86L, AgentRole.EXECUTOR))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("ENV_UNSUPPORTED");
+
+        // ★判据是**第 4 个实参**：必须显式是 precheck。
+        // 真机实证缺陷：此前后台只传 (id, reason, null)，由 block() 从「reporterAgentId==null」
+        // 推导来源 ⇒ 人工经 API 标记阻塞、超时任务标记阻塞（同样传 null）会被一并标成 precheck，
+        // 于是自动重派巡检对它们永久跳过——一个夹具因此恒被跳过，且日志只说「队列前置阻塞」。
+        verify(subTaskStateMachineService).block(
+                eq(86L), any(), isNull(), eq(ManualInterventionReasons.BLOCKED_SOURCE_PRECHECK));
+    }
+
+    @Test
+    @DisplayName("★GT-5: 配置类阻塞（blockedSource=precheck）⇒ 自动重派直接跳过，不选人不动状态")
+    void shouldSkipAutoRedispatchWhenPrecheckBlocked() {
+        SubTask subTask = new SubTask();
+        subTask.setId(87L);
+        subTask.setTaskId(97L);
+        subTask.setStatus(SubTaskStatus.BLOCKED);
+        subTask.setContext(new java.util.HashMap<>(
+                Map.of(ManualInterventionReasons.KEY_BLOCKED_SOURCE,
+                        ManualInterventionReasons.BLOCKED_SOURCE_PRECHECK)));
+        when(subTaskService.getById(87L)).thenReturn(subTask);
+
+        SubTaskDispatchService.RedispatchResult result =
+                subTaskDispatchService.dispatchBlockedSubTaskAuto(87L, true);
+
+        assertThat(result.applied()).isFalse();
+        // 原因串是巡检分桶的依据（precheck_blocked 有独立计数，不再混进 backoff）
+        assertThat(result.reason()).isEqualTo("precheck_blocked");
+        // 配置不改结果恒定 ⇒ 绝不能走到选人（那会烧预算、也会让日志看起来像「在等重试」）
+        verify(agentSelector, never()).pickPreferredWithSnapshot(any(), any());
+        verify(subTaskService, never()).resetToPendingForDispatch(anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("★GT-5: 人工/超时阻塞（无 blockedSource 键）仍可自动重派——缺键不得当 precheck")
+    void shouldNotTreatMissingBlockedSourceAsPrecheck() {
+        SubTask subTask = new SubTask();
+        subTask.setId(88L);
+        subTask.setTaskId(98L);
+        subTask.setStatus(SubTaskStatus.BLOCKED);
+        // 历史数据形态：context 里没有 blockedSource（GT-5 之前建的）
+        subTask.setContext(new java.util.HashMap<>());
+        when(subTaskService.getById(88L)).thenReturn(subTask);
+        // 选不出人 ⇒ 落到 no_candidate，但**必须**先走到选人这一步才说明没被当成 precheck 跳过
+        lenient().when(agentSelector.pickPreferredWithSnapshot(any(), any()))
+                .thenReturn(new AgentSelector.Selection(null, null));
+
+        SubTaskDispatchService.RedispatchResult result =
+                subTaskDispatchService.dispatchBlockedSubTaskAuto(88L, true);
+
+        assertThat(result.reason()).isEqualTo("no_candidate");
+        verify(agentSelector).pickPreferredWithSnapshot(any(), any());
     }
 
     @Test

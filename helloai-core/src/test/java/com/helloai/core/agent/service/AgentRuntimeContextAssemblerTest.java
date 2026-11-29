@@ -566,6 +566,64 @@ class AgentRuntimeContextAssemblerTest {
 
     // #endregion
 
+    // #region Prompt 装配：git 任务的工作目录注入（GT-8 丙形态）
+
+    @Nested
+    @DisplayName("Prompt 装配：git 任务工作目录")
+    class GitWorkDirInjection {
+
+        @Test
+        @DisplayName("gitDispatch 带 workDir → 正文里给出该目录 + 禁 git 约束")
+        void shouldInjectWorkDirWhenGitDispatchPresent() {
+            SubTaskFixture subTask = subTask();
+            subTask.setContent("新增 EnvUtils");
+            subTask.setContext(Map.of("gitDispatch", Map.of(
+                    "repoUrl", "https://example.com/repo.git",
+                    "baseSha", "ce02f81e",
+                    "branchName", "helloai/t1-s2-a1",
+                    "startFrom", "fresh",
+                    "workDir", "/workspace/exec/s2/repo")));
+
+            String prompt = invokeAssemble(subTask, agent(), List.of(), List.of()).getUserPrompt();
+
+            assertThat(prompt)
+                    .contains("工作目录: /workspace/exec/s2/repo")
+                    .contains("沙箱内禁止执行任何 git 命令");
+        }
+
+        @Test
+        @DisplayName("非 git 任务（无 gitDispatch）→ 零注入，不出现工作目录段")
+        void shouldNotInjectWhenNotGitTask() {
+            SubTaskFixture subTask = subTask();
+            subTask.setContent("普通子任务");
+            subTask.setContext(Map.of());
+
+            String prompt = invokeAssemble(subTask, agent(), List.of(), List.of()).getUserPrompt();
+
+            assertThat(prompt)
+                    .doesNotContain("工作目录:")
+                    .doesNotContain("沙箱内禁止执行任何 git 命令");
+        }
+
+        @Test
+        @DisplayName("gitDispatch 存在但缺 workDir（旧四字段载荷）→ 零注入")
+        void shouldNotInjectWhenWorkDirAbsent() {
+            SubTaskFixture subTask = subTask();
+            subTask.setContent("旧任务");
+            subTask.setContext(Map.of("gitDispatch", Map.of(
+                    "repoUrl", "https://example.com/repo.git",
+                    "baseSha", "ce02f81e",
+                    "branchName", "helloai/t1-s2-a1",
+                    "startFrom", "fresh")));
+
+            String prompt = invokeAssemble(subTask, agent(), List.of(), List.of()).getUserPrompt();
+
+            assertThat(prompt).doesNotContain("工作目录:");
+        }
+    }
+
+    // #endregion
+
     // #region 恢复上下文
 
     @Nested

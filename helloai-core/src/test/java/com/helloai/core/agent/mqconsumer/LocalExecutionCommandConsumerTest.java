@@ -4,6 +4,7 @@ import com.helloai.common.constant.AgentAccessType;
 import com.helloai.common.constant.AgentRole;
 import com.helloai.common.constant.ExecutionStatus;
 import com.helloai.common.constant.SubTaskStatus;
+import com.helloai.common.constant.TimelineEventCode;
 import com.helloai.core.agent.command.ExecutionResultHandler;
 import com.helloai.core.agent.domain.ExecutionCommand;
 import com.helloai.core.agent.entity.Agent;
@@ -12,6 +13,7 @@ import com.helloai.core.agent.runtime.AgentExecutionResult;
 import com.helloai.core.agent.runtime.AgentRuntime;
 import com.helloai.core.agent.runtime.ExecutionEnvironmentProvider;
 import com.helloai.core.agent.runtime.LocalProcessEnvironment;
+import com.helloai.core.agent.runtime.git.ExecutorCommitCoordinator;
 import com.helloai.core.agent.runtime.sandbox.SandboxExecutionService;
 import com.helloai.core.agent.service.AgentExecutionRecordService;
 import com.helloai.core.agent.service.AgentMcpServerService;
@@ -21,6 +23,7 @@ import com.helloai.core.agent.port.SubTaskCommandPort;
 import com.helloai.core.agent.port.SubTaskQueryPort;
 import com.helloai.core.agent.port.SubTaskSnapshot;
 import com.helloai.core.agent.port.TaskTimelinePort;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -40,6 +43,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.same;
 import static org.mockito.Mockito.verify;
@@ -99,8 +103,26 @@ class LocalExecutionCommandConsumerTest {
     @Mock
     private DeliverableReader deliverableReader;
 
+    /** `GT-4` 代码代提交（判定在协调器；本类只按结论留痕）。 */
+    @Mock
+    private ExecutorCommitCoordinator commitCoordinator;
+
     @InjectMocks
     private LocalExecutionCommandConsumer localExecutionCommandConsumer;
+
+    /**
+     * 默认桩：非 git 任务。
+     *
+     * <p>多数用例关心的是编排顺序，不关心代提交；不给桩时 {@code commitIfDeclared} 返回 null，
+     * 调用点会在 {@code outcome.noteworthy()} 上 NPE——那个 NPE 会被本类自己的 catch 吞掉并记
+     * error 日志，用例仍然「绿」，但失败形态与真实缺陷混在一起了。</p>
+     */
+    @BeforeEach
+    void stubCommitCoordinatorAsNonGitTask() {
+        lenient().when(commitCoordinator.commitIfDeclared(any(), any(), any(), any(), any(), any()))
+                .thenReturn(new ExecutorCommitCoordinator.Outcome(
+                        ExecutorCommitCoordinator.Status.NOT_APPLICABLE, null, null, "非 git 任务"));
+    }
 
     @Nested
     @DisplayName("Runtime 真身分层编排（G-002 单轨唯一执行入口）")
@@ -450,6 +472,82 @@ class LocalExecutionCommandConsumerTest {
             localExecutionCommandConsumer.consume(baseCommand());
 
             verify(deliverableReader, never()).readLatestMarkdown(any());
+        }
+
+        // ------------------------------------------------------------ GT-4 代提交调用点
+
+        @Test
+        @DisplayName("★ 执行成功后调代提交，并把结论写进时间线（reviewer 侧可见）")
+        void shouldInvokeCommitCoordinatorAndRecordEvent() {
+            setAgentRuntime();
+            SubTaskSnapshot subTask = subTask();
+            Agent agent = agent();
+            agent.setAccessType(AgentAccessType.API_KEY_LLM);
+            AgentContext ctx = assembledContext();
+
+            when(subTaskQueryPort.findById(22L)).thenReturn(subTask);
+            when(agentService.getById(11L)).thenReturn(agent);
+            when(agentExecutionRecordService.markRunning(44L)).thenReturn(true);
+            when(agentMcpServerService.getEnabledToolsForAccess(11L, AgentAccessType.API_KEY_LLM))
+                    .thenReturn(List.of("submitResult"));
+            when(executionEnvironmentProvider.resolve(AgentAccessType.API_KEY_LLM))
+                    .thenReturn(new LocalProcessEnvironment());
+            when(contextAssembler.assemble(any(), any(), any(), any(), any())).thenReturn(ctx);
+            when(agentRuntime.execute(any(AgentContext.class)))
+                    .thenReturn(AgentExecutionResult.builder()
+                            .status(ExecutionStatus.SUCCESS).output("out").finishReason("STOP").build());
+            when(commitCoordinator.commitIfDeclared(eq(33L), eq(22L), eq(11L), any(), any(), eq("out")))
+                    .thenReturn(new ExecutorCommitCoordinator.Outcome(
+                            ExecutorCommitCoordinator.Status.COMMITTED,
+                            "helloai/t33-s22-a1", "abcdef1", "已提交"));
+
+            localExecutionCommandConsumer.consume(baseCommand());
+
+            // 调用点必须带齐三件定位信息：任务（找仓库）/ 子任务（校分支名）/ 执行者（写 trailer）
+            verify(commitCoordinator).commitIfDeclared(eq(33L), eq(22L), eq(11L), any(), any(), eq("out"));
+            verify(taskTimelinePort).recordEvent(eq(33L), eq(22L),
+                    eq(TimelineEventCode.SUB_TASK_CODE_COMMITTED.code()), eq(AgentRole.EXECUTOR), eq(11L),
+                    argThat(payload -> payload != null
+                            && "COMMITTED".equals(payload.get("outcome"))
+                            && "helloai/t33-s22-a1".equals(payload.get("branch"))
+                            && "abcdef1".equals(payload.get("sha"))));
+        }
+
+        @Test
+        @DisplayName("★ 代提交失败不阻断结果回写（FAILED 只留痕，执行仍算成功）")
+        void commitFailureShouldNotBlockResultWriteBack() {
+            setAgentRuntime();
+            SubTaskSnapshot subTask = subTask();
+            Agent agent = agent();
+            agent.setAccessType(AgentAccessType.API_KEY_LLM);
+            AgentContext ctx = assembledContext();
+
+            when(subTaskQueryPort.findById(22L)).thenReturn(subTask);
+            when(agentService.getById(11L)).thenReturn(agent);
+            when(agentExecutionRecordService.markRunning(44L)).thenReturn(true);
+            when(agentMcpServerService.getEnabledToolsForAccess(11L, AgentAccessType.API_KEY_LLM))
+                    .thenReturn(List.of("submitResult"));
+            when(executionEnvironmentProvider.resolve(AgentAccessType.API_KEY_LLM))
+                    .thenReturn(new LocalProcessEnvironment());
+            when(contextAssembler.assemble(any(), any(), any(), any(), any())).thenReturn(ctx);
+            when(agentRuntime.execute(any(AgentContext.class)))
+                    .thenReturn(AgentExecutionResult.builder()
+                            .status(ExecutionStatus.SUCCESS).output("out").finishReason("STOP").build());
+            when(commitCoordinator.commitIfDeclared(any(), any(), any(), any(), any(), any()))
+                    .thenReturn(new ExecutorCommitCoordinator.Outcome(
+                            ExecutorCommitCoordinator.Status.FAILED, null, null,
+                            "代提交失败: 分支不存在"));
+
+            localExecutionCommandConsumer.consume(baseCommand());
+
+            // 结果照常落地（一次提交失败不能把产出弄丢）
+            verify(executionResultHandler).applyResultAtomically(eq(44L), eq(22L), eq(11L), any());
+            // 但失败必须留痕，不能伪装成「这次没改动」
+            verify(taskTimelinePort).recordEvent(eq(33L), eq(22L),
+                    eq(TimelineEventCode.SUB_TASK_CODE_COMMITTED.code()), eq(AgentRole.EXECUTOR), eq(11L),
+                    argThat(payload -> payload != null
+                            && "FAILED".equals(payload.get("outcome"))
+                            && String.valueOf(payload.get("reason")).contains("分支不存在")));
         }
     }
 

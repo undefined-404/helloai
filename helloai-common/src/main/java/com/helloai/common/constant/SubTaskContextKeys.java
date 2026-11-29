@@ -186,6 +186,55 @@ public final class SubTaskContextKeys {
      */
     public static final String MEDIA_REF_IDS = "mediaRefIds";
 
+    /**
+     * 结构化验收命令（{@code Map}：{@code cmd / cwd / spec / timeoutSeconds / expectExitCode}，
+     * `GT-8`）。
+     *
+     * <p>语义 = 「合并后的代码，用哪条命令、在哪个目录、以什么退出码算通过」。解析与规范化
+     * 的唯一实现是 {@link com.helloai.common.util.AcceptanceCommand}，本常量转发它的
+     * {@code CONTEXT_KEY}，调用方不必知道字面量。</p>
+     *
+     * <p><b>为什么必须独立于 {@code acceptance}</b>：{@code acceptance} 是自然语言，
+     * {@code acceptanceKind=AUTOMATED} 只约束它「要写出可执行命令」这一<b>文本形态</b>；
+     * 平台侧从未把那段文字变成命令去跑（这正是 `GT-8` 验收机长期没有承载点的根因）。
+     * 从自由文本抠命令等于让正则 / LLM 在关键闸门上做解释，解释错了<b>不报错</b>，只表现为
+     * 「验收恒过」或「恒不过」——故命令必须显式声明。</p>
+     *
+     * <p><b>写入方只能是平台侧</b>：草案编辑（{@code PlannerAnalysisServiceImpl} 链路）与
+     * 人工编辑子任务。外部执行者<b>没有写这个键的能力</b>——{@code submitResult} 的签名里
+     * 没有 {@code context} 参数，这是类型层面的保证，不依赖任何运行时闸门。</p>
+     *
+     * <p><b>键缺失 = 不适用</b>（非 git 任务、文档类任务、存量任务），跳过验收机即可，
+     * <b>不得</b>读成「验收通过」也不得读成「验收失败」。</p>
+     */
+    public static final String ACCEPTANCE_COMMAND = com.helloai.common.util.AcceptanceCommand.CONTEXT_KEY;
+
+    /**
+     * 返工起点策略（{@code String}：{@code continue} / {@code fresh}，`GT-11`）。
+     *
+     * <p>语义 = 「这一次新的执行者分支从哪儿拉出来」：{@code continue} 从该子任务上一次尝试的
+     * 分支 HEAD 接着做（<b>活儿没干完</b>：租约超时 / 掉线）；{@code fresh} 从任务基线
+     * {@code helloai/t{taskId}} 重来（<b>活儿干完了但不合格</b>：审核驳回）。</p>
+     *
+     * <p><b>为什么必须显式存、且缺键不补默认值</b>：两档选错都<b>不报错</b>，只表现为
+     * 「返工了但毛病还在」——{@code continue} 选成 {@code fresh} 会丢掉上一版已完成的一半改动；
+     * 反之会在被否的实现上继续叠加。故派发侧读不出即判「未声明」并阻塞（fail-close），
+     * 而不是替人挑一个。</p>
+     *
+     * <p><b>写入方</b>：{@code SubTaskStateMachineServiceImpl#rework}（自动核驳）与
+     * {@code #reworkFresh}（人工驳回）、{@code SubTaskDispatchServiceImpl#redispatchDeadLetter}
+     * （死信重派）——这三处是「开启新一次执行尝试」的全部入口。取值由
+     * {@code StartPointPolicy} 按触发原因映射，映射表只有那一份。
+     * <b>读取方</b>：{@code GitDispatchPreparer#startFromOf}。</p>
+     *
+     * <p><b>为什么放 {@code common} 而不是 {@code RepoDeclaration}</b>（判据 16：看依赖方向，
+     * 不看名字像不像）：写入方在 <b>task 域</b>、读取方在 <b>agent 域</b>，而依赖链是
+     * {@code task(2) > agent(4)}——task 域可以依赖 agent 域的类型，反过来不行。键名两侧都要用，
+     * 只能落在两者都可依赖的最低层。{@code RepoDeclaration.KEY_START_FROM} 现在转发本常量
+     * （core→common 合法），全仓只有这一个字面量。</p>
+     */
+    public static final String START_FROM = "startFrom";
+
     private SubTaskContextKeys() {
     }
 }

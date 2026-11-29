@@ -12,6 +12,8 @@ import com.helloai.common.util.SubTaskRound;
 import com.helloai.common.constant.SubTaskContextKeys;
 import com.helloai.common.constant.SubTaskStatus;
 import com.helloai.common.constant.TimelineEventCode;
+import com.helloai.core.agent.AgentCapability;
+import com.helloai.core.agent.entity.Agent;
 import com.helloai.core.agent.executor.AgentSelector;
 import com.helloai.core.agent.executor.AgentSelector.AgentSelectionConstraints;
 import com.helloai.core.agent.executor.DispatchDecisionSnapshot;
@@ -24,8 +26,14 @@ import com.helloai.core.task.mapper.SubTaskMapper;
 import com.helloai.core.task.policy.TaskAgentPolicy;
 import com.helloai.core.agent.port.TaskDispatchPort;
 import com.helloai.core.agent.port.TaskDispatchPort.DispatchConstraints;
+import com.helloai.core.agent.runtime.git.GitDispatchPayload;
+import com.helloai.core.agent.runtime.git.GitDispatchPreparer;
+import com.helloai.core.agent.runtime.git.StartFrom;
+import com.helloai.core.agent.runtime.git.StartFromRecorder;
+import com.helloai.core.agent.runtime.git.StartTrigger;
 import com.helloai.core.task.service.SubTaskDispatchService;
 import com.helloai.core.task.service.SubTaskService;
+import com.helloai.core.task.service.SubTaskStateMachineService;
 import com.helloai.core.task.service.TaskService;
 import com.helloai.core.task.service.TaskTimelineService;
 import lombok.RequiredArgsConstructor;
@@ -57,6 +65,54 @@ public class SubTaskDispatchServiceImpl implements SubTaskDispatchService {
     private final TaskService taskService;
     /** 运行告警（熔断 / 无候选共用 webhook 通道；G-015 收口接入无候选告警）。 */
     private final CircuitBreakerAlertService alertService;
+    /** 派发前的 git 前置（`GT-4`：建执行者分支 + 产出四项载荷）。 */
+    private final GitDispatchPreparer gitDispatchPreparer;
+
+    /**
+     * 状态迁移唯一入口（`GT-5`：派发前置不满足时落 BLOCKED）。
+     *
+     * <p>直写 {@code sub_task.status} 会绕过 {@code SubTaskStateMachine} 的合法性校验与
+     * 时间线 / 通知副作用（CODE_STYLE §4.3.2「所有状态写入仍须经状态机类」）。</p>
+     */
+    private final SubTaskStateMachineService subTaskStateMachineService;
+
+    /**
+     * `§6.52` 执行密集闸的能力侧判定（<b>含沙箱通道</b>）。
+     *
+     * <p>口径与 {@code ResilientDispatcher#isExecutionDenseMismatch} 严格一致，判据本体单源在
+     * {@link AgentCapability#hasLocalExecutionCapability(Agent, boolean)}——两处各写一份必然分叉，
+     * 症状是「首派放行、回退拦下」。</p>
+     *
+     * <p><b>为什么用快照上的 {@code localExecutionCapable()} 做前置短路</b>：快照字段是
+     * {@code hasLocalExecutionCapability(entity)} 的<b>不含沙箱</b>版本（纯实体字段派生）。它判
+     * {@code true} 时结论已定（CLI_CLIENT 或真挂了 MCP），无需再查库拿实体；只有它判 {@code false}
+     * 时才需要按沙箱通道复核。这样既不改快照语义（那里还兼着 A 能力闸的读法），又不多查一次库。</p>
+     *
+     * @param snapshot 候选 Agent 的只读快照（可为 null：与原 {@code localExecutionCapable()} 同口径，
+     *                 null 视为具备，保证「缺失提交者不误拦」）
+     * @return true-具备本机执行能力
+     */
+    private boolean isLocalExecutionCapable(AgentProfileSnapshot snapshot) {
+        if (snapshot == null || snapshot.localExecutionCapable()) {
+            return true;
+        }
+        Agent entity = agentService.getById(snapshot.id());
+        return AgentCapability.hasLocalExecutionCapability(entity, sandboxProperties.isEnabled());
+    }
+
+    /**
+     * 沙箱执行通道启用事实源（`§6.52` 判据订正，2026-11-29）。
+     *
+     * <p><b>为什么 fallback 侧也要它</b>：执行密集闸在两处判定——派发前置（{@code ResilientDispatcher}）
+     * 与 N11 外部回退（本类）。两处若口径不一致，症状是「首派放行了、回退时又拦下」，而日志两处
+     * 各说各话、极难归因（判据 4：同一事实双处判定必分叉）。故同读 {@code OpenSandboxProperties#isEnabled()}，
+     * 与 {@code SandboxExecutionToolContributor} 的「工具是否在册」同源。</p>
+     *
+     * <p><b>★只作用于执行密集闸，不作用于 A 能力闸</b>：紧邻的「需读原始附件」判定继续用
+     * {@code hasStructuredAttachmentReadCapability}（判据不变）——沙箱能跑 shell 不等于能把
+     * {@code xlsx} 解成结构化列。两条闸刻意分开，此处正是它兑现价值的地方。</p>
+     */
+    private final com.helloai.common.config.OpenSandboxProperties sandboxProperties;
 
     /**
      * 重派退避序列（秒）：按已消耗的 {@code attempt_total} 逐级放大（G-015 B2.2）。
@@ -172,6 +228,14 @@ public class SubTaskDispatchServiceImpl implements SubTaskDispatchService {
             throw new BizException("只有 BLOCKED 状态的子任务才能自动重派: subTaskId=" + subTaskId
                     + ", status=" + subTask.getStatus());
         }
+        // ★配置类阻塞不自动重派（`GT-5`）：派发前置判出来的阻塞（git 开关没开 / 卷没配 /
+        // 声明缺字段）重派一万次也是同一条错——配置不改，结果恒定。放它进来只会烧掉
+        // 重派预算（默认 5 次后转 DEAD_LETTER），把「等人工改配置」变成「已进死信池」，
+        // 反而更难放行。与下面「人工介入标记」同一个处置方向：都等人工，只是来源不同。
+        if (!isSelfReportedBlocked(subTask) && isPrecheckBlocked(subTask)) {
+            log.debug("BLOCKED 自动重派跳过：派发前置阻塞（等人工改配置）: subTaskId={}", subTaskId);
+            return RedispatchResult.ofSkipped("precheck_blocked", null);
+        }
         // 人工介入标记 = 「等人工拍板」，自动链一律不碰；唯一例外 = 执行者自报阻塞
         //（该原因码表示「当前执行者做不到」，平台有确定处置 = 换执行者，plan §10.7.6）
         boolean selfReported = isSelfReportedBlocked(subTask);
@@ -219,6 +283,26 @@ public class SubTaskDispatchServiceImpl implements SubTaskDispatchService {
             return false;
         }
         return ManualInterventionReasons.EXECUTOR_REPORTED_BLOCKED.equals(markMap.get("reason"));
+    }
+
+    /**
+     * 是否「平台派发前判定的阻塞」（{@code context.blockedSource = precheck}，`GT-5`）。
+     *
+     * <p><b>为什么读 {@code blockedSource} 而不读原因文案</b>：文案是为排障写给人看的，
+     * 会随措辞调整而变；判别必须有一个稳定的字段。写入点唯一
+     * （{@code SubTaskStateMachineServiceImpl#block}），读取点唯一（这里），
+     * 两者共用 {@link ManualInterventionReasons} 的常量。</p>
+     *
+     * <p><b>缺键的历史数据按「非 precheck」处理</b>：本键是 `GT-5` 才加的，此前落库的 BLOCKED
+     * 都没有它；把「没有标记」当成 precheck 会让所有历史阻塞子任务突然不再自动重派。</p>
+     */
+    private static boolean isPrecheckBlocked(SubTask subTask) {
+        Map<String, Object> ctx = subTask.getContext();
+        if (ctx == null) {
+            return false;
+        }
+        return ManualInterventionReasons.BLOCKED_SOURCE_PRECHECK
+                .equals(ctx.get(ManualInterventionReasons.KEY_BLOCKED_SOURCE));
     }
 
     /**
@@ -354,6 +438,11 @@ public class SubTaskDispatchServiceImpl implements SubTaskDispatchService {
             throw new NoCandidateAgentException("无可用候选 Agent: role=" + role);
         }
 
+        // ★ GT-4：git 任务在派发前必须先把执行者分支建好、把四项载荷写进 sub_task.context。
+        // 放在计数之前——前置不满足属「未派出」，不该消耗重派预算（与上方 P1-1 同一条口径）；
+        // 放在选人之后——选不出人时不必 clone（那是 6.5s 的网络动作）
+        prepareGitDispatch(subTask, loadTask(subTask), preferred);
+
         // ★ P1-1 修复：只有真正选出执行者、进入派发，才消耗一次重派预算。
         // 「无候选」「状态非 PENDING」等**未派出**的失败不再累加 attempt_total、
         // 不再推进退避时钟 last_attempt_time ⇒ 不会把等待态误烧成熔断死信。
@@ -422,6 +511,17 @@ public class SubTaskDispatchServiceImpl implements SubTaskDispatchService {
         ctxChanged |= ctx.remove("dead_letter_reason") != null;
         ctxChanged |= ctx.remove("attempt_total") != null;
         ctxChanged |= ctx.remove("max_reassign_attempts") != null;
+        // ★GT-11 / GT-4 剩余动作③：死信重派 = 人拍板换人重做，起点取 FRESH（从任务基线重来）。
+        // 依据：进到 DEAD_LETTER 意味着这版实现已被反复判不合格（返工预算 / 重派预算耗尽），
+        // 接着在它上面改只会继承同一批问题；换人重做要的是一个干净起点。
+        // ★不写这一行的后果是必然死锁：下次派发 attempt>=2 读不到 startFrom ⇒
+        // START_POINT_UNDECIDED ⇒ BLOCKED(precheck) ⇒ 自动重派巡检永久跳过。
+        // 用返回的副本统一收口，避免「改了 ctx、落库的却是原 context」。
+        Map<String, Object> withStart = StartFromRecorder.record(ctx, StartTrigger.MANUAL_REDISPATCH, StartFrom.FRESH);
+        if (withStart != null) {
+            ctx = withStart;
+            ctxChanged = true;
+        }
         if (ctxChanged) {
             subTask.setContext(ctx);
         }
@@ -524,7 +624,7 @@ public class SubTaskDispatchServiceImpl implements SubTaskDispatchService {
                 log.debug("人工介入标记已存在，跳过重复回退: subTaskId={}", subTaskId);
                 return null;
             }
-            if (!fallbackAgent.localExecutionCapable()) {
+            if (!isLocalExecutionCapable(fallbackAgent)) {
                 taskTimelineService.recordEvent(subTask.getTaskId(), subTask.getId(),
                         TimelineEventCode.SUB_TASK_FALLBACK_SKIP_NEED_HUMAN.code(), AgentRole.SYSTEM, fallbackAgent.id(),
                         Map.of("reason", "execution_dense_no_local_capability",
@@ -540,8 +640,8 @@ public class SubTaskDispatchServiceImpl implements SubTaskDispatchService {
         }
 
         // `LOG-20261011-007` A 能力闸：需读原始附件的任务同 §6.52 处理——不自动回退给
-        // 无结构化附件解析能力的 API_KEY_LLM（其 internal_read_attachment 只做 UTF-8 解码，
-        // 二进制 xlsx/docx/pdf 读不出结构化列 ⇒ 注定返工至死信）。与上一条同族、同处置。
+        // 无结构化附件解析能力的 API_KEY_LLM（其 internal_read_attachment 只服务文本族，
+        // 二进制 xlsx/docx/pdf 解不出结构化列 ⇒ 注定返工至死信）。与上一条同族、同处置。
         if (agentDispatchProperties.isAttachmentReadSkipEnabled()
                 && SubTaskDispatchService.isAttachmentReadDense(subTask)) {
             if (SubTaskDispatchService.isManualInterventionMarked(subTask)) {
@@ -678,6 +778,111 @@ public class SubTaskDispatchServiceImpl implements SubTaskDispatchService {
         recordDispatchSnapshot(subTaskId, selection.snapshot());
         log.info("ASSIGNED超时已回收: subTaskId={}, originalAgentId={}, newPreferredAgentId={}",
                 subTaskId, originalAgentId, preferred.getId());
+    }
+
+    /**
+     * `GT-4`：派发前的 git 前置——建执行者分支、把四项载荷写进 {@code sub_task.context}。
+     *
+     * <p><b>为什么单点在这里</b>：{@link #dispatchPendingSubTaskAuto} 与
+     * {@link #dispatchPendingSubTaskCompensating} 是<b>所有自动派发</b>（planner 首次派发、
+     * 下游完成连锁、孤儿扫描、健康检查补偿）的公共入口。若各入口各拼一遍，早晚漏一个，
+     * 而漏掉的症状是「外部 agent 自己起一条分支、平台找不到产出」——<b>派发却是成功的</b>。</p>
+     *
+     * <p><b>为什么载荷写在 task 域</b>：{@code sub_task.context} 属本域，前置计算在
+     * {@code agent} 域（{@code runtime.git}）。跨域直写是「直捅」（CODE_STYLE §7.1），
+     * 与 {@link #recordDispatchSnapshot} 的切分同源：<b>算在 agent 域，写回在 task 域</b>。</p>
+     *
+     * <p><b>为什么失败要抛而不是先派出去</b>：对已声明 {@code repoUrl} 的任务，没有分支就没有
+     * 可比对的基线、没有可核的留痕，agent 照样能跑完并「成功」。这类失败不会自己浮出来，
+     * 只能在这里拦住。</p>
+     *
+     * <p><b>★为什么分成「落 BLOCKED」与「抛异常」两种</b>（`GT-5`）：判据是
+     * <b>「重派一次会不会得到不同结果」</b>——</p>
+     * <ul>
+     *   <li>{@code ENV_UNSUPPORTED}（配置禁忌）/ {@code START_POINT_UNDECIDED}（未声明起点）：
+     *       配置不改、声明不补，重派一万次结果恒定 ⇒ 落 {@code BLOCKED} 并带可读原因，
+     *       且标 {@code blockedSource=precheck} 让自动重派巡检跳过它。落在 PENDING 会让孤儿巡检
+     *       每 5 分钟撞一次同一条错（2026-11-27 实测 32 次）。</li>
+     *   <li>{@code FAILED}（clone 失败 / 网络 / 序号算不出）：可能是瞬时故障 ⇒ 保持抛异常、
+     *       留在 PENDING 由兜底重试。这类恰好<b>应该</b>被重试。</li>
+     * </ul>
+     */
+    private void prepareGitDispatch(SubTask subTask, Task task, com.helloai.core.agent.entity.Agent executor) {
+        GitDispatchPreparer.Result prep = gitDispatchPreparer.prepare(
+                subTask.getTaskId(),
+                subTask.getId(),
+                task == null ? null : task.getContext(),
+                // 起点声明的来源是**子任务**上下文，不是任务上下文（`GT-5`）：同一任务下的
+                // 不同子任务可以一个返工（continue）、一个重做（fresh）。传 subTask.context
+                // 而非从 task.context 读 startFrom——后者会让「返工 A」把 B 也带成 continue。
+                subTask.getContext(),
+                readGitDispatch(subTask),
+                // 无显式覆盖：起点一律按 sub_task.context.startFrom 读（读不出即未声明）
+                null);
+        if (prep.status() == GitDispatchPreparer.Status.NOT_GIT_TASK) {
+            return;
+        }
+        // ★GT-7：远端任务分支未就绪时，**只拦住外部执行者**。
+        //   外部 agent 按载荷里的 repoUrl/branchName 自行 clone，远端没有那条分支时它只能
+        //   自建——落在别的起点上，于是分叉，而派发与执行都会「成功」。
+        //   内部 LLM 在沙箱里不跑 git（GT-3 收窄），产出由平台代 commit 到执行者分支，
+        //   远端任务分支对它完全不必需 ⇒ 拿这条去拦内部任务等于把两件无关的事绑在一起。
+        if (prep.ok() && !prep.remoteBranchReady()
+                && executor != null
+                && executor.getAccessType() == AgentAccessType.CLI_CLIENT) {
+            // 缓一轮（不是永久失败）：意图还在，job 下一轮可能就建好了。
+            // 直接抛异常会让兜底巡检每轮撞同一条；置 BLOCKED 又把瞬态当成了配置类。
+            throw new BizException(400, "远端任务分支尚未就绪，暂不派发外部执行者（等异步建分支 job）: "
+                    + "subTaskId=" + subTask.getId() + ", taskId=" + subTask.getTaskId());
+        }
+        if (!prep.ok()) {
+            if (isPrecheckFailure(prep.status())) {
+                // 等人工：配置 / 声明不改就永不会成功。
+                // ★来源必须**显式声明**为 precheck，不能靠 block() 从 reporterAgentId==null 推导：
+                // 人工经 API 标记阻塞、超时任务也都传 null，推导会把它们一并标成 precheck
+                // ⇒ 自动重派巡检对它们永久跳过（真机实证：1 个夹具因此恒被跳过）。
+                subTaskStateMachineService.block(subTask.getId(),
+                        "git 派发前置未满足（" + prep.status() + "）: " + prep.message(), null,
+                        ManualInterventionReasons.BLOCKED_SOURCE_PRECHECK);
+                log.warn("git 派发前置未满足，子任务已置 BLOCKED 等人工处置: subTaskId={}, status={}, reason={}",
+                        subTask.getId(), prep.status(), prep.message());
+                // 抛出以中止本轮派发（调用方据此不继续走选人）；BLOCKED 已落库，故异常只作控制流
+                throw new BizException(400, "git 派发前置未满足，子任务已置 BLOCKED 等人工处置（"
+                        + prep.status() + "）: subTaskId=" + subTask.getId() + ", " + prep.message());
+            }
+            throw new BizException(400, "git 派发前置未满足，暂不派发（" + prep.status()
+                    + "）: subTaskId=" + subTask.getId() + ", " + prep.message());
+        }
+        subTaskService.updateContextInNewTx(subTask.getId(),
+                Map.of(GitDispatchPayload.KEY, prep.payload().toMap()));
+        if (readGitDispatch(subTaskService.getById(subTask.getId())) == null) {
+            throw new BizException(400, "git 派发载荷未能写入 sub_task.context.gitDispatch，"
+                    + "不派发（否则外部 agent 拿不到分支全名与基线）: subTaskId=" + subTask.getId());
+        }
+        log.debug("git 派发载荷已写入: subTaskId={}, branch={}, reused={}",
+                subTask.getId(), prep.payload().branchName(), prep.reusedBranch());
+    }
+
+    /**
+     * 该前置失败是否属「等人工」（配置 / 声明不改就永不会成功）。
+     *
+     * <p>只挑两种：{@link GitDispatchPreparer.Status#ENV_UNSUPPORTED}（沙箱配置禁忌）与
+     * {@link GitDispatchPreparer.Status#START_POINT_UNDECIDED}（未声明起点）。
+     * {@code REJECTED}（地址不在白名单）虽然也是配置问题，但它可经「改任务声明白名单」修复，
+     * 而改声明就是重派时会重新读的东西——先按可重试处理，避免把人逼到改库。
+     * {@code FAILED}（网络 / 序号）明确可重试。</p>
+     */
+    private static boolean isPrecheckFailure(GitDispatchPreparer.Status status) {
+        return status == GitDispatchPreparer.Status.ENV_UNSUPPORTED
+                || status == GitDispatchPreparer.Status.START_POINT_UNDECIDED;
+    }
+
+    /** 读该子任务上一次派发写下的载荷；没有 / 结构不符 ⇒ {@code null}。 */
+    private static GitDispatchPayload readGitDispatch(SubTask subTask) {
+        if (subTask == null || subTask.getContext() == null) {
+            return null;
+        }
+        return GitDispatchPayload.from(subTask.getContext().get(GitDispatchPayload.KEY));
     }
 
     /**

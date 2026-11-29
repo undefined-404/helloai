@@ -99,7 +99,7 @@ public final class AgentCapability {
     }
 
     /**
-     * §6.52 本机执行能力判定：CLI_CLIENT / WEB_BROWSER 天然可本机操作；
+     * §6.52 本机执行能力判定：CLI_CLIENT 天然可本机操作；
      * API_KEY_LLM 需 {@code capabilities.supportsMCP=true}。
      *
      * <p><b>归属说明（W8 归位）</b>：原为 {@code task.service.SubTaskDispatchService}
@@ -116,12 +116,51 @@ public final class AgentCapability {
      * @return true-具备本机执行能力
      */
     public static boolean hasLocalExecutionCapability(Agent agent) {
+        return hasLocalExecutionCapability(agent, false);
+    }
+
+    /**
+     * §6.52 本机执行能力判定（<b>含沙箱通道</b>）。
+     *
+     * <h2>为什么需要这个重载（★口径订正 2026-11-29）</h2>
+     * <p>原判据只有 {@code supportsMCP}，那是按「执行手段挂在 Agent 自己身上」设计的。但本闸立于
+     * <b>2026-08-10</b>（{@code 95e646d3}），而平台给内部 LLM 配沙箱执行通道是在
+     * <b>2026-11-15/19</b>（{@code fdc61af8} / {@code 18deac4d}，{@code internal_run_in_sandbox}）——
+     * <b>闸的立论前提在它自身代码之后三个月就被推翻了</b>，而判据没跟着改。</p>
+     *
+     * <p>事实层面（2026-11-29 真机实测，不是推断）：内部 LLM 的 {@code internal_run_in_sandbox}
+     * 在 {@code python:3.12} 默认规格里有 {@code python3} 与 {@code git}，能执行 shell、能改
+     * {@code /workspace/repo} 下的文件；而平台 JGit 读的是<b>同一份磁盘</b>，因此它的改动照样能
+     * 被 {@code ExecutorCommitCoordinator} 代提交成 {@code a{n}}。<b>「不能在本机跑东西」这个
+     * 结论对内部 LLM 已经不成立</b>。</p>
+     *
+     * <p><b>所以 {@code supportsMCP} 是问错了问题</b>：它问「这个 Agent 自己能不能挂 MCP」，
+     * 而闸想问的是「这个 Agent 有没有可用的执行手段」。执行手段有两个来源——Agent 自带
+     * （{@code supportsMCP}）<b>或</b>平台代跑（沙箱）。只看前者会漏掉后者。</p>
+     *
+     * <h2>为什么沙箱可用性由调用方传入，而不是在这里查配置</h2>
+     * <p>本类是<b>纯静态工具、零依赖</b>（无 {@code @Component}、不持有任何 Bean），这是它在
+     * {@code agent}/{@code task}/{@code review} 三域被直接调用的前提。为查「沙箱是否启用」而注入
+     * {@code OpenSandboxProperties} 会把纯函数变成有状态组件，调用点全部要改。故由<b>已经持有配置的
+     * 调用方</b>（{@code ResilientDispatcher}）传入。默认重载传 {@code false} = 维持旧语义，
+     * 保证「不知道沙箱状态」的调用方行为不变（fail-close：宁可少判能力，不可凭空放行）。</p>
+     *
+     * <p><b>★与「A 能力闸」的区别不变</b>：沙箱能跑 shell <b>不等于</b>能解析结构化附件
+     * （{@code xlsx}/{@code docx} 的列还得用库解）。故 {@link #hasStructuredAttachmentReadCapability}
+     * <b>不跟着改</b>——两者本就刻意分开命名，此处正是它兑现价值的地方。</p>
+     *
+     * @param agent        Agent；null 视为可本机执行（与原实现一致）
+     * @param sandboxReady 平台沙箱执行通道此刻是否可用（{@code internal_run_in_sandbox} 是否在册）
+     * @return true-具备本机执行能力
+     */
+    public static boolean hasLocalExecutionCapability(Agent agent, boolean sandboxReady) {
         if (agent == null || agent.getAccessType() != AgentAccessType.API_KEY_LLM) {
             return true;
         }
         Object supportsMcp = agent.getCapabilities() != null
                 ? agent.getCapabilities().get("supportsMCP") : null;
-        return Boolean.TRUE.equals(supportsMcp);
+        // 自带执行手段（挂 MCP 工具）或平台代跑（沙箱执行链），任一成立即可。
+        return Boolean.TRUE.equals(supportsMcp) || sandboxReady;
     }
 
     /**
@@ -135,16 +174,20 @@ public final class AgentCapability {
      *
      * <p><b>当前判据 = 本机执行能力</b>（委托 {@link #hasLocalExecutionCapability}，判据单源防漂移）：</p>
      * <ul>
-     *   <li>{@code CLI_CLIENT} / {@code WEB_BROWSER} ⇒ {@code true}（自己有文件系统 / 浏览器，能真打开文件）；</li>
+     *   <li>{@code CLI_CLIENT} ⇒ {@code true}（自己有文件系统 / 浏览器，能真打开文件）；</li>
      *   <li>{@code API_KEY_LLM} ⇒ 仅当 {@code capabilities.supportsMCP == Boolean.TRUE}（可挂结构化解析类 MCP 工具）。</li>
      * </ul>
      *
      * <p><b>为什么 API_KEY_LLM 默认判「无能力」</b>：内部执行者虽有
-     * {@code internal_read_attachment}（`REF-8.1` 交付），但其实现是
-     * {@code new String(content, UTF_8)}（{@code InternalLlmExecutorTools}）——
-     * 对 xlsx / docx / pdf 等<b>二进制</b>结构化附件只能得到乱码，拿不到结构化列。
-     * ⇒ 缺口不在「有没有读通道」，而在「通道不支持结构化解析」。详见
-     * `doc/log/2026-10.md` `LOG-20261011-007` 及 2026-10-16 前提订正条目。</p>
+     * {@code internal_read_attachment}（`REF-8.1` 交付），但它<b>只服务文本族</b>——
+     * xlsx / docx / pdf 等二进制结构化附件的正文由本平台<b>解不出结构化列</b>，
+     * 只能由执行者在沙箱里用脚本/库自己解。
+     * <p><b>口径订正（`G-055` ②）</b>：该工具此前是
+     * {@code new String(content, UTF_8)} 一条直路，二进制被解成乱码<b>冒充正文</b>回给模型；
+     * 现已改为「非文本族显式拒绝 + 指路 {@code internal_stage_attachment_to_sandbox}」。
+     * ⇒ 本方法<b>结论不变</b>（平台仍不具备结构化解析能力），但理由已从
+     * 「通道会把字节读坏」改为「通道只读文本、二进制须由沙箱解析」——
+     * 若沿用旧措辞，读的人会以为这是解码 bug，而它其实是能力边界。</p>
      *
      * @param agent Agent；null 视为具备（与 {@link #hasLocalExecutionCapability} 同口径，
      *              保证「缺失提交者不误拦」的既有语义）

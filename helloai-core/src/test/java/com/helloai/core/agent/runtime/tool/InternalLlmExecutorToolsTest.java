@@ -71,12 +71,16 @@ class InternalLlmExecutorToolsTest {
             mock(com.helloai.core.agent.port.ConversationMediaRefPort.class);
     private final com.helloai.core.agent.port.ChatAttachmentMediaPort chatAttachmentMediaPort =
             mock(com.helloai.core.agent.port.ChatAttachmentMediaPort.class);
+    /** GT-3：仓库定位（约束文档 repoPath 通道用）；单测里默认解析为 null ⇒ 走平台通道。 */
+    private final com.helloai.core.agent.runtime.git.GitWorkspaceLocator gitWorkspaceLocator =
+            mock(com.helloai.core.agent.runtime.git.GitWorkspaceLocator.class);
     private final InternalLlmExecutorTools tools =
             new InternalLlmExecutorTools(mcpToolService, attachmentPort, agentSkillSpecService,
                     subTaskCommandPort, sandboxExecutionService, skillExecutionSupport,
                     skillArtifactExportService, conversationService, sandboxCallLedger,
                     toolRegistryProvider, constraintDocCatalog,
-                    subTaskQueryPort, conversationMediaRefPort, chatAttachmentMediaPort);
+                    subTaskQueryPort, conversationMediaRefPort, chatAttachmentMediaPort,
+                    gitWorkspaceLocator);
 
     /** REF-8.1 A1 强制闸门：本类工具仅可由内部执行链调用，单测需先绑定执行链上下文。 */
     @BeforeEach
@@ -359,12 +363,13 @@ class InternalLlmExecutorToolsTest {
     @Test
     @DisplayName("G-037 internal_load_constraint_doc：按 ref+scope 读取章节正文（section 含 id/title/content）")
     void shouldLoadConstraintDoc() {
-        when(constraintDocCatalog.load("code-style", List.of("s5", "s6"))).thenReturn(
+        // GT-3 起工具走三参重载（第三参 = 任务仓库根）；本用例未绑定 taskId ⇒ repoRoot 为 null
+        when(constraintDocCatalog.load("code-style", List.of("s5", "s6"), null)).thenReturn(
                 new com.helloai.core.shared.constraint.ConstraintDocCatalog.ConstraintDocLoadResult(
                         "code-style", "HelloAI 代码开发规范",
                         List.of(new com.helloai.core.shared.constraint.ConstraintDocCatalog.LoadedSection(
                                 "s5", "Core 业务域结构", "## 5. 正文……")),
-                        false, null));
+                        false, null, "platform"));
 
         Object result = tools.internalLoadConstraintDoc("code-style", List.of("s5", "s6"));
 
@@ -372,7 +377,9 @@ class InternalLlmExecutorToolsTest {
         Map<String, Object> out = (Map<String, Object>) result;
         assertThat(out)
                 .containsEntry("ref", "code-style")
-                .containsEntry("title", "HelloAI 代码开发规范");
+                .containsEntry("title", "HelloAI 代码开发规范")
+                // 通道必须如实透出：读的是平台版还是仓库版，决定「按哪一版规范」这个结论
+                .containsEntry("source", "platform");
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> sections = (List<Map<String, Object>>) out.get("sections");
         assertThat(sections).hasSize(1);
@@ -380,13 +387,36 @@ class InternalLlmExecutorToolsTest {
                 .containsEntry("id", "s5")
                 .containsEntry("title", "Core 业务域结构")
                 .containsEntry("content", "## 5. 正文……");
-        verify(constraintDocCatalog).load("code-style", List.of("s5", "s6"));
+        verify(constraintDocCatalog).load("code-style", List.of("s5", "s6"), null);
+    }
+
+    @Test
+    @DisplayName("GT-3 internal_load_constraint_doc：绑定 taskId 时按该任务仓库根定位（仓库通道优先）")
+    void shouldResolveRepoRootFromBoundTaskId() {
+        java.nio.file.Path repoRoot = java.nio.file.Path.of("/tmp/ws/task-99/repo");
+        // 换绑：taskId=99（两参重载 taskId 恒为 null，这里必须用五参重载）
+        ToolInvocationContext.bind(11L, 99L, 22L, 0);
+        when(gitWorkspaceLocator.repoDir(99L)).thenReturn(repoRoot);
+        when(constraintDocCatalog.load("code-style", List.of("s5"), repoRoot)).thenReturn(
+                new com.helloai.core.shared.constraint.ConstraintDocCatalog.ConstraintDocLoadResult(
+                        "code-style", "HelloAI 代码开发规范",
+                        List.of(new com.helloai.core.shared.constraint.ConstraintDocCatalog.LoadedSection(
+                                "s5", "Core 业务域结构", "## 5. 正文……")),
+                        false, null, "repo"));
+
+        Object result = tools.internalLoadConstraintDoc("code-style", List.of("s5"));
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> out = (Map<String, Object>) result;
+        assertThat(out).containsEntry("source", "repo");
+        verify(gitWorkspaceLocator).repoDir(99L);
+        verify(constraintDocCatalog).load("code-style", List.of("s5"), repoRoot);
     }
 
     @Test
     @DisplayName("G-037 internal_load_constraint_doc：不可用降级返 {ref, unavailable:true, reason}，不抛异常")
     void shouldReportUnavailableConstraintDoc() {
-        when(constraintDocCatalog.load("evil", null)).thenReturn(
+        when(constraintDocCatalog.load("evil", null, null)).thenReturn(
                 com.helloai.core.shared.constraint.ConstraintDocCatalog.ConstraintDocLoadResult
                         .unavailable("evil", "未登记的约束文档 ref: evil"));
 
@@ -1112,5 +1142,116 @@ class InternalLlmExecutorToolsTest {
 
         assertThat(result.get("origin")).isEqualTo("input");
         assertThat(result.get("path")).isEqualTo("/tmp/staged/input-70-a.csv");
+    }
+
+    // ── G-055 ②：三个附件读工具对二进制件不得无差别 UTF-8 解码 ─────────────────
+
+    /** 造一个附件快照（`G-055` ② 用例只关心 MIME / 文件名两个判据字段）。 */
+    private static com.helloai.core.agent.port.AttachmentRef ref(Long id, String fileName, String mimeType) {
+        return new com.helloai.core.agent.port.AttachmentRef(id, fileName, null, mimeType, 10L,
+                com.helloai.common.constant.AttachmentStatus.ACTIVE, true);
+    }
+
+    @Test
+    @DisplayName("G-055② internal_read_attachment：图片附件 ⇒ 结构化拒绝 + 指路，不解码、不读字节")
+    void readAttachmentShouldRefuseImage() {
+        when(attachmentPort.findRef(60L)).thenReturn(ref(60L, "chart.png", "image/png"));
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> result = (Map<String, Object>) tools.internalReadAttachment(11L, 60L);
+
+        assertThat(result).containsEntry("nonTextual", true)
+                .containsEntry("fileName", "chart.png")
+                .containsEntry("mimeType", "image/png");
+        assertThat(result.get("note").toString())
+                .contains("internal_stage_attachment_to_sandbox")
+                .contains("沙箱");
+        // 判据只看 MIME/扩展名 ⇒ 连字节都不该读（省一次对象存储往返，同 McpReadModelServiceImpl 口径）
+        verify(attachmentPort, never()).loadContent(60L);
+    }
+
+    @Test
+    @DisplayName("G-055② internal_read_attachment：MIME 缺失（octet-stream）时按扩展名判 — .png 仍拒绝")
+    void readAttachmentShouldRefuseMediaByExtensionFallback() {
+        when(attachmentPort.findRef(61L)).thenReturn(ref(61L, "photo.PNG", "application/octet-stream"));
+
+        Object result = tools.internalReadAttachment(11L, 61L);
+
+        assertThat(result).isInstanceOf(Map.class);
+        assertThat(((Map<?, ?>) result).get("nonTextual")).isEqualTo(true);
+        verify(attachmentPort, never()).loadContent(61L);
+    }
+
+    @Test
+    @DisplayName("G-055② internal_read_attachment：PDF/ZIP 等非文本二进制同样拒绝（不只堵媒体族）")
+    void readAttachmentShouldRefuseNonTextualBinaryToo() {
+        when(attachmentPort.findRef(62L)).thenReturn(ref(62L, "spec.pdf", "application/pdf"));
+        when(attachmentPort.findRef(63L)).thenReturn(ref(63L, "pkg.zip", "application/zip"));
+
+        assertThat(((Map<?, ?>) tools.internalReadAttachment(11L, 62L)).get("nonTextual")).isEqualTo(true);
+        assertThat(((Map<?, ?>) tools.internalReadAttachment(11L, 63L)).get("nonTextual")).isEqualTo(true);
+        verify(attachmentPort, never()).loadContent(any());
+    }
+
+    @Test
+    @DisplayName("G-055② internal_read_attachment：文本附件照常解码（判据收窄不加误伤）")
+    void readAttachmentShouldStillDecodeTextual() {
+        String content = "列1,列2\n1,2\n";
+        when(attachmentPort.findRef(64L)).thenReturn(ref(64L, "data.csv", "text/csv"));
+        when(attachmentPort.loadContent(64L)).thenReturn(content.getBytes(StandardCharsets.UTF_8));
+
+        assertThat(tools.internalReadAttachment(11L, 64L)).isEqualTo(content);
+    }
+
+    @Test
+    @DisplayName("G-055② internal_attachment_digest：图片只给 bytes/sha256，不给 head/tail 伪正文")
+    @SuppressWarnings("unchecked")
+    void digestShouldNotFakeTextForMedia() {
+        byte[] bytes = "abc".getBytes(StandardCharsets.UTF_8);
+        when(attachmentPort.findRef(65L)).thenReturn(ref(65L, "chart.png", "image/png"));
+        when(attachmentPort.loadContent(65L)).thenReturn(bytes);
+
+        Map<String, Object> result = (Map<String, Object>) tools.internalAttachmentDigest(65L);
+
+        assertThat(result).containsEntry("nonTextual", true)
+                .containsEntry("bytes", bytes.length)
+                // 字节级对账仍可用：这是本工具存在的意义，不能因「非文本」而丢
+                .containsEntry("sha256", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assertThat(result).doesNotContainKeys("chars", "head", "tail");
+    }
+
+    @Test
+    @DisplayName("G-055② internal_attachment_digest：文本附件仍返回 chars 与头尾片段（原能力不回退）")
+    void digestShouldKeepTextualBehaviour() {
+        when(attachmentPort.findRef(66L)).thenReturn(ref(66L, "log.txt", "text/plain"));
+        when(attachmentPort.loadContent(66L)).thenReturn("hello".getBytes(StandardCharsets.UTF_8));
+
+        String result = (String) tools.internalAttachmentDigest(66L);
+
+        assertThat(result).contains("chars=5").contains("[HEAD]").contains("hello");
+    }
+
+    @Test
+    @DisplayName("G-055② internal_read_attachment_range：图片 ⇒ 拒绝（码点偏移对二进制无意义），不读字节")
+    void rangeShouldRefuseMedia() {
+        when(attachmentPort.findRef(67L)).thenReturn(ref(67L, "chart.jpg", "image/jpeg"));
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> result =
+                (Map<String, Object>) tools.internalReadAttachmentRange(67L, 0L, 100L);
+
+        assertThat(result).containsEntry("nonTextual", true);
+        // 不产出伪切片：既没有 [RANGE] 头，也没有 chars/next
+        assertThat(result).doesNotContainKeys("chars", "next", "content");
+        verify(attachmentPort, never()).loadContent(67L);
+    }
+
+    @Test
+    @DisplayName("G-055② 快照查不到（findRef=null）⇒ 退回原文本路径，不因新判据而读不到文件")
+    void attachmentReadsShouldFallBackWhenRefMissing() {
+        when(attachmentPort.findRef(68L)).thenReturn(null);
+        when(attachmentPort.loadContent(68L)).thenReturn("ok".getBytes(StandardCharsets.UTF_8));
+
+        assertThat(tools.internalReadAttachment(11L, 68L)).isEqualTo("ok");
     }
 }

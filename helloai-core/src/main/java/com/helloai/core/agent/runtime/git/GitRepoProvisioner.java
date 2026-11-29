@@ -1,0 +1,406 @@
+package com.helloai.core.agent.runtime.git;
+
+import com.helloai.common.config.GitProperties;
+import com.helloai.core.agent.runtime.sandbox.WorkspaceDirectoryCleaner;
+import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.api.errors.GitAPIException;
+import org.eclipse.jgit.lib.Constants;
+import org.eclipse.jgit.lib.ObjectId;
+import org.eclipse.jgit.lib.Repository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+/**
+ * 平台代 clone（`GT-2`）：把任务仓库拉到宿主工作区目录，供沙箱以 {@code /workspace/repo} 看到。
+ *
+ * <h2>为什么是平台代 clone，而不是沙箱内 {@code git clone}</h2>
+ * <p>预设镜像 {@code node:20-bookworm-slim} <b>不带 git</b>，且沙箱 {@code network-policy} 默认
+ * {@code deny}（拉不到远端）。这不是配置疏漏，是设计前提：沙箱只负责执行、不负责取数。
+ * 故字节由平台 JGit 写进 {@code {workspace-root}/task-{taskId}/repo}，再由既有卷挂载带进容器
+ * ——挂的是<b>整个任务目录</b>，仓库自然落在 {@code /workspace/repo}，无需第二条挂载。
+ *
+ * <h2>为什么落点是 {@code repo/} 而不是工作区根</h2>
+ * <p>{@code DeliverableReader} 在 {@code /workspace} 下按深度挑最新 {@code .md} 当交付物；
+ * 仓库若铺在工作区根，{@code README.md} / {@code CLAUDE.md} 会被当成这次任务的产出
+ * （`GT-2` 挂载点修正）。故仓库必须在一个子目录里，且交付物回读要跳过它。
+ *
+ * <h2>三个必须避开的坑（都已在本类里收口）</h2>
+ * <ol>
+ *   <li><b>失败必须清场</b>：clone 中途失败会留下半个 {@code .git}，而幂等判据是「
+ *       {@code .git} 存在即已就位」⇒ 下次会把它当成「已经好了」直接返回，症状是
+ *       「任务能跑、但改完 diff 全是缺失对象」。故失败路径一律删掉本次建的目录。</li>
+ *   <li><b>白名单在落盘之前判</b>：先建目录再校验，等于给「拒绝」这个动作也留了一个可写副作用；
+ *       重试一次就多一个空目录。</li>
+ *   <li><b>{@code baseSha} 不可解析时不许降级到分支 HEAD</b>：降级会得到「看着成功、
+ *       基线却是别的 commit」的仓库——之后所有 diff 都在与错的基线比，而且不报错。
+ *       这里的选择是失败并说清原因（{@code depth=1} 的浅克隆看不到早期提交）。</li>
+ * </ol>
+ *
+ * <p><b>生命周期</b>：本类只做「把仓库放到位」。目录何时删、任务终态怎么清，不在本类
+ * （`release` 只销毁容器、不删宿主目录；目录回收见 {@code WorkspaceRetentionService}）。</p>
+ */
+@Component
+public class GitRepoProvisioner {
+
+    private static final Logger log = LoggerFactory.getLogger(GitRepoProvisioner.class);
+
+    /** clone 超时（秒）：`GT-0` ③ 实测本仓全量 8.9s / 浅克隆 6.5s，120s 足够且能兜住弱网。 */
+    private static final int CLONE_TIMEOUT_SECONDS = 120;
+
+    private final GitProperties gitProperties;
+    private final GitWorkspaceLocator locator;
+    private final GitCredentialsProvider credentialsProvider;
+
+    public GitRepoProvisioner(GitProperties gitProperties, GitWorkspaceLocator locator,
+                             GitCredentialsProvider credentialsProvider) {
+        this.gitProperties = gitProperties;
+        this.locator = locator;
+        this.credentialsProvider = credentialsProvider;
+    }
+
+    /**
+     * 给某个子任务准备一份<b>独立 clone</b>（`GT-8` 丙形态）。
+     *
+     * <h3>★为什么从平台仓本地 clone，而不是从远端</h3>
+     * <p>远端再拉一次要 6.5s + 一次认证（`GT-0` ③），而平台仓已经在本地、且<b>已含该子任务的
+     * {@code a{n}}</b>（由 {@link ExecutorBranchService} 在派发前置里先建）。故从本地路径 clone
+     * 只做对象库复制，且刚建出来的 {@code a{n}} 一定在里面——<b>顺序不能倒</b>：先 clone 后建分支，
+     * 出来的仓库里没有 {@code a{n}}，代提交会命中「执行者分支不存在」。</p>
+     *
+     * <h3>为什么 clone 完要显式 checkout 到 {@code a{n}}</h3>
+     * <p>{@code clone} 只把 HEAD 放在默认分支（{@code master}）。执行方要「在 {@code a{n}} 上改」，
+     * 否则它改完的文件在 {@code master} 的工作区里，而代提交写的是 {@code a{n}} 的 ref ⇒
+     * 提交内容与 ref 说的不是一回事，且<b>两边都成功</b>。</p>
+     *
+     * <h3>已存在时为什么直接复用</h3>
+     * <p>派发会重试（选人后掉线、进程重启、人工重派）。每次重试都重建 clone 会丢掉执行方已经写下的
+     * 文件——那是「重派一次，之前做的白做」，且不报错。故 {@code .git} 在位即复用，与
+     * {@link #ensureRepo} 的幂等口径一致。</p>
+     *
+     * @param taskId    任务 ID
+     * @param subTaskId 子任务 ID
+     * @param branch    执行方分支全名（{@code helloai/t{..}-s{..}-a{n}}；由派发前置先建好）
+     * @return 结论（{@code ok()} 为 false 时<b>不得</b>放行派发）
+     */
+    public Result ensureExecutorClone(Long taskId, Long subTaskId, String branch) {
+        if (!gitProperties.isEnabled()) {
+            return new Result(Status.SKIPPED, null, null, "git 能力未启用（helloai.git.enabled=false）");
+        }
+        Path platformRepo = locator.repoDir(taskId);
+        if (platformRepo == null) {
+            return new Result(Status.SKIPPED, null, null, "无法定位平台仓（taskId=" + taskId + "）");
+        }
+        Path execRepo = locator.execRepoDir(taskId, subTaskId);
+        if (execRepo == null) {
+            return new Result(Status.SKIPPED, null, null,
+                    "无法定位执行方工作区（taskId=" + taskId + ", subTaskId=" + subTaskId + "）");
+        }
+        if (!GitPublishPolicy.isExecutorBranch(branch)) {
+            return new Result(Status.REJECTED, execRepo, null,
+                    "执行方工作区分支必须是执行者分支（helloai/t{..}-s{..}-a{n}），实际 " + branch);
+        }
+        if (isRepository(execRepo)) {
+            String head = headSha(execRepo);
+            log.debug("执行方工作区已在位，复用: taskId={}, subTaskId={}, dir={}, head={}",
+                    taskId, subTaskId, execRepo, head);
+            return new Result(Status.ALREADY_PRESENT, execRepo, head, "执行方工作区已在位");
+        }
+        return cloneExecutor(taskId, subTaskId, platformRepo, execRepo, branch);
+    }
+
+    /** 真正的「从平台仓 clone 到执行方目录 + 切到 a{n}」动作（失败一律清场）。 */
+    private Result cloneExecutor(Long taskId, Long subTaskId, Path platformRepo, Path execRepo,
+                                 String branch) {
+        try {
+            Files.createDirectories(execRepo.getParent());
+        } catch (IOException e) {
+            return new Result(Status.FAILED, execRepo, null,
+                    "创建执行方工作区父目录失败: " + execRepo.getParent() + " (" + e.getMessage() + ")");
+        }
+        long start = System.currentTimeMillis();
+        try (Git git = Git.cloneRepository()
+                .setURI(platformRepo.toUri().toString())
+                .setDirectory(execRepo.toFile())
+                .setCloneAllBranches(true)
+                .setCloneSubmodules(false)
+                .setTimeout(CLONE_TIMEOUT_SECONDS)
+                .call()) {
+            Repository repository = git.getRepository();
+            // 与平台仓同一套确定性配置：否则执行方 clone 里算出的 diff 会带宿主 autocrlf 的噪声，
+            // 而平台仓那份是干净的 ⇒ 「同一个改动在两个仓库里结论不同」
+            GitDeterministicConfig.apply(repository);
+            // ★clone 只建 refs/remotes/origin/*，**不建本地分支**（探针实测：本地 heads 只有
+            //   master，拿执行者分支名去 resolve 得 null）⇒ 直接 checkout 会抛
+            //   RefNotFoundException。必须显式从远端跟踪引用建本地分支，否则代提交随后会命中
+            //   「执行者分支不存在」——而它明明刚建过（在平台仓里建的）。
+            String remoteRef = Constants.R_REMOTES + "origin/" + branch;
+            if (repository.resolve(remoteRef) == null) {
+                throw new IOException("平台仓里没有该执行者分支的远端跟踪引用（源仓未含 " + branch
+                        + "？clone 早于建分支？）: " + remoteRef);
+            }
+            git.checkout().setCreateBranch(true).setName(branch).setStartPoint(remoteRef).call();
+            // ★必须与平台仓（{@link #cloneInto}）同一套收尾：{@code apply} 只管索引侧，
+            //   {@code clone()} 已按宿主 autocrlf 把字节**落盘**了 —— 两个都做才叫「同构」。
+            //   只做 apply 的实测后果（2026-11-28 真机）：执行方 `git status` 报 2355 个文件
+            //   全被修改（767456 增 / 767456 删，数量相等 = 纯换行噪声），
+            //   而 {@code git diff --ignore-all-space} 为 0 ⇒ 审计会把「agent 什么都没改」
+            //   读成「agent 把整个仓库改了一遍」。这正是 `G-058`，平台仓那条路径修过，
+            //   执行方这条漏了。
+            // ★顺序也不能挪：checkout 会把工作区再写一遍，归一化必须排在它之后。
+            GitDeterministicConfig.NormalizeResult normalized =
+                    GitDeterministicConfig.normalizeWorktree(repository);
+            if (normalized.changed() || normalized.skipped() > 0) {
+                // 与平台仓同口径：skipped>0 是「本次 diff 为什么不是 0」的唯一线索，不静默
+                log.info("执行方工作区行尾归一化: taskId={}, subTaskId={}, scanned={}, rewritten={}, skipped={}",
+                        taskId, subTaskId, normalized.scanned(), normalized.rewritten(), normalized.skipped());
+            }
+            String head = headSha(repository);
+            log.info("执行方工作区就绪: taskId={}, subTaskId={}, dir={}, branch={}, head={}, cost={}ms",
+                    taskId, subTaskId, execRepo, branch, head, System.currentTimeMillis() - start);
+            return new Result(Status.CLONED, execRepo, head, "执行方工作区 clone 完成");
+        } catch (GitAPIException | IOException | RuntimeException e) {
+            deleteQuietly(execRepo);
+            log.warn("执行方工作区 clone 失败，已清场: taskId={}, subTaskId={}, dir={}, cause={}",
+                    taskId, subTaskId, execRepo, e.toString());
+            return new Result(Status.FAILED, execRepo, null,
+                    "执行方工作区 clone 失败（源=" + platformRepo + "，分支=" + branch + "）: "
+                            + e.getClass().getSimpleName() + ": " + e.getMessage());
+        }
+    }
+
+    /** 就位结果状态（每一项都对应一种下一步动作，不合并）。 */
+    public enum Status {
+        /** 本次 clone 成功。 */
+        CLONED,
+        /** 目录里已有仓库（幂等命中，未重复 clone）。 */
+        ALREADY_PRESENT,
+        /** 前置条件不满足（功能未开 / 没配工作区根）——不是错误，是「这条链路没启用」。 */
+        SKIPPED,
+        /** 声明不合规（没写地址 / 地址不在白名单）——**拒绝**，且不产生任何落盘副作用。 */
+        REJECTED,
+        /** 真的试了但失败（网络 / 认证 / 基线不可解析 / 配置写盘）。 */
+        FAILED
+    }
+
+    /**
+     * 就位结果。
+     *
+     * @param status  状态
+     * @param repoDir 仓库目录（{@code SKIPPED} / {@code REJECTED} 可能为 null）
+     * @param headSha 就位后的 HEAD（{@code CLONED} / {@code ALREADY_PRESENT} 时非 null）
+     * @param message 人可读原因（成功时为摘要；失败时是排障的唯一线索，含原始 cause）
+     */
+    public record Result(Status status, Path repoDir, String headSha, String message) {
+
+        /** 仓库是否已可用（只有这两种状态才能继续往下走）。 */
+        public boolean ok() {
+            return status == Status.CLONED || status == Status.ALREADY_PRESENT;
+        }
+    }
+
+    /**
+     * 确保任务仓库在位（幂等）。
+     *
+     * <p>调用时机：<b>沙箱建立之前</b>——卷挂载发生在容器创建那一刻，clone 晚于它，容器里就看不到仓库
+     * （要等下一个容器）。故派发前置（`GT-5`）是本方法的自然调用点。</p>
+     *
+     * @param taskId 任务 ID（决定 {@code {root}/task-{taskId}}，null ⇒ SKIPPED）
+     * @param decl   仓库声明（{@code repoUrl} 是唯一必要项）
+     * @return 结果（不抛异常：失败也是结果，调用方据 {@link Result#ok()} 决定是否派发）
+     */
+    public Result ensureRepo(Long taskId, RepoDeclaration decl) {
+        if (!gitProperties.isEnabled()) {
+            return new Result(Status.SKIPPED, null, null,
+                    "git 能力未启用（helloai.git.enabled=false）");
+        }
+        Path repoDir = locator.repoDir(taskId);
+        if (repoDir == null) {
+            return new Result(Status.SKIPPED, null, null,
+                    "无法定位任务仓库目录（taskId=" + taskId + "，检查 SANDBOX_VOLUME_WORKSPACE_ROOT）");
+        }
+        String repoUrl = decl == null ? null : decl.repoUrl();
+        if (repoUrl == null || repoUrl.isBlank()) {
+            return new Result(Status.REJECTED, repoDir, null, "任务未声明仓库地址（context.repoUrl）");
+        }
+        // 白名单在落盘之前判：拒绝动作不得留下可写副作用
+        if (!gitProperties.isAllowed(repoUrl)) {
+            return new Result(Status.REJECTED, repoDir, null,
+                    "仓库地址不在白名单（helloai.git.allowed-repositories）: " + repoUrl);
+        }
+        if (isRepository(repoDir)) {
+            String head = headSha(repoDir);
+            log.debug("任务仓库已在位，跳过 clone: taskId={}, dir={}, head={}", taskId, repoDir, head);
+            return new Result(Status.ALREADY_PRESENT, repoDir, head, "仓库已在位");
+        }
+        return cloneInto(taskId, repoDir, decl);
+    }
+
+    /** 真正的 clone 动作（失败一律清场）。 */
+    private Result cloneInto(Long taskId, Path repoDir, RepoDeclaration decl) {
+        try {
+            Files.createDirectories(repoDir);
+        } catch (IOException e) {
+            return new Result(Status.FAILED, repoDir, null,
+                    "创建工作区目录失败: " + repoDir + " (" + e.getMessage() + ")");
+        }
+        long start = System.currentTimeMillis();
+        try (Git git = clone(repoDir, decl)) {
+            Repository repository = git.getRepository();
+            // 确定性配置必须在任何 diff / status 之前写入（否则那一轮结论已带上宿主 autocrlf 的影响）
+            GitDeterministicConfig.apply(repository);
+            String head = applyBaseSha(git, decl.baseSha());
+            // ★必须在 applyBaseSha 之后：它的 checkout 会把工作区再写一遍，早做会被冲掉（G-058）
+            GitDeterministicConfig.NormalizeResult normalized =
+                    GitDeterministicConfig.normalizeWorktree(repository);
+            if (normalized.changed() || normalized.skipped() > 0) {
+                // 不静默：skipped>0 意味着工作区确有与基准不同的内容（真实改动或二进制），
+                // 归一化刻意放过了它们——这个数字是「为什么这次 diff 不是 0」的唯一线索
+                log.info("工作区行尾归一化: taskId={}, scanned={}, rewritten={}, skipped={}",
+                        taskId, normalized.scanned(), normalized.rewritten(), normalized.skipped());
+            }
+            log.info("任务仓库 clone 完成: taskId={}, dir={}, branch={}, head={}, cost={}ms",
+                    taskId, repoDir, decl.branchName(), head, System.currentTimeMillis() - start);
+            return new Result(Status.CLONED, repoDir, head, "clone 完成");
+        } catch (BaseShaUnresolvableException e) {
+            deleteQuietly(repoDir);
+            log.warn("任务仓库 clone 后基线不可解析，已清场: taskId={}, dir={}, err={}",
+                    taskId, repoDir, e.getMessage());
+            return new Result(Status.FAILED, repoDir, null, e.getMessage());
+        } catch (GitAPIException | IOException | RuntimeException e) {
+            deleteQuietly(repoDir);
+            log.warn("任务仓库 clone 失败，已清场: taskId={}, dir={}, cause={}",
+                    taskId, repoDir, e.toString());
+            return new Result(Status.FAILED, repoDir, null, describeCloneFailure(e, decl.repoUrl()));
+        }
+    }
+
+    /**
+     * clone 失败文案：<b>认证失败必须点名「凭证」</b>（`GT-7` 验收判据）。
+     *
+     * <p><b>为什么不直接透出 {@code TransportException}</b>：JGit 对私有仓库的失败统一报
+     * {@code Authentication is required}，这句话让人以为「这个仓库要登录」，
+     * 但真实原因可能是「配了凭证、环境变量却是空的」——两种情况的处置动作完全不同
+     * （配凭证 / 注入环境变量），而原始文案里一个字的提示都没有。`GT-5` 的分级判据正是靠
+     * 这段文案区分「配置类不可自愈」与「网络类可重试」。</p>
+     */
+    private String describeCloneFailure(Exception e, String repoUrl) {
+        if (GitCredentialsProvider.isAuthenticationFailure(e)) {
+            GitProperties.Credential credential = gitProperties.findCredential(repoUrl);
+            String hint = credential == null
+                    ? "该地址未配置凭证（helloai.git.credentials），若仓库是私有的请配一条并注入环境变量"
+                    : "已配置凭证条目但远端仍拒绝认证：请核对环境变量 "
+                            + credential.getSecretRef() + " 的值与账号权限（Gitee 需在 secretRef 里写 "
+                            + "真实用户名:token，默认用户名 oauth2 只适用 GitHub / GitLab）";
+            return "clone 失败（凭证问题，重试不会自愈）: " + hint
+                    + "；原始错误: " + e.getClass().getSimpleName() + ": " + e.getMessage();
+        }
+        return "clone 失败: " + e.getClass().getSimpleName() + ": " + e.getMessage();
+    }
+
+    /**
+     * 执行 clone（浅克隆单分支）。
+     *
+     * <p>{@code setCloneAllBranches(false)} 与 {@code setDepth} 必须同时给：只给 depth 而全分支克隆时，
+     * JGit 仍会为每个分支建 ref，浅克隆的意义就没了（`GT-0` ③：{@code --single-branch} 无收益，
+     * 但<b>与 depth 组合</b>才是「只要这一条」的正确形态）。</p>
+     */
+    private Git clone(Path repoDir, RepoDeclaration decl) throws GitAPIException {
+        var command = Git.cloneRepository()
+                .setURI(decl.repoUrl())
+                .setDirectory(repoDir.toFile())
+                .setCloneAllBranches(false)
+                .setCloneSubmodules(false)
+                .setTimeout(CLONE_TIMEOUT_SECONDS);
+        int depth = gitProperties.getCloneDepth();
+        if (depth > 0) {
+            command.setDepth(depth);
+        }
+        if (decl.branchName() != null && !decl.branchName().isBlank()) {
+            // 只声明了基线 sha、没声明分支时克隆默认分支：sha 的锁定交给 applyBaseSha
+            command.setBranch(decl.branchName());
+        }
+        // `GT-7`：凭证由唯一的 GitCredentialsProvider 挂载（与 ls-remote / push 同源）
+        return credentialsProvider.applyTo(command, decl.repoUrl()).call();
+    }
+
+    /**
+     * 把 HEAD 锁到声明的基线 sha。
+     *
+     * @return 生效的 HEAD sha
+     * @throws BaseShaUnresolvableException 声明的 sha 不在克隆结果里（浅克隆看不到早期提交）
+     */
+    private String applyBaseSha(Git git, String baseSha) throws IOException, GitAPIException,
+            BaseShaUnresolvableException {
+        Repository repository = git.getRepository();
+        if (baseSha == null || baseSha.isBlank()) {
+            return headSha(repository);
+        }
+        ObjectId target = repository.resolve(baseSha);
+        // 全零 ObjectId 是「可解析但不存在」：JGit 的 resolve 会把它当合法 sha 返回，
+        // 直到 checkout 才炸成 "Missing unknown 000..."——那一步报出来的原因会指向 clone 失败，
+        // 与真实原因（基线不在浅克隆里）差得很远，故在这里提前判掉
+        if (target == null || ObjectId.zeroId().equals(target)) {
+            throw new BaseShaUnresolvableException("声明的 baseSha 不在克隆结果里（depth="
+                    + gitProperties.getCloneDepth() + " 的浅克隆通常看不到早期提交）: " + baseSha);
+        }
+        String head = headSha(repository);
+        if (!target.getName().equals(head)) {
+            // 不降级到分支 HEAD：静默用错基线，之后所有 diff 都在与错的 commit 比，且不报错
+            try {
+                git.checkout().setName(target.getName()).call();
+            } catch (GitAPIException | RuntimeException e) {
+                // 解析得到 ≠ 对象齐全：浅克隆下该提交的 tree/blob 可能没拉下来。
+                // 归到「基线不可用」而不是「clone 失败」——两种原因的下一步动作完全不同
+                // （前者要加深度或换声明，后者要看网络 / 认证）
+                throw new BaseShaUnresolvableException("声明的 baseSha 无法检出（depth="
+                        + gitProperties.getCloneDepth() + " 的浅克隆缺少该提交的对象）: "
+                        + baseSha + " (" + e.getClass().getSimpleName() + ": " + e.getMessage() + ")");
+            }
+            log.debug("任务仓库已切到声明基线: baseSha={} (原 HEAD={})", target.getName(), head);
+        }
+        return headSha(repository);
+    }
+
+    /** 基线不可解析（专用异常，用于与「clone 本身失败」分开报）。 */
+    private static final class BaseShaUnresolvableException extends Exception {
+        BaseShaUnresolvableException(String message) {
+            super(message);
+        }
+    }
+
+    /** 目录里是否已有一个可用仓库。 */
+    private static boolean isRepository(Path repoDir) {
+        return Files.isDirectory(repoDir.resolve(".git"));
+    }
+
+    /** 当前 HEAD sha；打不开仓库 / 无提交 ⇒ null（不抛异常，调用方只用于展示）。 */
+    private static String headSha(Path repoDir) {
+        try (Git git = Git.open(repoDir.toFile())) {
+            return headSha(git.getRepository());
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static String headSha(Repository repository) throws IOException {
+        ObjectId head = repository.resolve("HEAD");
+        return head == null ? null : head.getName();
+    }
+
+    /**
+     * 删除本次建的目录（递归）——统一走 {@link WorkspaceDirectoryCleaner}，此处不再保留第二份实现。
+     *
+     * <p><b>为什么不再自带一份</b>：清场与「宿主目录回收」是同一条删除语义（先清只读位、删不掉必须留痕），
+     * 两处各写一份时最常见的形态是只给其中一处加了只读位处理，于是 Windows 上只有一条路径能删干净，
+     * 而失败只表现为「目录还在」。清场的额外要求（只删失败那一次建的这一层、不向上删任务目录）
+     * 由调用方把路径算准来保证，不靠本方法判断。</p>
+     */
+    private static void deleteQuietly(Path dir) {
+        WorkspaceDirectoryCleaner.deleteRecursively(dir, "clone-cleanup");
+    }
+}

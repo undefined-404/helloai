@@ -1,0 +1,364 @@
+package com.helloai.core.agent.runtime.git;
+
+import com.helloai.common.config.OpenSandboxProperties;
+import com.helloai.common.util.AcceptanceCommand;
+import com.helloai.core.agent.runtime.sandbox.ExecuteResponse;
+import com.helloai.core.agent.runtime.sandbox.SandboxExecutionService;
+import com.helloai.core.agent.runtime.sandbox.SandboxSpec;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * `GT-8` 结构化验收机（{@link AcceptanceVerifier}）与 {@link AcceptanceCommand} 的判据。
+ *
+ * <p><b>本类的核心不是「跑通」，而是「三档不许混」</b>：未声明 / 环境不可用 / 代码不通过
+ * 三种结论的处置完全不同（跳过 / 修环境 / 改代码），合成两种就会让「镜像缺 mvn」被记成
+ * 「代码不合格」，于是真正要改的问题被噪声淹没。</p>
+ */
+class AcceptanceVerifierTest {
+
+    private static final Long TASK_ID = 9001L;
+    private static final Long SUB_TASK_ID = 9002L;
+
+    private OpenSandboxProperties properties;
+    private StubSandbox sandbox;
+
+    @BeforeEach
+    void setUp() {
+        properties = new OpenSandboxProperties();
+        properties.setEnabled(true);
+        // 注册一个 java 预设，用于「声明了规格就按该规格跑」的判据
+        OpenSandboxProperties.Spec javaSpec = new OpenSandboxProperties.Spec();
+        javaSpec.setImage("maven:3.9-eclipse-temurin-17");
+        properties.getSpecPresets().put("java", javaSpec);
+        sandbox = new StubSandbox();
+    }
+
+    private AcceptanceVerifier verifier() {
+        return new AcceptanceVerifier(sandbox, properties);
+    }
+
+    // ---------------------------------------------------------------- AcceptanceCommand 解析
+
+    @Nested
+    @DisplayName("AcceptanceCommand 解析")
+    class Parsing {
+
+        @Test
+        @DisplayName("完整声明：五字段全部生效")
+        void parsesAllFields() {
+            Map<String, Object> raw = Map.of(
+                    "cmd", "  npm test -- --run  ",
+                    "cwd", "/workspace/repo/web",
+                    "spec", "node",
+                    "timeoutSeconds", 120,
+                    "expectExitCode", 0);
+            AcceptanceCommand parsed = AcceptanceCommand.parse(raw);
+            assertThat(parsed).isNotNull();
+            assertThat(parsed.cmd()).isEqualTo("npm test -- --run");
+            assertThat(parsed.cwd()).isEqualTo("/workspace/repo/web");
+            assertThat(parsed.spec()).isEqualTo("node");
+            assertThat(parsed.timeoutSeconds()).isEqualTo(120);
+            assertThat(parsed.expectExitCode()).isZero();
+        }
+
+        @Test
+        @DisplayName("键缺失 / 空对象 ⇒ null（未声明，不是失败）")
+        void missingIsNotFailure() {
+            assertThat(AcceptanceCommand.parse(null)).isNull();
+            assertThat(AcceptanceCommand.parse(Map.of())).isNull();
+            assertThat(AcceptanceCommand.parse("not-a-map")).isNull();
+        }
+
+        @Test
+        @DisplayName("cmd 为空白 ⇒ null：键在但没命令，没有任何可执行语义")
+        void blankCmdIsUndeclared() {
+            assertThat(AcceptanceCommand.parse(Map.of("cmd", "   "))).isNull();
+            assertThat(AcceptanceCommand.parse(Map.of("cwd", "/workspace/repo"))).isNull();
+        }
+
+        @Test
+        @DisplayName("cwd 缺省是 /workspace/repo，不是 /workspace（沙箱命令 cwd 固定 /workspace）")
+        void defaultCwdIsRepoRoot() {
+            AcceptanceCommand parsed = AcceptanceCommand.parse(Map.of("cmd", "mvn test"));
+            assertThat(parsed.cwd()).isEqualTo("/workspace/repo");
+            assertThat(parsed.cwd()).isNotEqualTo("/workspace");
+        }
+
+        @Test
+        @DisplayName("脏 timeout（字符串 / 0 / 负数）回落默认，但整条命令不丢")
+        void dirtyTimeoutKeepsCommand() {
+            AcceptanceCommand fromString = AcceptanceCommand.parse(
+                    Map.of("cmd", "mvn test", "timeoutSeconds", "90"));
+            assertThat(fromString.timeoutSeconds()).isEqualTo(90);
+            assertThat(fromString.effectiveTimeoutSeconds()).isEqualTo(90);
+
+            AcceptanceCommand zero = AcceptanceCommand.parse(
+                    Map.of("cmd", "mvn test", "timeoutSeconds", 0));
+            assertThat(zero.timeoutSeconds()).isNull();
+            assertThat(zero.effectiveTimeoutSeconds())
+                    .isEqualTo(AcceptanceCommand.DEFAULT_TIMEOUT_SECONDS);
+            // ★关键：命令仍在 —— 一个拼错超时不该让整条验收静默变成「未声明」
+            assertThat(zero.cmd()).isEqualTo("mvn test");
+        }
+
+        @Test
+        @DisplayName("toMap 只写非缺省值：缺省只有「键缺失」一种表示")
+        void toMapOmitsDefaults() {
+            AcceptanceCommand bare = new AcceptanceCommand("mvn test", null, null, null, null);
+            Map<String, Object> map = bare.toMap();
+            assertThat(map).containsOnlyKeys("cmd");
+            assertThat(map.get("cmd")).isEqualTo("mvn test");
+            // 缺省值回读仍是默认，不因省略而分叉
+            AcceptanceCommand back = AcceptanceCommand.parse(map);
+            assertThat(back.cwd()).isEqualTo(AcceptanceCommand.DEFAULT_CWD);
+            assertThat(back.effectiveTimeoutSeconds())
+                    .isEqualTo(AcceptanceCommand.DEFAULT_TIMEOUT_SECONDS);
+        }
+
+        @Test
+        @DisplayName("matched：非零期望也算命中（保留「命令以 3 退出即通过」的可能）")
+        void matchedHonorsExpectation() {
+            AcceptanceCommand nonzero = new AcceptanceCommand("x", null, null, null, 3);
+            assertThat(nonzero.matched(3)).isTrue();
+            assertThat(nonzero.matched(0)).isFalse();
+            AcceptanceCommand dflt = new AcceptanceCommand("x", null, null, null, null);
+            assertThat(dflt.matched(0)).isTrue();
+            assertThat(dflt.matched(1)).isFalse();
+        }
+    }
+
+    // ---------------------------------------------------------------- 三档判读
+
+    @Nested
+    @DisplayName("三档结论不许混")
+    class ThreeVerdicts {
+
+        @Test
+        @DisplayName("未声明 ⇒ NOT_APPLICABLE，可发布，且 exitCode=null（不是 0）")
+        void undeclaredIsNotApplicable() {
+            AcceptanceVerifier.Result r = verifier().verify(TASK_ID, SUB_TASK_ID, null);
+            assertThat(r.status()).isEqualTo(AcceptanceVerifier.Status.NOT_APPLICABLE);
+            assertThat(r.publishable()).isTrue();
+            assertThat(r.codeFailure()).isFalse();
+            // ★null 而不是 0：填 0 会让「没跑」看起来像「跑过了」
+            assertThat(r.exitCode()).isNull();
+            assertThat(sandbox.calls.get()).isZero();
+        }
+
+        @Test
+        @DisplayName("退出码符合期望 ⇒ PASSED")
+        void exitZeroPasses() {
+            sandbox.response = new ExecuteResponse("all good", 0, false);
+            AcceptanceVerifier.Result r = verifier().verify(TASK_ID, SUB_TASK_ID,
+                    new AcceptanceCommand("mvn test", null, null, null, null));
+            assertThat(r.status()).isEqualTo(AcceptanceVerifier.Status.PASSED);
+            assertThat(r.publishable()).isTrue();
+            assertThat(r.exitCode()).isZero();
+        }
+
+        @Test
+        @DisplayName("退出码不符 ⇒ FAILED 且 codeFailure=true（唯一该触发返工的一档）")
+        void exitNonZeroFails() {
+            sandbox.response = new ExecuteResponse("2 tests failed", 1, false);
+            AcceptanceVerifier.Result r = verifier().verify(TASK_ID, SUB_TASK_ID,
+                    new AcceptanceCommand("mvn test", null, null, null, null));
+            assertThat(r.status()).isEqualTo(AcceptanceVerifier.Status.FAILED);
+            assertThat(r.codeFailure()).isTrue();
+            assertThat(r.publishable()).isFalse();
+            assertThat(r.exitCode()).isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("★超时（124）⇒ 环境不可用，不是代码不通过")
+        void timeoutIsEnvironmentNotCode() {
+            sandbox.response = new ExecuteResponse("", ExecuteResponse.EXIT_CODE_TIMEOUT, false);
+            AcceptanceVerifier.Result r = verifier().verify(TASK_ID, SUB_TASK_ID,
+                    new AcceptanceCommand("mvn test", null, null, 30, null));
+            assertThat(r.status()).isEqualTo(AcceptanceVerifier.Status.ENVIRONMENT_UNAVAILABLE);
+            assertThat(r.codeFailure()).isFalse();
+            assertThat(r.publishable()).isFalse();
+            assertThat(r.message()).contains("超时");
+        }
+
+        @Test
+        @DisplayName("★通道错误码（-1 / -2）⇒ 环境不可用：命令可能一次都没真正跑起来")
+        void channelErrorIsEnvironment() {
+            sandbox.response = new ExecuteResponse("boom", ExecuteResponse.EXIT_CODE_ERROR, false);
+            assertThat(verifier().verify(TASK_ID, SUB_TASK_ID, cmd())
+                    .status()).isEqualTo(AcceptanceVerifier.Status.ENVIRONMENT_UNAVAILABLE);
+
+            sandbox.response = new ExecuteResponse("unsupported",
+                    SandboxExecutionService.EXIT_CODE_UNSUPPORTED, false);
+            AcceptanceVerifier.Result unsupported = verifier().verify(TASK_ID, SUB_TASK_ID, cmd());
+            assertThat(unsupported.status()).isEqualTo(AcceptanceVerifier.Status.ENVIRONMENT_UNAVAILABLE);
+            assertThat(unsupported.codeFailure()).isFalse();
+        }
+
+        @Test
+        @DisplayName("★cwd 不存在（125）⇒ 环境不可用，不能与「测试没过」同形")
+        void cwdMissingIsEnvironment() {
+            sandbox.response = new ExecuteResponse("", AcceptanceVerifier.EXIT_CODE_CWD_MISSING, false);
+            AcceptanceVerifier.Result r = verifier().verify(TASK_ID, SUB_TASK_ID,
+                    new AcceptanceCommand("mvn test", "/workspace/nope", null, null, null));
+            assertThat(r.status()).isEqualTo(AcceptanceVerifier.Status.ENVIRONMENT_UNAVAILABLE);
+            assertThat(r.codeFailure()).isFalse();
+            assertThat(r.message()).contains("/workspace/nope");
+        }
+
+        @Test
+        @DisplayName("沙箱未启用 ⇒ 环境不可用，且一次都不调通道")
+        void sandboxDisabledSkipsChannel() {
+            properties.setEnabled(false);
+            AcceptanceVerifier.Result r = verifier().verify(TASK_ID, SUB_TASK_ID, cmd());
+            assertThat(r.status()).isEqualTo(AcceptanceVerifier.Status.ENVIRONMENT_UNAVAILABLE);
+            assertThat(sandbox.calls.get()).isZero();
+        }
+
+        @Test
+        @DisplayName("★规格名不存在（-3）⇒ 环境不可用，且不回落默认规格去跑")
+        void unknownSpecFailsInsteadOfFallingBack() {
+            // 规格解析在通道实现侧（包内的 SandboxSpecMapper）；此处只验证验收机对该码的判读
+            sandbox.response = new ExecuteResponse("声明的沙箱规格不存在: kotlin",
+                    SandboxExecutionService.EXIT_CODE_SPEC_NOT_FOUND, false);
+            AcceptanceVerifier.Result r = verifier().verify(TASK_ID, SUB_TASK_ID,
+                    new AcceptanceCommand("mvn test", null, "kotlin", null, null));
+            assertThat(r.status()).isEqualTo(AcceptanceVerifier.Status.ENVIRONMENT_UNAVAILABLE);
+            assertThat(r.codeFailure()).isFalse();
+            assertThat(r.message()).contains("未真正执行");
+        }
+
+        @Test
+        @DisplayName("声明的规格名被原样交给通道（不在验收机里解释配置）")
+        void declaredSpecNameIsPassedThrough() {
+            sandbox.response = new ExecuteResponse("ok", 0, false);
+            verifier().verify(TASK_ID, SUB_TASK_ID,
+                    new AcceptanceCommand("mvn test", null, "java", null, null));
+            assertThat(sandbox.lastSpecName.get()).isEqualTo("java");
+        }
+
+        @Test
+        @DisplayName("通道抛异常 ⇒ 环境不可用，不冒泡（验收机炸掉不该让审核通过变成失败）")
+        void channelExceptionIsEnvironment() {
+            sandbox.failure = new IllegalStateException("sdk down");
+            AcceptanceVerifier.Result r = verifier().verify(TASK_ID, SUB_TASK_ID, cmd());
+            assertThat(r.status()).isEqualTo(AcceptanceVerifier.Status.ENVIRONMENT_UNAVAILABLE);
+            assertThat(r.message()).contains("sdk down");
+        }
+    }
+
+    // ---------------------------------------------------------------- 命令拼装
+
+    @Nested
+    @DisplayName("命令拼装")
+    class CommandAssembly {
+
+        @Test
+        @DisplayName("cwd 用 || exit 125 单独判，不混进普通非零码")
+        void cwdFailureHasOwnExitCode() {
+            sandbox.response = new ExecuteResponse("", 0, false);
+            verifier().verify(TASK_ID, SUB_TASK_ID,
+                    new AcceptanceCommand("mvn test", "/workspace/repo", null, null, null));
+            String sent = sandbox.lastCommand.get();
+            assertThat(sent).contains("cd '/workspace/repo'");
+            assertThat(sent).contains("|| exit " + AcceptanceVerifier.EXIT_CODE_CWD_MISSING);
+            // 必须是换行后接命令，不能用 `&& cmd`：那样目录不在得到的就是普通非零码
+            assertThat(sent).doesNotContain("&& mvn test");
+            assertThat(sent).endsWith("mvn test");
+        }
+
+        @Test
+        @DisplayName("路径含空格时被引号包住（否则一条命令被拆成两条）")
+        void quotesPathWithSpaces() {
+            sandbox.response = new ExecuteResponse("", 0, false);
+            verifier().verify(TASK_ID, SUB_TASK_ID,
+                    new AcceptanceCommand("ls", "/workspace/my repo", null, null, null));
+            assertThat(sandbox.lastCommand.get()).contains("cd '/workspace/my repo'");
+        }
+
+        @Test
+        @DisplayName("按 taskId 走显式身份通道（不传 subTaskId 当 contextId）")
+        void usesExplicitTaskIdentity() {
+            sandbox.response = new ExecuteResponse("", 0, false);
+            verifier().verify(TASK_ID, SUB_TASK_ID, cmd());
+            assertThat(sandbox.lastTaskId.get()).isEqualTo(TASK_ID);
+        }
+
+        @Test
+        @DisplayName("★pipefail 必须由闸门统一前置：管道吞退出码会让验收假通过")
+        void alwaysPrefixesPipeFail() {
+            sandbox.response = new ExecuteResponse("", 0, false);
+            verifier().verify(TASK_ID, SUB_TASK_ID,
+                    new AcceptanceCommand("mvn -B test 2>&1 | tail -5", null, null, null, null));
+            String sent = sandbox.lastCommand.get();
+            // 断言落在「开头就开 pipefail」：只要它没在 cd 之前的首行，管道就仍会吞码
+            assertThat(sent).startsWith("set -o pipefail");
+            assertThat(sent).contains("cd '/workspace/repo'");
+            // 声明方写不写 pipefail 都是同一个结果——正确性不依赖记性（判据 40）
+            assertThat(sent).contains("mvn -B test 2>&1 | tail -5");
+        }
+
+        @Test
+        @DisplayName("★不支持 pipefail 的 shell 只留痕不阻断：非零返回不得吃掉后续命令")
+        void pipeFailDegradesWithoutBlocking() {
+            sandbox.response = new ExecuteResponse("", 0, false);
+            verifier().verify(TASK_ID, SUB_TASK_ID, cmd());
+            String firstLine = sandbox.lastCommand.get().split("\n", 2)[0];
+            // 用 `|| echo ... >&2` 而不是 `|| exit`：后者会让 dash 镜像下所有验收变「环境不可用」
+            assertThat(firstLine).contains("|| echo");
+            assertThat(firstLine).doesNotContain("|| exit");
+            assertThat(sandbox.lastCommand.get()).doesNotContain("SIGPIPE");
+        }
+    }
+
+    private static AcceptanceCommand cmd() {
+        return new AcceptanceCommand("mvn test", null, null, null, null);
+    }
+
+    /** 沙箱通道桩：记录调用参数，返回可配结果。 */
+    private static final class StubSandbox implements SandboxExecutionService {
+
+        ExecuteResponse response = new ExecuteResponse("", 0, false);
+        RuntimeException failure;
+        final AtomicReference<Integer> calls = new AtomicReference<>(0);
+        final AtomicReference<Long> lastTaskId = new AtomicReference<>();
+        final AtomicReference<String> lastSpecName = new AtomicReference<>();
+        final AtomicReference<String> lastCommand = new AtomicReference<>();
+
+        @Override
+        public ExecuteResponse execute(Long subTaskId, String command, Integer timeoutSeconds) {
+            throw new AssertionError("验收机不得走 execute(subTaskId, ...)——那是工具循环的身份分面");
+        }
+
+        @Override
+        public ExecuteResponse executeForTask(Long taskId, Long subTaskId, String specName,
+                                              String command, Integer timeoutSeconds) {
+            calls.updateAndGet(v -> v + 1);
+            lastTaskId.set(taskId);
+            lastSpecName.set(specName);
+            lastCommand.set(command);
+            if (failure != null) {
+                throw failure;
+            }
+            return response;
+        }
+    }
+
+    /** 供「toMap 只写非缺省」用例复用的可变 map（Map.of 不允许 null 值）。 */
+    @SuppressWarnings("unused")
+    private static Map<String, Object> mutable(Object... kv) {
+        Map<String, Object> out = new HashMap<>();
+        for (int i = 0; i + 1 < kv.length; i += 2) {
+            out.put(String.valueOf(kv[i]), kv[i + 1]);
+        }
+        return out;
+    }
+}

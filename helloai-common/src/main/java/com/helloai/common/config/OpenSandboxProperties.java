@@ -195,6 +195,25 @@ public class OpenSandboxProperties {
         /** 宿主机目录（本地 / docker；为空则回落 pvc/ossfs，全空视为未启用卷）。 */
         private String hostPath = "";
 
+        /**
+         * 按任务隔离的工作区根目录（`GT-2` 前置 A）：配了它，宿主目录取
+         * {@code {workspaceRoot}/{kind}-{ownerId}}，<b>每个任务一个子目录</b>。
+         *
+         * <p><b>为什么必须有</b>：只配 {@link #hostPath} 时，全平台所有任务开卷就是同一个目录
+         * ——两个任务同时跑会互相看到对方的文件，且后写的覆盖先写的，而现象是「产出里出现了
+         * 别的任务的内容」，从日志上完全看不出来。{@code SL-8} 的槽键已经带 kind/ownerId，
+         * 隔离维度本来就存在，只是目录没跟着分。</p>
+         *
+         * <p><b>为什么新增字段而不直接把 {@code hostPath} 重新解释为根</b>：服务器上可能已经
+         * 配了具体的 {@code SANDBOX_VOLUME_HOST_PATH}，把语义改掉会让既有目录凭空多一层、
+         * 已有数据「消失」。新字段默认空 ⇒ <b>零变化</b>；配了才按任务分目录。</p>
+         *
+         * <p><b>一次性句柄不参与</b>（{@code Kind.ONESHOT}）：它建即毁、不需要持久工作区，
+         * 而它的 {@code ownerId} 恒为 {@code 0}，落成目录会让所有一次性沙箱共用
+         * {@code oneshot-0}——那正是要消除的形态。故 {@code ONESHOT} 保持原行为。</p>
+         */
+        private String workspaceRoot = "";
+
         /** K8s 持久卷声明名（服务器形态；与 {@link #hostPath} 互斥）。 */
         private String pvc = "";
 

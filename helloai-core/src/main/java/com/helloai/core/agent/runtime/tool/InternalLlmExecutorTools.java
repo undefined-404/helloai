@@ -28,6 +28,7 @@ import com.helloai.core.agent.tool.ToolContext;
 import com.helloai.core.agent.tool.ToolDefinition;
 import com.helloai.core.agent.tool.ToolInvocationContext;
 import com.helloai.core.agent.tool.ToolRegistry;
+import com.helloai.core.shared.util.AttachmentContentPolicy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.tool.annotation.Tool;
@@ -119,6 +120,12 @@ public class InternalLlmExecutorTools {
     private final ConversationMediaRefPort conversationMediaRefPort;
     /** 会话附件字节端口（`G-051`）：与视觉通道共用同一实现，注入侧不再自造一套对象存储读取。 */
     private final ChatAttachmentMediaPort chatAttachmentMediaPort;
+    /**
+     * 任务仓库定位（`GT-3`）：{@code internal_load_constraint_doc} 的 {@code repoPath} 通道
+     * 需要知道「当前任务的仓库在哪个宿主目录」；与 git 审计工具共用同一份解析
+     * （{@code GitWorkspaceLocator}），不在此处重算。
+     */
+    private final com.helloai.core.agent.runtime.git.GitWorkspaceLocator gitWorkspaceLocator;
 
     /** 自报阻塞前置：必须先读过子任务详情（知情拒绝闸门，见 {@code internal_report_blocked}）。 */
     private static final String TOOL_GET_SUB_TASK_DETAIL = "internal_get_sub_task_detail";
@@ -337,27 +344,48 @@ public class InternalLlmExecutorTools {
     }
 
     /**
-     * 读取一个平台可读产物的附件正文（字节 → UTF-8 文本）。
+     * 读取一个平台可读产物的附件正文（字节 → UTF-8 文本；<b>仅文本族</b>）。
      *
      * <p>走 {@link AttachmentPort#loadContent} 读原始字段正文，补「只能吃平台预内联摘要、
      * 接错需读原附件任务时无能为力」的缺口（{@code LOG-20261011-007}）。</p>
      *
+     * <p><b>`G-055` ②：非文本件先分流、不无差别解码</b>。原实现是
+     * {@code new String(loadContent(id), UTF_8)} 一条直路——图片产物被解成乱码回给模型，
+     * 既污染上下文、又让模型以为「附件内容就是这样」。现在先按
+     * {@code AttachmentContentPolicy.isTextual} 正面判定文本族，非文本返可读拒绝文案并指路。</p>
+     *
+     * <p><b>为什么判定用 {@code isTextual} 而不是只判 {@code isMedia}</b>：媒体族（图片）
+     * 只是这个缺陷<b>被抓到的物证</b>；{@code application/pdf}、{@code application/zip} 等
+     * 非文本二进制走的是同一条无差别解码路径、症状完全相同。只堵 media 会让同类缺陷
+     * 换个 MIME 继续存在，而且没人会再报一次。判据本身取自共享口径（报告链 / 核验链同一份），
+     * 不在此另写扩展名表（判据 4）。</p>
+     *
+     * <p><b>为什么非文本件不读字节就直接返回</b>：「这份附件不是文本」的结论只依赖 MIME / 扩展名，
+     * 与字节内容无关；先 {@code findRef} 判定再决定是否 {@code loadContent}，
+     * 省掉一次对象存储往返（同 {@code McpReadModelServiceImpl} 的「图片根本不读字节」口径）。</p>
+     *
      * @param agentId      执行者 Agent ID
      * @param attachmentId 附件主键
-     * @return 附件正文（UTF-8 解码）；不可读或不存在时抛异常
+     * @return 文本附件返回正文（UTF-8 解码）；非文本附件返回可读拒绝文案（含指路）；
+     *         不可读或不存在时抛异常
      */
     @Tool(name = "internal_read_attachment", description = """
-            【何时使用】需要读取当前子任务或其前置产物的附件正文（原始字段内容）时调用。
+            【何时使用】需要读取当前子任务或其前置产物的**文本**附件正文（原始字段内容）时调用。
             【Gotchas】
-            - 只能读 platform 可读（loadable=true）的附件
-            - 返回值是文本；二进制附件（图片等）读取可能失败或乱码
+            - 只能读 platform 可读（loadable=true）的附件；只服务文本族（md/txt/csv/json/代码等）
+            - **图片 / 音频 / 视频 / PDF 等二进制件不在本工具范围**：不返回乱码，而是返回
+              `nonTextual=true` 的说明与替代路径（沙箱注入后按字节处理，或直接看媒体通道送进来的图）
             - 建议先调 internal_get_sub_task_detail 拿到附件清单与 attachmentId
-            【相关工具】internal_get_sub_task_detail / internal_get_deps_summary
+            【相关工具】internal_get_sub_task_detail / internal_attachment_digest
             """)
     public Object internalReadAttachment(
             @ToolParam(description = "执行者 Agent ID（平台自动注入，无需填写）", required = false) Long agentId,
             @ToolParam(description = "附件主键（来自 internal_get_sub_task_detail 的 attachments）", required = true) Long attachmentId) {
         requireInternalChain();
+        AttachmentRef ref = attachmentPort.findRef(attachmentId);
+        if (ref != null && !isTextualAttachment(ref)) {
+            return nonTextualRefusal(attachmentId, ref, NON_TEXTUAL_READ_NOTE);
+        }
         byte[] content = attachmentPort.loadContent(attachmentId);
         return new String(content, java.nio.charset.StandardCharsets.UTF_8);
     }
@@ -368,20 +396,39 @@ public class InternalLlmExecutorTools {
      * <p>解决 {@code internal_read_attachment} 的大文件被 {@code ToolResultPruner} 剪到约 5k 后
      * 模型无法判断「全文多大、首尾是什么」的问题；一次调用即得可引用的文件指纹。</p>
      *
+     * <p><b>`G-055` ②：头尾片段只对文本族产出</b>。原实现把任意字节按 UTF-8 解码后切头尾——
+     * 图片的「头 4096 字符」是一串替换符乱码，模型据此可能写出「内容已核对」的伪结论。
+     * 现在 {@code bytes / sha256} 仍然<b>对任何文件都给</b>（这两个量本来就是字节级的，
+     * 也正是对账要用的），只有 {@code chars / [HEAD] / [TAIL]} 收窄到文本族；
+     * 非文本件改为结构化说明 + 指路，而不是伪造一段「正文」。</p>
+     *
      * @param attachmentId 附件主键
-     * @return 摘要文本
+     * @return 摘要文本（文本族含头尾片段；非文本族只含字节级指纹 + 说明）
      */
     @Tool(name = "internal_attachment_digest", description = """
             【何时使用】需要快速了解一个附件的大小、内容指纹与头尾片段时调用（尤其大 CSV / 日志）。
             【Gotchas】
-            - 只返回头 4096 + 尾 1024 字符，不返回全文；看中段请用 internal_read_attachment_range
+            - 文本附件返回头 4096 + 尾 1024 字符，不返回全文；看中段请用 internal_read_attachment_range
             - chars 按 Unicode 码点计数；sha256 按 UTF-8 字节计算
+            - **图片 / 音频 / 视频 / PDF 等二进制件**：只返回 bytes 与 sha256（字节级对账仍可用），
+              不给 head/tail 文本（那会是乱码），返回里 nonTextual=true
             【相关工具】internal_read_attachment / internal_read_attachment_range
             """)
     public Object internalAttachmentDigest(
             @ToolParam(description = "附件主键（来自 internal_get_sub_task_detail 的 attachments）", required = true) Long attachmentId) {
         requireInternalChain();
+        AttachmentRef ref = attachmentPort.findRef(attachmentId);
+        // 摘要的工具语义就是字节级对账：`bytes / sha256` 对任何文件都成立，故先读字节；
+        // 但**解码**只对文本族做——那是 `G-055` ② 的缺陷本体。
         byte[] bytes = attachmentPort.loadContent(attachmentId);
+        String sha256 = StagedPathUtil.sha256Hex(bytes);
+        if (ref != null && !isTextualAttachment(ref)) {
+            LinkedHashMap<String, Object> refused =
+                    nonTextualRefusal(attachmentId, ref, NON_TEXTUAL_DIGEST_NOTE);
+            refused.put("bytes", bytes.length);
+            refused.put("sha256", sha256);
+            return refused;
+        }
         String text = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
         int chars = text.codePointCount(0, text.length());
         String head = prefixByCodePoints(text, DIGEST_HEAD_CHARS);
@@ -390,7 +437,7 @@ public class InternalLlmExecutorTools {
         sb.append("[ATTACHMENT_DIGEST] id=").append(attachmentId)
                 .append(" chars=").append(chars)
                 .append(" bytes=").append(bytes.length)
-                .append(" sha256=").append(StagedPathUtil.sha256Hex(bytes))
+                .append(" sha256=").append(sha256)
                 .append('\n').append("[HEAD]\n").append(head)
                 .append('\n').append("[TAIL]\n").append(tail);
         return sb.toString();
@@ -399,16 +446,23 @@ public class InternalLlmExecutorTools {
     /**
      * 附件区间读取（`RV-12`）：按码点偏移读取指定长度，单次输出 ≤ {@link #RANGE_MAX_CHARS}。
      *
+     * <p><b>`G-055` ②：码点偏移只对文本族有意义</b>。原实现先 {@code new String(bytes, UTF_8)}
+     * 再按码点切片——对图片而言「第 1000 个码点起 4096 个字符」是一段替换符，
+     * 模型拿到的既不是图也不是文，还会因为 {@code chars} 有值而以为读到了真实内容。
+     * 非文本件改为结构化说明 + 指路，不产生伪切片。</p>
+     *
      * @param attachmentId 附件主键
      * @param offset       码点偏移（≥0；越界自动夹到文件尾部）
      * @param length       读取长度（缺省 4096，上限 8,192，下限 1）
-     * @return {@code [RANGE]} 元数据行 + 切片正文
+     * @return {@code [RANGE]} 元数据行 + 切片正文（非文本族返回结构化说明）
      */
     @Tool(name = "internal_read_attachment_range", description = """
-            【何时使用】附件被截断、需要读中段或按偏移续读时调用（尤其大 CSV 的行数核对）。
+            【何时使用】文本附件被截断、需要读中段或按偏移续读时调用（尤其大 CSV 的行数核对）。
             【Gotchas】
             - offset / length 均按 Unicode 码点计；单次最多约 8000 字符，超出请按返回的 next 续读
             - 附件必须平台可读；不可读时抛异常
+            - **只服务文本族**：图片 / 音频 / 视频 / PDF 等返回 nonTextual=true 与替代路径，
+              不会给出乱码切片（码点偏移对二进制没有意义）
             【相关工具】internal_attachment_digest / internal_read_attachment
             """)
     public Object internalReadAttachmentRange(
@@ -421,6 +475,10 @@ public class InternalLlmExecutorTools {
         }
         if (length != null && length < 1) {
             throw new BizException("length 必须为正整数");
+        }
+        AttachmentRef ref = attachmentPort.findRef(attachmentId);
+        if (ref != null && !isTextualAttachment(ref)) {
+            return nonTextualRefusal(attachmentId, ref, NON_TEXTUAL_READ_NOTE);
         }
         byte[] bytes = attachmentPort.loadContent(attachmentId);
         String text = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
@@ -798,9 +856,11 @@ public class InternalLlmExecutorTools {
     public Object internalLoadConstraintDoc(
             @ToolParam(description = "约束文档 ref（来自 internal_list_constraint_docs）", required = true) String ref,
             @ToolParam(description = "章节 id 子集（可选；空 = 整文档）", required = false) List<String> scope) {
-        requireInternalChain();
+        com.helloai.core.agent.tool.ToolInvocationContext.Ids ids = requireInternalChain();
+        // `GT-3`：优先读任务仓库里的规范（随分支版本一致），读不到回落平台版本（source 如实标注）
+        java.nio.file.Path repoRoot = gitWorkspaceLocator.repoDir(ids.taskId());
         com.helloai.core.shared.constraint.ConstraintDocCatalog.ConstraintDocLoadResult result =
-                constraintDocCatalog.load(ref, scope);
+                constraintDocCatalog.load(ref, scope, repoRoot);
         if (result.unavailable()) {
             Map<String, Object> unavailable = new LinkedHashMap<>();
             unavailable.put("ref", result.ref());
@@ -811,6 +871,7 @@ public class InternalLlmExecutorTools {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("ref", result.ref());
         out.put("title", result.title());
+        out.put("source", result.source());
         out.put("sections", result.sections().stream().map(s -> {
             Map<String, Object> section = new LinkedHashMap<>();
             section.put("id", s.id());
@@ -1191,6 +1252,55 @@ public class InternalLlmExecutorTools {
         out.put("size", result.size());
         out.put("sha256", result.sha256());
         out.put("note", "已登记为子任务附件，用户可在附件列表直接下载");
+        return out;
+    }
+
+    /** 非文本族拒绝文案里「本体读取」那条的指路（{@code internal_read_attachment} / {@code _range} 共用）。 */
+    private static final String NON_TEXTUAL_READ_NOTE = """
+            本工具只读文本正文，不把二进制字节当文本解码。要处理这份文件请改用：
+            ① internal_stage_attachment_to_sandbox 注入到你的沙箱，再用脚本按字节解析（图片可提取尺寸/像素，PDF 用工具解）；
+            ② 若它本就是作为视觉输入给模型的图片，直接看随消息送进来的图即可，不必读字节。""";
+
+    /** 非文本族拒绝文案里「摘要」那条的指路（{@code internal_attachment_digest} 用）。 */
+    private static final String NON_TEXTUAL_DIGEST_NOTE = """
+            本工具只对文本类附件产出字符数与头尾片段（二进制没有「头 4096 字符」这个概念）。
+            字节级对账仍可用本返回里的 bytes / sha256；要按内容处理请用
+            internal_stage_attachment_to_sandbox 注入沙箱后由脚本解析。""";
+
+    /**
+     * 附件是否文本族（`G-055` ② 的唯一判据入口）。
+     *
+     * <p>直接复用 {@code AttachmentContentPolicy.isTextual}（报告链 / 核验链同一份口径），
+     * 不在此另写扩展名表——同一事实写两份，漂移那天就是「一处认文本、一处当二进制」（判据 4）。</p>
+     *
+     * @param ref 附件快照
+     * @return true=可按文本读取；false=二进制 / 媒体族，应走拒绝 + 指路
+     */
+    private static boolean isTextualAttachment(AttachmentRef ref) {
+        return AttachmentContentPolicy.isTextual(ref.mimeType(), ref.fileName());
+    }
+
+    /**
+     * 非文本附件的结构化拒绝返回（`G-055` ②）。
+     *
+     * <p><b>为什么返回 Map 而不是抛异常</b>：这不是「工具坏了」，而是「这个工具不适用」——
+     * 抛异常会让分类为 ERROR 回喂模型（{@code ChatModelToolLoop} 拼 {@code "ERROR: "} 前缀），
+     * 模型容易理解成「平台故障、重试也许就好」，于是换 id 反复试。结构化返回带
+     * {@code nonTextual=true} 与指路字段，模型一眼能选对下一步。</p>
+     *
+     * @param attachmentId 附件主键
+     * @param ref          附件快照（提供名称/MIME 供模型确认「拒的是哪一份」）
+     * @param note         该工具对应的指路文案
+     * @return 可直接序列化回模型的返回体
+     */
+    private static LinkedHashMap<String, Object> nonTextualRefusal(
+            Long attachmentId, AttachmentRef ref, String note) {
+        LinkedHashMap<String, Object> out = new LinkedHashMap<>();
+        out.put("attachmentId", attachmentId);
+        out.put("fileName", ref.fileName());
+        out.put("mimeType", ref.mimeType());
+        out.put("nonTextual", true);
+        out.put("note", note);
         return out;
     }
 

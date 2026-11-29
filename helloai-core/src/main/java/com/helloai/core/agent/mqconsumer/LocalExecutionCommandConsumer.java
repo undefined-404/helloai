@@ -14,6 +14,7 @@ import com.helloai.core.agent.runtime.AgentExecutionResult;
 import com.helloai.core.agent.runtime.AgentRuntime;
 import com.helloai.core.agent.runtime.ExecutionEnvironment;
 import com.helloai.core.agent.runtime.ExecutionEnvironmentProvider;
+import com.helloai.core.agent.runtime.git.ExecutorCommitCoordinator;
 import com.helloai.core.agent.runtime.sandbox.SandboxExecutionService;
 import com.helloai.core.agent.port.SubTaskQueryPort;
 import com.helloai.core.agent.port.SubTaskSnapshot;
@@ -100,6 +101,15 @@ public class LocalExecutionCommandConsumer implements ExecutionCommandConsumer {
 
     /** 工作区交付物回读（`SL-9` 起「挑哪一份文件」的策略归它；本类只决定「要不要换正文」）。 */
     private final DeliverableReader deliverableReader;
+
+    /**
+     * 代码代提交（`GT-4`）：内部 LLM 在沙箱里只改文件、不跑 git，它的执行者分支由平台代 commit。
+     *
+     * <p>放在这里是因为本类是<b>执行结束的唯一出口</b>：`GT-2` 的 clone 与 `GT-11` 的建分支都接在
+     * 派发侧，提交必须接在收口侧，两边才构成一条闭环。判定「是不是 git 任务」不在本类——载荷是否存在
+     * 由协调器回答，本类只按结论留痕。</p>
+     */
+    private final ExecutorCommitCoordinator commitCoordinator;
 
     /** 沙箱作用域开关（`SL-1`）：{@code subtask} = 回滚模式，turn 末释放复用沙箱。 */
     private final OpenSandboxProperties openSandboxProperties;
@@ -269,6 +279,10 @@ public class LocalExecutionCommandConsumer implements ExecutionCommandConsumer {
             //   的时序约束消失；工作区由任务终态统一回收。）
             result = recoverDraftFromWorkspace(command.getSubTaskId(), result);
             contextAssembler.afterTurn(subTask, agent, ctx.getTurn(), result);
+            // ★②代码代提交（`GT-4`）：必须在结果落地之前——reviewer 在 REVIEW 阶段读的是
+            //   执行者分支上的 commit，晚一步就会读到「什么都还没提交」。
+            //   本方法内部消化全部失败（只留痕），绝不让一次提交把已完成的执行判成失败。
+            commitCodeChanges(command, subTask, result);
         } catch (Exception e) {
             // 装配 / 真身违约异常契约化：回写失败（含归属校验）+ record CAS 终态
             // （与旧链 executeCommand catch 等价）
@@ -371,8 +385,78 @@ public class LocalExecutionCommandConsumer implements ExecutionCommandConsumer {
                 .build();
     }
 
-    /** Runtime 真身结果 → 旧 AgentResult 契约映射（成功带正文/思考/结束原因；失败带错误正文）。 */
-    private AgentResult toAgentResult(AgentExecutionResult result) {        if (result.getStatus() == ExecutionStatus.SUCCESS) {
+    /**
+     * 代码代提交（`GT-4`）：成功执行后把工作区快照提交到该子任务的执行者分支。
+     *
+     * <h3>为什么只在执行成功时提交</h3>
+     * <p>`GT-0` ② 实测：执行器正在写文件时，平台读到的是<b>看起来完全合法、只是偏短</b>的快照
+     * （末行完整、读不到 EOF）。把这种快照提成一个 commit，下一次 {@code continue} 就以它作基线——
+     * 在半成品上叠加，且每一步都「成功」。失败现场不会因此丢失：仓库目录保留，审计工具直接读工作区
+     * （base 取载荷里的 {@code baseSha}）即可算出改动。</p>
+     *
+     * <h3>为什么失败只留痕不抛</h3>
+     * <p>本方法在「执行已经成功之后」调用。抛异常会把这次成功判成失败、或跳过结果回写——
+     * 那等于「一次提交失败把产出弄丢了」，比不提交严重得多。<b>但不静默</b>：结论写进时间线，
+     * reviewer 在 REVIEW 页能直接看到「代码提交 FAILED + 原因」。</p>
+     */
+    private void commitCodeChanges(ExecutionCommand command, SubTaskSnapshot subTask,
+                                   AgentExecutionResult result) {
+        if (result == null || result.getStatus() != ExecutionStatus.SUCCESS) {
+            return;
+        }
+        ExecutorCommitCoordinator.Outcome outcome;
+        try {
+            outcome = commitCoordinator.commitIfDeclared(
+                    subTask.taskId(), command.getSubTaskId(), command.getAgentId(),
+                    subTask.context(), subTask.title(), result.getOutput());
+        } catch (Exception e) {
+            // 协调器已把可预期失败收成结论；真异常（装配缺失之类）必须显式记下来，
+            // 否则它会伪装成「这次没改动」
+            log.error("代码代提交异常（不影响执行结果回写）: subTaskId={}, agentId={}",
+                    command.getSubTaskId(), command.getAgentId(), e);
+            recordCommitEvent(subTask.taskId(), command, "FAILED", null, null,
+                    "协调器异常: " + e.getMessage());
+            return;
+        }
+        if (!outcome.noteworthy()) {
+            return;
+        }
+        if (outcome.status() == ExecutorCommitCoordinator.Status.FAILED) {
+            log.warn("代码代提交失败（执行结果照常回写）: subTaskId={}, branch={}, reason={}",
+                    command.getSubTaskId(), outcome.branch(), outcome.message());
+        } else {
+            log.info("代码代提交: subTaskId={}, status={}, branch={}, sha={}",
+                    command.getSubTaskId(), outcome.status(), outcome.branch(), outcome.sha());
+        }
+        recordCommitEvent(subTask.taskId(), command, outcome.status().name(), outcome.branch(),
+                outcome.sha(), outcome.message());
+    }
+
+    /**
+     * 提交结论落时间线（`GT-4` 的「reviewer 侧可见」：REVIEW 页上直接看得到提交了没有）。
+     *
+     * <p>用一个事件码带 {@code outcome} 而不是「成功一个码、失败一个码」：两者的展示语义相同
+     * （这个子任务的代码提交怎么了），分成两个码会让 catalog 多一条几乎没有独立价值的词条，
+     * 而判 {@code outcome} 本来就是读 payload 的事。</p>
+     */
+    private void recordCommitEvent(Long taskId, ExecutionCommand command, String outcome, String branch,
+                                   String sha, String message) {
+        try {
+            taskTimelinePort.recordEvent(
+                    taskId,
+                    command.getSubTaskId(),
+                    TimelineEventCode.SUB_TASK_CODE_COMMITTED.code(),
+                    AgentRole.EXECUTOR,
+                    command.getAgentId(),
+                    safeMap("outcome", outcome, "branch", branch, "sha", sha, "reason", message));
+        } catch (Exception e) {
+            // 留痕失败不能再连锁：它只是在观测链上
+            log.warn("代码提交事件写入失败（忽略）: subTaskId={}, cause={}",
+                    command.getSubTaskId(), e.getMessage());
+        }
+    }
+
+    /** Runtime 真身结果 → 旧 AgentResult 契约映射（成功带正文/思考/结束原因；失败带错误正文）。 */    private AgentResult toAgentResult(AgentExecutionResult result) {        if (result.getStatus() == ExecutionStatus.SUCCESS) {
             return AgentResult.success(result.getOutput(), result.getThinking(), result.getFinishReason(),
                     "RuntimeTurnExecutor", result.getTokenUsage());
         }
