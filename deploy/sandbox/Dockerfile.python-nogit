@@ -1,0 +1,12 @@
+# HelloAI executor sandbox image (GT-8 plan A).
+#
+# Base: python:3.12 (already loaded from deploy/images/05-python-3.12.tar.gz).
+# Change: remove the git binary and subcommands. Executors only write files in
+# their own workspace; branch/commit/merge/push are done by the platform JGit.
+#
+# Do NOT remove python/pip or other runtimes: this image is the global default
+# spec used by internal_run_in_sandbox.
+FROM python:3.12
+
+RUN rm -f /usr/bin/git /usr/local/bin/git \
+    && rm -rf /usr/lib/git-core /usr/share/git-core /usr/share/doc/git*

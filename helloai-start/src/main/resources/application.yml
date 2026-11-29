@@ -184,6 +184,12 @@ helloai:
       scope: task
       # 技能执行使用哪个规格（SKX-8，2026-10-26）：指向 spec-presets 的键名。
       # 技能执行的镜像由「技能需要什么运行时」决定（archify 要 node），与验算命令用的镜像无关。
+      # 全局默认规格的镜像覆盖（GT-8 方案 A）：执行者 internal_run_in_sandbox 走全局 spec，
+      # 这里指向 python:3.12 的派生镜像（git 已移除）。先执行 deploy/sandbox/build-sandbox-image.sh；
+      # 未构建时沙箱会报 image not found。可用 SANDBOX_DEFAULT_IMAGE 覆盖镜像名/版本。
+      # 其余字段（entrypoint / resource-limits / network-policy）保持 Spec 默认，不在这里重复。
+      spec:
+        image: ${SANDBOX_DEFAULT_IMAGE:helloai/sandbox-python:3.12-nogit}
       skill-spec-preset: node
       # 容器寿命两段口径（SL-7，2026-11-13）：renew 是「绝对过期时刻」，不是增量。
       # keep-alive-seconds = renew 的目标寿命（8h）；idle-ttl-seconds = 判定废弃的空闲上限
