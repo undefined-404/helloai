@@ -797,8 +797,23 @@ public class SubTaskServiceImpl extends ServiceImpl<SubTaskMapper, SubTask>
 
     @Override
     @Transactional(rollbackFor = Exception.class)
+    public boolean rework(Long subTaskId, Long reworkAgentId,
+                          com.helloai.core.agent.runtime.git.StartTrigger trigger,
+                          com.helloai.core.agent.runtime.git.StartFrom explicit) {
+        return stateMachineService.rework(subTaskId, reworkAgentId, trigger, explicit);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
     public void reworkFresh(Long subTaskId, Long reworkAgentId) {
         stateMachineService.reworkFresh(subTaskId, reworkAgentId);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void reworkFresh(Long subTaskId, Long reworkAgentId,
+                            com.helloai.core.agent.runtime.git.StartFrom startFrom) {
+        stateMachineService.reworkFresh(subTaskId, reworkAgentId, startFrom);
     }
 
     @Override

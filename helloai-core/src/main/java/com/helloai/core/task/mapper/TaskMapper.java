@@ -161,4 +161,30 @@ public interface TaskMapper extends BaseMapper<Task> {
             + "AND deleted = 0")
     int selectMaxPlanDerivationRound(@Param("parentTaskId") Long parentTaskId,
                                      @Param("parentDraftCode") String parentDraftCode);
+
+    /**
+     * 待建远端任务分支的任务 ID 列表（`GT-7`：`confirmPlan` 落意图 → job 异步建）。
+     *
+     * <p><b>★为什么判据用 {@code ->>} 而不是 {@code ->} 配 {@code IS NOT NULL}</b>：
+     * {@code '{"k": null}'::jsonb -> 'k'} 得到 JSON 的 {@code null}，在 SQL 里<b>不是</b> SQL NULL
+     * ——用 {@code -> ... IS NOT NULL} 判「有没有待办」，会把已清空的行继续扫出来，job 每轮
+     * 空转并对同一任务重复走幂等命中，日志与统计都说「又建成了」而实际什么也没做。
+     * {@code ->>} 取文本标量，JSON {@code null} 得 SQL {@code NULL}，语义才是「置空即清除」。</p>
+     *
+     * <p><b>为什么同时要求就绪值为空</b>：两道门槛互为保险。若某次写回只清了意图、没写就绪值
+     * （或顺序颠倒），这条仍会被捞起来重试——而不是留下一条「有分支但没人知道」的任务。</p>
+     *
+     * <p><b>为什么带 {@code status} 过滤</b>：只有还会派发子任务的任务才需要远端分支。
+     * 已完成（{@code DONE}）/ 已取消（{@code CANCELLED}）的任务留着意图就是永久待办，
+     * job 会每轮把它们捞出来、每轮失败一次。</p>
+     *
+     * @param limit 单轮最多返回条数
+     */
+    @Select("SELECT t.id FROM task t "
+            + "WHERE t.deleted = 0 "
+            + "AND t.status IN ('IN_PROGRESS', 'AWAITING_PLAN_CONFIRM', 'PLANNING') "
+            + "AND NULLIF(btrim(COALESCE(t.context ->> 'gitRemoteBranchIntent', '')), '') IS NOT NULL "
+            + "AND NULLIF(btrim(COALESCE(t.context ->> 'gitRemoteBranchSha', '')), '') IS NULL "
+            + "ORDER BY t.update_time ASC LIMIT #{limit}")
+    List<Long> selectTasksPendingRemoteBranch(@Param("limit") int limit);
 }

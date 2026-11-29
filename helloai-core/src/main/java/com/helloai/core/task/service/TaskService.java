@@ -82,6 +82,27 @@ public interface TaskService extends IService<Task> {
                     Map<String, Object> agentPolicy, List<String> requiredSkills, String taskArchetype);
 
     /**
+     * 创建任务并可写入 {@code task.context}（`GT-5`：仓库声明的唯一 API 入口）。
+     *
+     * <p><b>为什么单开一个重载而不改上面那个</b>：上面六参版有 2 个调用点（含工作流建任务），
+     * 它们的上下文各有专门写方（澄清链路写 {@code requirementPackage}、推理链写
+     * {@code executionEnv}），不该被顺手塞一个空 {@code context}。本重载专供「人显式声明
+     * 这个任务的仓库」这条路径。</p>
+     *
+     * <p><b>★写入是合并不是覆盖</b>：{@code context} 上的键来自多个写方（见 {@code TaskContextKeys}），
+     * 整段覆盖会静默清掉 {@code conversationId} / {@code executionEnv}，直接后果是拆解期快照
+     * 取不到会话附件、执行期拿不到运行时环境声明——两者都会降级为「没有」，不报错。</p>
+     *
+     * <p><b>非法键的处理归调用方</b>：本方法只做合并写入，不判键的合法性（那是 API 契约层的事，
+     * 见 {@code CreateTaskRequest#ALLOWED_CONTEXT_KEYS}）。这样运维脚本 / 数据修复也能用同一方法。</p>
+     *
+     * @param context 要合并进 {@code task.context} 的键值；null / 空 ⇒ 与六参版完全等价
+     */
+    Task createTask(String title, String description, Integer slaMinutes,
+                    Map<String, Object> agentPolicy, List<String> requiredSkills, String taskArchetype,
+                    Map<String, Object> context);
+
+    /**
      * 任务条件查询（状态过滤 + 创建时间倒序）。
      *
      * <p>按 §6.3 分层红线，条件构造归 Service 层。
@@ -255,6 +276,25 @@ public interface TaskService extends IService<Task> {
      * @return 租约过期任务列表（可能为空，绝不返回 null）
      */
     List<Task> listTimedOutPlanning(OffsetDateTime now, int limit);
+
+    /**
+     * 扫描「有待建远端任务分支意图」的任务 ID（`GT-7`，供异步建分支 job 使用）。
+     *
+     * <p>判据是 {@code task.context} 里 {@code gitRemoteBranchIntent} 非空，且该任务还没记下
+     * 就绪值（{@code gitRemoteBranchSha} 为空）。两个键的语义与「为什么必须分开」见
+     * {@code GitRemoteBranchIntent}。</p>
+     *
+     * <p><b>★为什么用 {@code ->>} 判空而不是 {@code ->} + {@code IS NOT NULL}</b>：{@code ->} 对
+     * {@code '{"k": null}'::jsonb} 返回 JSON 的 {@code null}（在 SQL 里<b>不是</b> SQL NULL），
+     * 于是「已清空」的行仍会被扫到，job 每轮空转、日志里满是「又建成了」（幂等命中）——
+     * 自我美化的失效形态。{@code ->>} 取文本，JSON null 得 SQL NULL，语义才是「置空即清除」。</p>
+     *
+     * <p><b>为什么只返回 id</b>：调用方补读最新行再判定，避免 TOCTOU（与本接口其余扫描方法同口径）。</p>
+     *
+     * @param limit 单次最多返回条数
+     * @return 待处理任务 ID（按 update_time 升序；可能为空，绝不返回 null）
+     */
+    List<Long> listTasksPendingRemoteBranch(int limit);
 
     /**
      * 回收一个租约过期的拆解任务，并**按库中实际情况**决定落到哪个状态。

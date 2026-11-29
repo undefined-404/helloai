@@ -57,6 +57,36 @@ for arg in "$@"; do
 done
 
 # ============================================================================
+# 组 5：第三方包位置约束（零容忍，**刻意不进基线计数体系**）
+#
+# 为什么不写成 RULES 里的一条 block 规则：基线文件的语义是「当前数值，允许经评审
+# --update-baseline 上升」；而这条规则的**正确值恒为 0 且永远不该上升**——写成基线项等于
+# 留了一条「加个数字就放开」的路，而它要防的正是「随手 import 到别的包」。
+#
+# `GT-1`：JGit 只许出现在 com.helloai.core.agent.runtime.git。理由不是洁癖——JGit 的
+# Repository / RevWalk / DiffFormatter / ObjectReader 都持有需显式 close 的资源，
+# 散落在业务包里就会出现「谁负责关」无从追的问题；集中在一个包，生命周期才有唯一出口
+# （与 `REF-8.3` 把沙箱复用收口到单一 store 同一条思路）。
+#   只扫 src/main：单测里要真 clone 校验必然用 JGit，那是合法用法。
+#   扫描源走 `git ls-files -co` 而非 `find .`——后者会把 target/ 与 node_modules 一起扫，
+#   既慢又会命中已编译副本（假阳性）。
+#   **`-c -o` 两个开关缺一不可**：只 `ls-files`（默认仅 cached）会漏掉**尚未 git add 的新文件**
+#   ——那正是最容易违规的一类（新写的类随手 import 一下），且漏掉后表现为「守卫全绿」，
+#   属于判据 32 的零条目假绿：不报错的守卫比没有守卫更危险。
+#   `--exclude-standard` 用来挡掉 .gitignore 里的 target/ 与 .tmp/。
+# ============================================================================
+GIT_PKG_REL="helloai-core/src/main/java/com/helloai/core/agent/runtime/git"
+JGIT_VIOLATIONS="$(git ls-files -co --exclude-standard '*.java' | grep '/src/main/java/' \
+  | xargs -r grep -l 'org\.eclipse\.jgit' 2>/dev/null \
+  | grep -v "^${GIT_PKG_REL}/" || true)"
+if [ -n "$JGIT_VIOLATIONS" ]; then
+  printf '[arch-freeze] ❌ 组 5（零容忍）：org.eclipse.jgit 出现在 runtime.git 包之外\n'
+  printf '%s\n' "$JGIT_VIOLATIONS" | sed 's/^/    /'
+  printf '  正确做法：git 语义收口到 com.helloai.core.agent.runtime.git，业务侧只依赖该包对外暴露的抽象。\n'
+  exit 1
+fi
+
+# ============================================================================
 # 扫描源定义
 # ----------------------------------------------------------------------------
 # 依赖方向链（CODE_STYLE §6），下标即层级：0 最高，最小者为 shared（叶子域）

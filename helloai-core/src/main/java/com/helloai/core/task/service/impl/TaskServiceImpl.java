@@ -125,6 +125,14 @@ public class TaskServiceImpl extends ServiceImpl<TaskMapper, Task> implements Ta
     public Task createTask(String title, String description, Integer slaMinutes,
                            Map<String, Object> agentPolicy, List<String> requiredSkills,
                            String taskArchetype) {
+        return createTask(title, description, slaMinutes, agentPolicy, requiredSkills, taskArchetype, null);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public Task createTask(String title, String description, Integer slaMinutes,
+                           Map<String, Object> agentPolicy, List<String> requiredSkills,
+                           String taskArchetype, Map<String, Object> context) {
         Task task = new Task();
         task.setTitle(title);
         task.setDescription(description);
@@ -134,11 +142,18 @@ public class TaskServiceImpl extends ServiceImpl<TaskMapper, Task> implements Ta
         task.setPriority(TaskPriority.DEFAULT().name());
         task.setStatus(TaskStatus.PENDING);
         task.setTaskArchetype(TaskArchetype.parse(taskArchetype));
+        // 建任务时 context 仅来自请求（新行没有既有键），故这里 putAll 与「合并」等价；
+        // 仍显式走 Map 拷贝而不直接引用，避免把请求对象交给持久层（调用方后续改动会影响落库）
+        if (context != null && !context.isEmpty()) {
+            task.setContext(new HashMap<>(context));
+        }
         // PA-1：创建即落归属（人侧消息钩子按 owner 投递，无主任务会被跳过）；无用户态（外部通道）保持 null
         task.setOwnerId(CurrentUser.userId());
         save(task);
-        log.info("任务创建: id={}, title={}, slaMinutes={}, agentPolicy={}, requiredSkills={}, taskArchetype={}",
-                task.getId(), title, slaMinutes, agentPolicy, requiredSkills, task.getTaskArchetype());
+        log.info("任务创建: id={}, title={}, slaMinutes={}, agentPolicy={}, requiredSkills={}, "
+                        + "taskArchetype={}, contextKeys={}",
+                task.getId(), title, slaMinutes, agentPolicy, requiredSkills, task.getTaskArchetype(),
+                task.getContext() == null ? "[]" : task.getContext().keySet());
         return task;
     }
 
@@ -491,6 +506,14 @@ public class TaskServiceImpl extends ServiceImpl<TaskMapper, Task> implements Ta
     }
 
     @Override
+    public List<Long> listTasksPendingRemoteBranch(int limit) {
+        if (limit <= 0) {
+            return List.of();
+        }
+        return baseMapper.selectTasksPendingRemoteBranch(limit);
+    }
+
+    @Override
     public TaskStatus recoverTimedOutDecompose(Long taskId) {
         if (taskId == null) {
             return null;
@@ -517,7 +540,14 @@ public class TaskServiceImpl extends ServiceImpl<TaskMapper, Task> implements Ta
     @Override
     public List<TaskView> listRecentViews(int limit) {
         int size = limit > 0 ? limit : DEFAULT_RECENT_TASK_LIMIT;
-        IPage<Task> page = page(new Page<>(1, size), lambdaQuery().orderByDesc(Task::getCreateTime));
+        // ★必须 new 一个 LambdaQueryWrapper，不能把页面的 lambdaQuery() 直接传进来：后者是
+        // 链式包装器 LambdaQueryChainWrapper（继承 AbstractChainWrapper），它的 getSqlFirst()
+        // 是**故意抛异常**的（"can not use this method for \"getSqlFirst\""，见
+        // AbstractChainWrapper），而分页 SQL 注入时恰好要读它 ⇒ 拆解期历史任务快照恒降级。
+        // 链式包装器的正确用法是 `.page(Page)`（自己执行），一旦当 Wrapper 传出去就必然炸。
+        LambdaQueryWrapper<Task> wrapper = new LambdaQueryWrapper<Task>()
+                .orderByDesc(Task::getCreateTime);
+        IPage<Task> page = page(new Page<>(1, size), wrapper);
         List<Task> records = page != null ? page.getRecords() : null;
         return records == null ? List.of() : records.stream().map(TaskServiceImpl::toView).toList();
     }

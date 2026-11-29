@@ -257,6 +257,16 @@ run_static_guard "Shell 可移植性（bash3 兼容 / 变量插值边界 / 管�
 run_static_guard "OpenSandbox 集成契约守卫（契约齐全 / 诚实五边界 / ENVIRONMENT_RESOLVED 语义 / 默认关闭）" \
   "$SCRIPT_DIR/../shell/verify-opensandbox-contract.sh"
 
+# git ref 命名契约守卫（`GT-7`，2026-11-27 建，与远端建分支代码同批交付）：
+# A1 规则唯一（含 helloai 的 Pattern.compile 恰 1 处，且在 BranchNaming）/ A2 发布白名单复用
+# BranchNaming.isValid / A3 `"helloai/` 字面量零扩散（只允许 PREFIX）/ B 行为断言（语料 7 正例
+# 全过 + 19 反例全拒，含 D/F 冲突 helloai/t1/sub 与 `#`）/ C 规格与实现等价（文档同源 + 语料上
+# 判定一致）/ D **校验器自检**（放宽规则必须被语料打红）。纯文本 grep + bash 正则，零外部依赖。
+# ★D 是这条守卫的关键：没有它，规则与语料同时写错时仍然全绿（判据 32）。
+#   实测教训已回写脚本内：第一版语料只有字母嵌套，实现改成允许**数字**嵌套后守卫仍全绿。
+run_static_guard "git ref 命名契约守卫（规则唯一 / 字面量零扩散 / 语料 7+19 / 规格等价 / 校验器自检）" \
+  "$SCRIPT_DIR/../shell/verify-git-ref-naming.sh"
+
 # ---------------------------------------------------------------------------
 # 门禁 4：前端类型检查 + 构建
 # ---------------------------------------------------------------------------

@@ -53,6 +53,22 @@ public class AttachmentPortAdapter implements AttachmentPort {
         return toRefs(attachments);
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>薄委托到 {@code AttachmentService#getByIdOrNull}：不存在返回 {@code null}（不抛异常，
+     * 内部管道不用异常表达「没有」）。映射口径与两条列举入口共用 {@link #toRef} ——
+     * 三个入口若各写一份，{@code contentLoadable} 的判定口径就会分叉（判据 4）。</p>
+     */
+    @Override
+    public AttachmentRef findRef(Long attachmentId) {
+        if (attachmentId == null) {
+            return null;
+        }
+        Attachment attachment = attachmentService.getByIdOrNull(attachmentId);
+        return attachment != null ? toRef(attachment) : null;
+    }
+
     /** 实体列表 → 快照列表（两条列举入口共用，避免映射口径双写）。 */
     private List<AttachmentRef> toRefs(List<Attachment> attachments) {
         if (attachments == null || attachments.isEmpty()) {

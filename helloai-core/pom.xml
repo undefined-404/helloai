@@ -135,6 +135,14 @@
             <groupId>com.alibaba.opensandbox</groupId>
             <artifactId>sandbox</artifactId>
         </dependency>
+        <!-- JGit（`GT-1`：平台代 clone + git status/diff 审计；**不得假设沙箱内有 git**——
+             预设镜像不带 git 且沙箱默认禁网，故 git 语义一律在平台侧算）。
+             ★使用位置受架构守卫约束：只许出现在 com.helloai.core.agent.runtime.git 包内，
+             落在别处 check-arch-freeze.sh 组 5 直接失败（零容忍，不进基线棘轮）。 -->
+        <dependency>
+            <groupId>org.eclipse.jgit</groupId>
+            <artifactId>org.eclipse.jgit</artifactId>
+        </dependency>
         <dependency>
             <groupId>io.micrometer</groupId>
             <artifactId>micrometer-core</artifactId>

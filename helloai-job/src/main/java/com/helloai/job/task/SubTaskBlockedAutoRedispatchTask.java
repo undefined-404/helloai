@@ -112,6 +112,7 @@ public class SubTaskBlockedAutoRedispatchTask {
             int skipManualIntervention = 0;
             int skipGated = 0;
             int skipNoCandidate = 0;
+            int skipPrecheck = 0;
             int failed = 0;
 
             for (Long subTaskId : blockedIds) {
@@ -150,6 +151,13 @@ public class SubTaskBlockedAutoRedispatchTask {
                         // 等人工拍板（返工超限 / 降级能力不匹配 / 无候选长等待等），自动链不碰
                         skipManualIntervention++;
                         log.debug("BLOCKED 自动重派跳过（等人工）: subTaskId={}", subTaskId);
+                    } else if ("precheck_blocked".equals(result.reason())) {
+                        // 派发前置阻塞（git 开关没开 / 卷没配 / 起点未声明）：配置不改结果恒定，
+                        // 重派一万次也是同一条错。★必须单独计数——归到下面的「闸门/退避」会让人
+                        // 以为在等退避窗口，实际是永远等不到（真机实证：该 case 落进 else 后被
+                        // 汇总成「跳过（闸门/退避）=1」，与 backoff 无法区分）。
+                        skipPrecheck++;
+                        log.debug("BLOCKED 自动重派跳过（派发前置阻塞等人工改配置）: subTaskId={}", subTaskId);
                     } else {
                         // backoff（退避窗口未过）/ circuit_open（预算耗尽已转死信）
                         skipGated++;
@@ -168,11 +176,13 @@ public class SubTaskBlockedAutoRedispatchTask {
             }
 
             if (redispatch > 0 || failed > 0 || skipStatusChanged > 0 || skipNotReady > 0
-                    || skipManualIntervention > 0 || skipGated > 0 || skipNoCandidate > 0) {
+                    || skipManualIntervention > 0 || skipGated > 0 || skipNoCandidate > 0
+                    || skipPrecheck > 0) {
                 log.info("BLOCKED 自动重派巡检完成: 扫描={}, 重派={}, 跳过（状态冲突）={}, 跳过（依赖未就绪）={}, "
-                                + "跳过（人工介入）={}, 跳过（闸门/退避）={}, 跳过（暂无候选）={}, 失败={}",
+                                + "跳过（人工介入）={}, 跳过（派发前置阻塞）={}, 跳过（闸门/退避）={}, "
+                                + "跳过（暂无候选）={}, 失败={}",
                         blockedIds.size(), redispatch, skipStatusChanged, skipNotReady,
-                        skipManualIntervention, skipGated, skipNoCandidate, failed);
+                        skipManualIntervention, skipPrecheck, skipGated, skipNoCandidate, failed);
             }
 
         } catch (Exception e) {

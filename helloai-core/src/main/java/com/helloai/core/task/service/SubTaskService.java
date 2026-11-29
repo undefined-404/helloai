@@ -191,6 +191,20 @@ public interface SubTaskService extends IService<SubTask> {
     boolean rework(Long subTaskId, Long reworkAgentId);
 
     /**
+     * 返工（带触发原因与显式起点，`GT-11`）——语义见
+     * {@link SubTaskStateMachineService#rework(Long, Long, com.helloai.core.agent.runtime.git.StartTrigger, com.helloai.core.agent.runtime.git.StartFrom)}。
+     *
+     * <p><b>两个重载的分工必须记清</b>：二参版给<b>自动</b>路径用（自动核验驳回 ⇒ {@code FRESH}）；
+     * 四参版给<b>人工</b>路径用（人点了「返工」，起点由人定或由接口显式声明）。
+     * 人工入口<b>不能</b>用二参版——它的默认值是「审核驳回」，那等于替人做了
+     * 「这版整体作废」的决定，而人工驳回很可能只是想「接着补完」。</p>
+     */
+    @Transactional(rollbackFor = Exception.class)
+    boolean rework(Long subTaskId, Long reworkAgentId,
+                   com.helloai.core.agent.runtime.git.StartTrigger trigger,
+                   com.helloai.core.agent.runtime.git.StartFrom explicit);
+
+    /**
      * §6.57 人工驳回重置：返工计数归零并清除人工介入标记，开启新一轮执行。
      *
      * <p>与 {@link #rework} 的分工：rework 供自动核验驳回使用（reworkCount 累加，
@@ -203,6 +217,16 @@ public interface SubTaskService extends IService<SubTask> {
      */
     @Transactional(rollbackFor = Exception.class)
     void reworkFresh(Long subTaskId, Long reworkAgentId);
+
+    /**
+     * 人工驳回重置（带显式起点，`GT-11`）。与两参版的分工同上：起点必须由人给出，
+     * 平台不从「驳回」这个动作本身推断上次那版代码还能不能用。
+     *
+     * @param startFrom {@code FRESH} = 从任务基线重来；{@code CONTINUE} = 在上一版上接着改
+     */
+    @Transactional(rollbackFor = Exception.class)
+    void reworkFresh(Long subTaskId, Long reworkAgentId,
+                     com.helloai.core.agent.runtime.git.StartFrom startFrom);
 
     /**
      * §6.52 人工介入标记：写入子任务 context.manualIntervention。

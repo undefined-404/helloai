@@ -59,6 +59,11 @@
         <!-- OpenSandbox Kotlin SDK（S-3：沙箱集成，OpenSandbox 集成计划；官方 Maven Central 1.1.1，
              依赖 kotlin-stdlib/OkHttp/SLF4J，与 Java17 栈兼容；version 统一由父 POM 管理） -->
         <opensandbox.version>1.1.1</opensandbox.version>
+        <!-- JGit（`GT-1`：平台代 clone / 状态与 diff 审计；选 7.8.1 是因为它是 JavaSE-17 构建，
+             与根 POM `java.version=17` 同行、无升级 JDK 压力；`GT-0` 的可行性实测就是这个版本）。
+             **只许在 com.helloai.core.agent.runtime.git 包内使用**——由
+             scripts/ci/check-arch-freeze.sh 的「组 5」零容忍规则拦截，不进基线计数体系。 -->
+        <jgit.version>7.8.1.202611041320-r</jgit.version>
 
         <!-- 打包时默认跳过测试执行，需要跑测试时加 -DskipTests=false -->
         <skipTests>true</skipTests>
@@ -272,6 +277,13 @@
                 <groupId>com.alibaba.opensandbox</groupId>
                 <artifactId>sandbox</artifactId>
                 <version>${opensandbox.version}</version>
+            </dependency>
+            <!-- JGit（`GT-1`）：仅 helloai-core 显式依赖；使用位置由架构守卫「组 5」限制在
+                 runtime.git 包内（见 scripts/ci/check-arch-freeze.sh） -->
+            <dependency>
+                <groupId>org.eclipse.jgit</groupId>
+                <artifactId>org.eclipse.jgit</artifactId>
+                <version>${jgit.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

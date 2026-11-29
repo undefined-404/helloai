@@ -82,4 +82,26 @@ public interface AttachmentPort {
      * @return 文件内容字节
      */
     byte[] loadContent(Long attachmentId);
+
+    /**
+     * 按主键取单条附件快照（`G-055` ② 新增）。
+     *
+     * <p><b>为什么需要它</b>：{@code internal_read_attachment} 一类的工具入参只有
+     * {@code attachmentId}，但「这份字节该按文本读还是按媒体处理」<b>必须由 MIME 决定</b>
+     * （见 {@code AttachmentContentPolicy.isTextual/isMedia}）。没有本方法时，工具只能拿到
+     * 裸字节然后 {@code new String(bytes, UTF_8)} 无差别解码——图片被解成乱码回给模型，
+     * 既污染上下文又让模型看不到真正的图（`G-055` ② 的成因）。</p>
+     *
+     * <p><b>为什么不直接暴露 {@code Attachment} 实体</b>：同 {@link AttachmentRef} 的
+     * 归属判据（§7.2）——契约落 {@code agent.port}，实体不外泄，{@code task → agent.port}
+     * 属顺向合法。</p>
+     *
+     * <p><b>异常语义</b>：附件不存在返回 {@code null}（不做异常控制流）；调用方自行判空。
+     * 状态非 ACTIVE 的附件照常返回快照——「是否可读」由 {@code contentLoadable} 与
+     * 各工具自身的归属校验决定，本方法不做二次裁决。</p>
+     *
+     * @param attachmentId 附件主键（{@code null} ⇒ {@code null}）
+     * @return 附件快照；不存在返回 {@code null}
+     */
+    AttachmentRef findRef(Long attachmentId);
 }
