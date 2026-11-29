@@ -151,3 +151,11 @@ scratch/
 # 唯一稳定的注入通道（IDEA 用内存快照启动，改 workspace.xml 不生效）。只放本机开关，不含凭据。
 /config/application-local.yml
 /config/application-*.local.yml
+
+# --- OpenSandbox 本机配置文件（2026-11-29 恢复）---
+# 历史：原先由 opensandbox-config.example.toml 作模板 + 本文件不入仓。模板已于本批删除
+# （docker-compose.yml 的 configs.opensandbox-config 改为内联 content:，模板使命结束），
+# 但「真实文件不入仓」这条护栏必须留着：它含本机绝对路径（[storage].allowed_host_paths
+# 沙箱工作区白名单），换机器/换人都要改。删模板时一并删掉本规则是过度清理——模板没了，
+# 护栏反而更需要（重建该文件时不会有人再提醒你别提交）。
+opensandbox-config.toml
