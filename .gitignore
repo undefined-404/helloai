@@ -46,11 +46,6 @@ Desktop.ini
 *.log
 logs/
 
-# --- 本地实例配置（模板入库，真实文件不入库）---
-# opensandbox-config.example.toml 是模板；真实文件含本机绝对路径
-# （[storage].allowed_host_paths 沙箱工作区白名单），换机器/换人都要改，不入仓。
-opensandbox-config.toml
-
 # --- Maven wrapper ---
 !.mvn/wrapper/maven-wrapper.jar
 
@@ -150,3 +145,9 @@ deploy/images/
 # 沙箱探针、冒烟草案），正式交付物另落 doc/diagrams/html、docs-site 等目录。整目录不入仓，
 # 避免 git add . 把数百 KB 截图与 dump 误扫进提交。
 scratch/
+
+# --- 本地 Spring Boot 覆盖配置（本地联调开关：git 能力 / 卷挂载等，不入仓 2026-11-27）---
+# 优先级高于 classpath 的 application.yml，是 IDEA「Run Configuration 环境变量不可靠」时
+# 唯一稳定的注入通道（IDEA 用内存快照启动，改 workspace.xml 不生效）。只放本机开关，不含凭据。
+/config/application-local.yml
+/config/application-*.local.yml

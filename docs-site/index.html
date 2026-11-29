@@ -811,7 +811,7 @@ sudo bash scripts/ci/host-prepare.sh --swap 2G   # 4G 内存机器建议加 2G s
 <li><input disabled="" type="checkbox"> Agent Fleet 能力化选人：Health / Load / Cost 完整选路 + 外部执行成本回传</li>
 <li><input disabled="" type="checkbox"> Dynamic Workflow：动态分支与运行期编排（远期）</li>
 <li><input disabled="" type="checkbox"> 领域模板市场（技术方案 / 代码审查 / 文档生成）</li>
-<li><input disabled="" type="checkbox"> 浏览器型 Agent（WEB_BROWSER）真实接入链路</li>
+<li><input disabled="" type="checkbox" checked=""> <s>浏览器型 Agent（WEB_BROWSER）真实接入链路</s> —— 已于 <code>V159</code> 整体退役；接入类型收敛为 <code>API_KEY_LLM</code> + <code>CLI_CLIENT</code> 两类</li>
 <li><input disabled="" type="checkbox"> 多租户（数据级租户隔离）</li>
 <li><input disabled="" type="checkbox"> 调度核心多实例水平扩容（双锁体系已打底）</li>
 <li><input disabled="" type="checkbox"> 更多外部 Agent 适配器</li>

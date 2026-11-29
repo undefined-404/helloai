@@ -165,22 +165,18 @@ For local development / customization. **You must `git clone` the source first**
 # 1. Clone (prerequisite for mvn / npm)
 git clone https://gitee.com/undefined_404/helloai.git && cd helloai
 
-# 2. Prepare the OpenSandbox config (holds a machine-local workspace allowlist,
-#    so it is gitignored -- copy the template first)
-cp opensandbox-config.example.toml opensandbox-config.toml
-#    Leaving it unchanged still works: every host path mount is rejected by default.
-#    Only edit [storage].allowed_host_paths when you run sandboxes with bind mounts.
-
-# 3. Start middleware (PostgreSQL / Redis / RabbitMQ / MinIO / OpenSandbox server)
+# 2. Start middleware (PostgreSQL / Redis / RabbitMQ / MinIO / OpenSandbox server)
 docker compose up -d
 
-# 4. Start the backend (Flyway migrates the schema automatically; default profile is dev, use local for local dev, see warning below)
+# 3. Start the backend (Flyway migrates the schema automatically; default profile is dev, use local for local dev, see warning below)
 mvn clean package -DskipTests
 java -jar helloai-start/target/helloai-start-1.0.0-SNAPSHOT.jar --spring.profiles.active=local
 
-# 5. Start the frontend
+# 4. Start the frontend
 cd helloai-ui && npm install && npm run dev
 ```
+
+> The OpenSandbox server config is inlined in `docker-compose.yml` (`configs.opensandbox-config`); no extra file to prepare. The `/workspace` volume is OFF by default (sandboxes use their own writable layer). To run sandboxes with a bind-mounted workspace, set `SANDBOX_VOLUME_WORKSPACE_ROOT` -- the allowlist picks up the same value -- then `docker compose up -d --force-recreate opensandbox-server`.
 
 API docs: `http://localhost:6565/swagger-ui.html`
 
@@ -420,7 +416,7 @@ More screenshots in [`doc/images/`](doc/images/).
 - [ ] CLI push channel: adapter / output parsing / session continuation (Paperclip phase 2)
 - [ ] Dynamic Workflow: dynamic branching & runtime orchestration (long-term)
 - [ ] Domain template marketplace (technical proposals / code review / doc generation)
-- [ ] Real browser-based agent (WEB_BROWSER) integration path
+- [x] ~~Real browser-based agent (WEB_BROWSER) integration path~~ — retired in `V159`; access types are now `API_KEY_LLM` + `CLI_CLIENT` only
 - [ ] Multi-tenancy and permission isolation
 - [ ] Horizontal scaling of the scheduling core (dual-lock foundation in place)
 - [ ] More external agent adapters
