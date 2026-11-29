@@ -31,6 +31,7 @@ import com.helloai.core.planner.picker.PlannerAgentPicker;
 import com.helloai.core.planner.port.PlanDraftView;
 import com.helloai.core.planner.context.ArchetypeDimensionsSection;
 import com.helloai.core.planner.context.DecomposeContextSnapshotRenderer;
+import com.helloai.common.util.AcceptanceCommand;
 import com.helloai.common.util.DraftGateChecker;
 import com.helloai.common.util.ExecutionEnv;
 import com.helloai.core.planner.support.DraftCode;
@@ -1452,6 +1453,14 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
             if (declaredKind != null) {
                 context.put(SubTaskContextKeys.ACCEPTANCE_KIND_DECLARED, declaredKind);
             }
+            // `GT-8` 验收机的声明通道 —— 此前 `AcceptanceCommand.toMap()` **全仓零调用点**
+            //（判据 39 第二形态：读取侧写好了、没人写），后果是验收机恒判 NOT_APPLICABLE
+            // 并**放行发布**，于是「写了验收标准」与「没写」在闸门眼里完全一样。
+            // 这是该键唯一的写入方之一（另一处是任务域人工编辑），结构由 toMap() 保证与读侧同源。
+            Map<String, Object> acceptanceCommand = resolveAcceptanceCommand(taskId, idx, item);
+            if (acceptanceCommand != null) {
+                context.put(SubTaskContextKeys.ACCEPTANCE_COMMAND, acceptanceCommand);
+            }
             // TD-11：验收契约可满足性标注（**只标注，不改任何既有字段、不阻断落库**）。
             // 挂在此处 = 「uncertainties 已归一化、dependsOn 已可解析」的时点。TD-5 的校验器
             // 物理上看不到 uncertainties（签名里就没有），所以「验收要求取回外部实证」×
@@ -1554,6 +1563,65 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
                     taskId, idx + 1, dropped, available.size());
         }
         return List.copyOf(resolved);
+    }
+
+    /**
+     * 把 LLM 声明的 {@code acceptanceCommand} 归一成 {@link AcceptanceCommand#toMap()} 形态
+     * （`GT-8` 验收机的**声明通道**，此前全仓零写入方 ⇒ 验收机恒读不到命令）。
+     *
+     * <p><b>为什么走 {@link AcceptanceCommand} 而不在本类手拼 Map</b>：它的紧凑构造器已经把
+     * 默认值、空白裁剪、非正值丢弃全部做完了，{@code toMap()} 又保证「缺省只有一个表示」
+     * （判据 4：同一事实双写必分叉）。本类若自己拼，就会与读取侧 {@code parse()} 的回落规则
+     * 各写一份，两边在 {@code timeoutSeconds="0"} 这类边角上必然给出不同答案。</p>
+     *
+     * <p><b>逐字段取舍</b>：整块非对象 ⇒ 视为未声明（只 debug，不 warn——模型对可选字段
+     * 给个字符串是常态，且「没声明」本来就是允许的）；{@code cmd} 空白 ⇒ 未声明（与
+     * {@code parse} 的判据一致，否则落库一份读侧解析为 null 的键 = 假声明）。</p>
+     *
+     * @return {@code null} 表示不写本键（未声明 / 声明了空命令）
+     */
+    private Map<String, Object> resolveAcceptanceCommand(Long taskId, int idx, PlanDraftItem item) {
+        JsonNode node = item.getAcceptanceCommandNode();
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (!node.isObject()) {
+            // 模型把整个字段返回成字符串（"npm test"）或数组是常见形态。**不从字符串兜底构造**：
+            // 那等于在关键闸门上替模型猜语义（要不要加 shell 前缀？cwd 是哪？），
+            // 猜错不报错、只表现为验收恒过/恒不过（AcceptanceCommand 类注释同一条理由）。
+            log.debug("验收命令声明不是对象，已忽略: taskId={}, draftSeq={}, type={}",
+                    taskId, idx + 1, node.getNodeType());
+            return null;
+        }
+        String cmd = textOf(node.get("cmd"));
+        if (cmd == null) {
+            log.debug("验收命令声明缺 cmd，已忽略: taskId={}, draftSeq={}", taskId, idx + 1);
+            return null;
+        }
+        AcceptanceCommand parsed = new AcceptanceCommand(
+                cmd,
+                textOf(node.get("cwd")),
+                textOf(node.get("spec")),
+                intOf(node.get("timeoutSeconds")),
+                intOf(node.get("expectExitCode")));
+        Map<String, Object> out = parsed.toMap();
+        // cmd 必然非空（上面已判），故 out 一定非空；保留这条断言是为了让「toMap 只写非缺省字段」
+        // 这条契约一旦被改动时，在这里就炸掉，而不是等验收侧静默读到空 Map 判 NOT_APPLICABLE。
+        if (out.isEmpty()) {
+            log.warn("验收命令归一后为空（toMap 契约可能被改动），已忽略: taskId={}, draftSeq={}",
+                    taskId, idx + 1);
+            return null;
+        }
+        return out;
+    }
+
+    /** 只取非空白字符串（JSONB / JsonNode 里数字、布尔、对象一律视为脏值 ⇒ {@code null}）。 */
+    private static String textOf(JsonNode node) {
+        if (node == null || node.isNull() || !node.isTextual()) {
+            return null;
+        }
+        String trimmed = node.textValue().trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     /**

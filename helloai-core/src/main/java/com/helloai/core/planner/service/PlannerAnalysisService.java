@@ -181,5 +181,25 @@ public interface PlannerAnalysisService {
          */
         @JsonProperty("attachmentRefs")
         private JsonNode attachmentRefsNode;
+
+        /**
+         * 结构化验收命令（`GT-8`，可选）：平台在「合并 → 发布」之间真正执行的那条命令。
+         *
+         * <p><b>为什么必须由 LLM 显式声明、而不是从 {@code acceptance} 文本里抠</b>：从自由文本
+         * 提取命令等于让正则 / 模型在<b>关键闸门</b>上做解释，解释错了<b>不报错</b>，只表现为
+         * 「验收恒过」或「验收恒不过」（{@code AcceptanceCommand} 类注释已列同一条理由）。</p>
+         *
+         * <p>用 JsonNode 承接（同 {@code attachmentRefsNode} 防御模式）：模型可能把整段返回成字符串、
+         * 把 {@code timeoutSeconds} 写成 {@code "120s"}、把对象包一层数组。元素级校验与回落放在
+         * {@code PlannerDecomposeAsyncServiceImpl#resolveAcceptanceCommand}——一个坏字段只丢自己，
+         * 不击穿整批拆解。</p>
+         *
+         * <p><b>缺失 / {@code cmd} 空白 = 未声明</b> ⇒ 验收机判 {@code NOT_APPLICABLE} 并放行发布
+         * （不是失败）。这与「声明了但环境跑不了」（{@code ENVIRONMENT_UNAVAILABLE}，拦发布）是
+         * 两档，刻意不混——混了会让「没有验收命令」被读成「验收通过」。详见
+         * {@code AcceptanceVerifier.Status}。</p>
+         */
+        @JsonProperty("acceptanceCommand")
+        private JsonNode acceptanceCommandNode;
     }
 }

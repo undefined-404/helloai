@@ -24,6 +24,7 @@ import com.helloai.core.planner.entity.PlanAttempt;
 import com.helloai.core.planner.entity.PlanDraft;
 import com.helloai.core.planner.mapper.PlanDraftMapper;
 import com.helloai.core.planner.picker.PlannerAgentPicker;
+import com.helloai.common.util.AcceptanceCommand;
 import com.helloai.common.util.DraftGateChecker;
 import com.helloai.common.util.ExecutionEnv;
 import com.helloai.core.planner.policy.RequirementPackageParser;
@@ -2264,5 +2265,108 @@ class PlannerDecomposeAsyncServiceImplTest {
             text.append("- 附件 ").append(i + 1).append("：f").append(ids[i]).append(".png\n");
         }
         return new DecomposeContextSnapshotRenderer.AttachmentListing(text.toString().trim(), attachments);
+    }
+
+    /** 把 context 里的未知类型收成 {@code Map<String,Object>}（断言键集合用，返回不可变视图）。 */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asMap(Object raw) {
+        assertThat(raw).isInstanceOf(Map.class);
+        return (Map<String, Object>) raw;
+    }
+
+    // ══════════════════ GT-8：acceptanceCommand 声明通道（v-9） ══════════════════
+    //
+    // 这一组守的是「判据 39 第二形态」：`AcceptanceCommand.toMap()` 曾经**全仓零调用点**，
+    // 读取侧（`GitBoundarySyncService` → `AcceptanceVerifier`）写得好好的，却**没有任何写入方**。
+    // 后果不是「少个功能」，而是验收闸**静默失效**：`NOT_APPLICABLE.publishable() == true`
+    // ⇒ 代码不做任何机器校验就推远端，而报告看起来像「验收已通过」。
+    // 因此下面既有正例（真的写进去了、且能读回来），也有反例（脏形态不许写成「假声明」）。
+
+    @Test
+    @DisplayName("GT-8：LLM 声明 acceptanceCommand → 归一后写进 sub_task.context 且能被读侧原样解析")
+    void shouldPersistAcceptanceCommandIntoContext() {
+        when(taskService.getView(TASK_ID)).thenReturn(planningTask());
+        when(plannerAgentPicker.pickForTask(TASK_ID)).thenReturn(llmPlanner());
+        when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class))).thenReturn(
+                AgentResult.success("""
+                        [
+                          {"title":"实现 EnvUtils","content":"实现工具类","deliverable":"EnvUtils.java",
+                           "acceptance":"运行 mvn test 输出含 BUILD SUCCESS","acceptanceKind":"AUTOMATED",
+                           "acceptanceCommand":{"cmd":"  mvn -q -o test && echo ACCEPTANCE_OK  ",
+                                                "cwd":"backend","timeoutSeconds":600,"expectExitCode":0},
+                           "priority":"HIGH"},
+                          {"title":"写说明文档","content":"写 README","deliverable":"README.md",
+                           "acceptance":"报告含 ≥5 个章节","acceptanceKind":"STRUCTURAL","priority":"MEDIUM"}
+                        ]
+                        """, "stop", "llm", 100));
+        staged(draftFull(11L, "HIGH", Map.of()), draftFull(12L, "MEDIUM", Map.of()));
+
+        asyncService.executeDecompose(TASK_ID, "attempt-test", 1);
+
+        List<SubTaskDraft> drafts = savedDrafts();
+        assertThat(drafts).hasSize(2);
+
+        // ── 正例：写进去了，且结构是 toMap 的「只写非缺省字段」形态 ──
+        Object raw = drafts.get(0).context().get(SubTaskContextKeys.ACCEPTANCE_COMMAND);
+        assertThat(raw).as("AUTOMATED 草案必须带 acceptanceCommand —— 否则验收闸静默失效")
+                .isInstanceOf(Map.class);
+        // ★关键断言：用**读侧真实入口**解析，而不是断言 Map 里的字面量。
+        //   断言字面量只能证明「我写了我以为的东西」，证明不了「读侧读得到」；
+        //   而这条缺陷的本质恰恰是两侧对不上。
+        AcceptanceCommand roundTrip = AcceptanceCommand.parse(raw);
+        assertThat(roundTrip).isNotNull();
+        assertThat(roundTrip.cmd()).isEqualTo("mvn -q -o test && echo ACCEPTANCE_OK");
+        assertThat(roundTrip.cwd()).isEqualTo("backend");
+        assertThat(roundTrip.effectiveTimeoutSeconds()).isEqualTo(600);
+        // expectExitCode 显式写了 0 == 默认值 ⇒ toMap 不写该键（缺省只有一个表示，判据 4）
+        assertThat(asMap(raw)).doesNotContainKey("expectExitCode");
+
+        // ── 反例：没声明就是没声明。STRUCTURAL 不该凭空生成命令 ──
+        assertThat(drafts.get(1).context())
+                .as("未声明 acceptanceCommand 的草案不得写入该键（缺键 == 未声明，不是「空命令」）")
+                .doesNotContainKey(SubTaskContextKeys.ACCEPTANCE_COMMAND);
+    }
+
+    @Test
+    @DisplayName("GT-8 反例：acceptanceCommand 写成字符串 / cmd 空白 / 非对象 ⇒ 一律判未声明，不伪造")
+    void shouldIgnoreMalformedAcceptanceCommandInsteadOfFakingIt() {
+        when(taskService.getView(TASK_ID)).thenReturn(planningTask());
+        when(plannerAgentPicker.pickForTask(TASK_ID)).thenReturn(llmPlanner());
+        when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class))).thenReturn(
+                AgentResult.success("""
+                        [
+                          {"title":"A","content":"c","deliverable":"d","acceptance":"a",
+                           "acceptanceKind":"AUTOMATED","acceptanceCommand":"npm test","priority":"HIGH"},
+                          {"title":"B","content":"c","deliverable":"d","acceptance":"a",
+                           "acceptanceKind":"AUTOMATED","acceptanceCommand":{"cmd":"   "},"priority":"HIGH"},
+                          {"title":"C","content":"c","deliverable":"d","acceptance":"a",
+                           "acceptanceKind":"AUTOMATED","acceptanceCommand":["npm","test"],"priority":"HIGH"},
+                          {"title":"D","content":"c","deliverable":"d","acceptance":"a",
+                           "acceptanceKind":"AUTOMATED","acceptanceCommand":{"cmd":"npm test"},"priority":"HIGH"}
+                        ]
+                        """, "stop", "llm", 100));
+        staged(draftFull(11L, "HIGH", Map.of()), draftFull(12L, "HIGH", Map.of()),
+                draftFull(13L, "HIGH", Map.of()), draftFull(14L, "HIGH", Map.of()));
+
+        asyncService.executeDecompose(TASK_ID, "attempt-test", 1);
+
+        List<SubTaskDraft> drafts = savedDrafts();
+        assertThat(drafts).hasSize(4);
+        for (int i = 0; i < 3; i++) {
+            // ★为什么「字符串形态」也不兜底：从 "npm test" 构造命令，等于替模型猜 cwd / 超时 /
+            //   要不要 shell 前缀。猜错不报错，只表现为验收恒过或恒不过——那正是本缺陷的成因。
+            assertThat(drafts.get(i).context())
+                    .as("非法形态（字符串 / 空 cmd / 数组）必须判未声明，而不是落一份读侧解析为 null 的键")
+                    .doesNotContainKey(SubTaskContextKeys.ACCEPTANCE_COMMAND);
+        }
+        // ── 正例对照（同批存在，证明上面的「不写」不是因为整批都没写）──
+        AcceptanceCommand ok = AcceptanceCommand.parse(
+                drafts.get(3).context().get(SubTaskContextKeys.ACCEPTANCE_COMMAND));
+        assertThat(ok).isNotNull();
+        assertThat(ok.cmd()).isEqualTo("npm test");
+        // cwd 省略 ⇒ 回落默认，且 toMap 不写该键
+        assertThat(ok.cwd()).isEqualTo(AcceptanceCommand.DEFAULT_CWD);
+        assertThat(asMap(drafts.get(3).context().get(SubTaskContextKeys.ACCEPTANCE_COMMAND)))
+                .doesNotContainKey("cwd");
     }
 }

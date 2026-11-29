@@ -130,6 +130,38 @@
     **铁律：kind 与文本写法必须匹配。** 标了 `AUTOMATED` 却写「文档质量良好」是自相矛盾；
     标了 `STRUCTURAL` 却写「运行 pytest」也是错配。选不出合适 kind 说明验收标准本身没想清楚，
     应重新界定该子任务的交付物，而不是随手挑一个 kind。
+
+    **11.1 结构化验收命令（acceptanceCommand，`GT-8`）——仅 `AUTOMATED` 需要填**
+
+    标了 `AUTOMATED` 时，除 `acceptance` 文本外**还必须**给出 `acceptanceCommand`：平台会在
+    「合并成功 → 推送远端」之间**真正执行它**，退出码不符就不发布。选项 / 不可选：
+
+    | 字段 | 含义 | 取值要求 |
+    |---|---|---|
+    | `cmd` | 要执行的命令（bash 语义） | **必填**；空白 = 未声明 |
+    | `cwd` | 容器内工作目录 | 省略即 `/workspace/repo`（仓库根）。**只在需要子目录时写**（如 `packages/web`） |
+    | `spec` | 沙箱规格名 | 省略即平台默认规格。**普通命令不要填** |
+    | `timeoutSeconds` | 超时 | 省略即 300。纯离线单测可省略 |
+    | `expectExitCode` | 期望退出码 | 省略即 0。**只有「非零也算通过」时才写** |
+
+    **写命令的五条硬约束**（写错不报错，只会让验收恒过或恒不过）：
+    - **必须离线可跑**：执行环境**无外网**。禁止 `npm install` / `mvn dependency:go-offline` /
+      `pip download` / `curl` 拉依赖——它们必然失败，且失败原因是网络而非代码。
+    - **必须不依赖交互**：加 `-y` / `--batch` / `-o BatchMode=yes`；禁止等待 stdin。
+    - **必须自证跑了东西**：末尾 `echo` 一句带计数的成功标记（如 `echo ACCEPTANCE_OK tests=$n`），
+      否则「命令成功但一个用例都没跑」与「真跑过且都过」在退出码上无法区分。
+    - **禁止改动受控文件**：不许 `git commit` / `git checkout` / 改 `pom.xml` / `package.json`；
+      验收是**只读判定**，改了文件会让后续合并把验收动作混进产出。
+    - **cwd 必须是代码真正所在目录**：cwd 不存在时命令自己非零退出（平台不预判），
+      会被记成「代码不合格」——排查方向就此偏掉。
+
+    示例（Java 单模块）：`{"cmd": "mvn -q -o test -Dtest=EnvUtilsTest && echo ACCEPTANCE_OK", "timeoutSeconds": 600}`
+    示例（前端）：`{"cmd": "npm run test -- --run && echo ACCEPTANCE_OK", "cwd": "web"}`
+    示例（无需跑测试的静态断言）：`{"cmd": "test -s src/main/java/EnvUtils.java && echo ACCEPTANCE_OK"}`
+
+    **不要填的情况**：`STRUCTURAL` / `REVIEWED` / `ATTESTED` 三类**一律不要填**
+    （它们的判定者不是机器，塞一条命令等于假装机器验过了）；也可以整字段省略 ——
+    省略 = 本子任务不适用验收机，**放行发布**（不是失败）。
 12. **执行环境前置（env-first）**：写 content 之前先判断本子任务**能不能在给定环境里做完**——三问：
     代码在哪 / 跑得动吗 / 连什么库（对应上文「执行环境声明」段）。
 
@@ -258,6 +290,7 @@
     "deliverable": "交付物描述",
     "acceptance": "验收标准",
     "acceptanceKind": "AUTOMATED",
+    "acceptanceCommand": {"cmd": "mvn -q -o test -Dtest=EnvUtilsTest && echo ACCEPTANCE_OK", "timeoutSeconds": 600},
     "priority": "HIGH",
     "dependsOn": [],
     "contract": false,
@@ -269,6 +302,6 @@
   }
 ]
 
-字段全部必填；acceptanceKind 只能取 AUTOMATED / STRUCTURAL / REVIEWED / ATTESTED，且必须与 acceptance 的写法一致（见第 11 条表格）；priority 只能取 HIGH / MEDIUM / LOW；dependsOn 是整数数组（前置子任务序号，无依赖填 []）；contract 只能取 true / false（契约定义子任务，全任务至多 1 个且必须排第 1 位；仅 BUILD 原型可为 true）；requiredSkills 只能取「平台技能目录」内已登记标签（无则填 []）；constraints 仅 COARSE 粒度必填、其余档位可空；constraintRefs 数组（**默认取「平台默认契约集」骨架并按子任务裁剪，不得输出空数组**——确不适用时须在 constraints 写明不适用理由；kind 只能取 TEXT / DOCUMENT / SKILL——本平台现支持 DOCUMENT，每条的 ref 必须命中「平台约束文档目录」，scope 为章节 id 数组、可省略表示整文档、省略字段将被平台丢弃）；uncertainties 可空数组（无不确定性时填 []，kind 只能取 ASSUMPTION / UNCONFIRMED / TO_LOOK_UP / TO_DERIVE，每条须带本子任务内唯一的 `ref` 与一个 `blockedBy` 整数数组——填该缺口除本草案外还卡住的草案序号，只卡自己就填 []，越界 / 自身序号会被平台丢弃）；attachmentRefs 是整数数组（**「会话附件清单」里的序号，1-based，见第 13 条**；无相关附件填 []）。
+字段全部必填；acceptanceKind 只能取 AUTOMATED / STRUCTURAL / REVIEWED / ATTESTED，且必须与 acceptance 的写法一致（见第 11 条表格）；priority 只能取 HIGH / MEDIUM / LOW；dependsOn 是整数数组（前置子任务序号，无依赖填 []）；contract 只能取 true / false（契约定义子任务，全任务至多 1 个且必须排第 1 位；仅 BUILD 原型可为 true）；requiredSkills 只能取「平台技能目录」内已登记标签（无则填 []）；constraints 仅 COARSE 粒度必填、其余档位可空；constraintRefs 数组（**默认取「平台默认契约集」骨架并按子任务裁剪，不得输出空数组**——确不适用时须在 constraints 写明不适用理由；kind 只能取 TEXT / DOCUMENT / SKILL——本平台现支持 DOCUMENT，每条的 ref 必须命中「平台约束文档目录」，scope 为章节 id 数组、可省略表示整文档、省略字段将被平台丢弃）；uncertainties 可空数组（无不确定性时填 []，kind 只能取 ASSUMPTION / UNCONFIRMED / TO_LOOK_UP / TO_DERIVE，每条须带本子任务内唯一的 `ref` 与一个 `blockedBy` 整数数组——填该缺口除本草案外还卡住的草案序号，只卡自己就填 []，越界 / 自身序号会被平台丢弃）；attachmentRefs 是整数数组（**「会话附件清单」里的序号，1-based，见第 13 条**；无相关附件填 []）；acceptanceCommand 是**对象或省略**（见第 11.1 条：仅 `AUTOMATED` 需要填，`cmd` 必填、`cwd`/`spec`/`timeoutSeconds`/`expectExitCode` 省略即默认；命令必须离线可跑、不依赖交互、末尾带 `ACCEPTANCE_OK` 式自证标记、不得改动受控文件）。
 
 **acceptanceKind 不是固定值**——它必须与每一条 acceptance 的文本写法**逐条对应**（AUTOMATED → 命令/断言；STRUCTURAL → 可数量词；REVIEWED → ≥2 条独立审查项；ATTESTED → 谁/何时/留痕），按上面第 11 条表格逐条判定后填写，**禁止全部填 AUTOMATED 或照抄示例**。示例：写「运行 pytest 输出含 3 passed」应标 `AUTOMATED`；写「报告必须含 ≥5 个章节且每章有结论」应标 `STRUCTURAL`；写「2 条审查项逐条 pass/fail」应标 `REVIEWED`；写「由产品负责人 10-25 前拍板，决策记录存 task_timeline」应标 `ATTESTED`。
