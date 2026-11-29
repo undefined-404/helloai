@@ -3,12 +3,15 @@ package com.helloai.core.review.service;
 import com.helloai.common.config.ReviewProperties;
 import com.helloai.common.constant.SubTaskContextKeys;
 import com.helloai.common.constant.SubTaskStatus;
+import com.helloai.common.util.AcceptanceCommand;
 import com.helloai.core.agent.runtime.git.AcceptanceVerifier;
 import com.helloai.core.task.port.SubTaskView;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -111,6 +114,31 @@ class ReviewVerificationServiceTest {
 
         assertThat(outcome.status()).isEqualTo(AcceptanceVerifier.Status.ENVIRONMENT_UNAVAILABLE);
         assertThat(outcome.blocksPass()).isFalse();
+    }
+
+    @Test
+    @DisplayName("cwd 缺省 ⇒ 回落到 gitDispatch.workDir（平台仓尚未含执行者改动）")
+    void defaultsCwdToExecutorWorkDir() {
+        String workDir = "/workspace/exec/s22/repo";
+        Map<String, Object> ctx = new HashMap<>();
+        ctx.put(SubTaskContextKeys.ACCEPTANCE_COMMAND, Map.of(
+                "cmd", "test -f gt4-probe.txt", "spec", "maven"));
+        ctx.put("gitDispatch", Map.of(
+                "repoUrl", "https://gitee.com/acme/repo",
+                "baseSha", "abc123",
+                "branchName", "helloai/t10-s22-a1",
+                "startFrom", "fresh",
+                "workDir", workDir));
+        SubTaskView subTask = new SubTaskView(22L, 10L, SubTaskStatus.REVIEW, null, 0,
+                "写接口文档", "整理 REST 接口清单", "接口文档", "覆盖全部端点", null, ctx, List.of());
+        ArgumentCaptor<AcceptanceCommand> captor = ArgumentCaptor.forClass(AcceptanceCommand.class);
+        when(acceptanceVerifier.verify(eq(10L), eq(22L), captor.capture()))
+                .thenReturn(new AcceptanceVerifier.Result(
+                        AcceptanceVerifier.Status.PASSED, "ok", 0, "test -f gt4-probe.txt", "ok"));
+
+        service.verify(subTask);
+
+        assertThat(captor.getValue().cwd()).isEqualTo(workDir);
     }
 
     private static SubTaskView subTaskWithCommand() {

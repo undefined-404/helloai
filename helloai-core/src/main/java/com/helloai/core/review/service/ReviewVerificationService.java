@@ -3,6 +3,7 @@ package com.helloai.core.review.service;
 import com.helloai.common.config.ReviewProperties;
 import com.helloai.common.util.AcceptanceCommand;
 import com.helloai.core.agent.runtime.git.AcceptanceVerifier;
+import com.helloai.core.agent.runtime.git.GitDispatchPayload;
 import com.helloai.core.task.port.SubTaskView;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -54,6 +55,9 @@ public class ReviewVerificationService {
                     "未声明 acceptanceCommand（sub_task.context." + AcceptanceCommand.CONTEXT_KEY
                             + "），reviewer 侧无确定性验证", null, null);
         }
+        // 复验必须跑在执行者实际工作区：拆解侧未显式声明 cwd 时，命令会回落 /workspace/repo
+        // （平台仓），而审核通过前平台仓还没有执行者的改动 ⇒ 复验必然失败（真机已复现）。
+        command = withExecutorWorkDir(command, subTask);
         try {
             AcceptanceVerifier.Result result = acceptanceVerifier.verify(
                     subTask.taskId(), subTask.id(), command);
@@ -66,6 +70,25 @@ public class ReviewVerificationService {
             return new Outcome(AcceptanceVerifier.Status.ENVIRONMENT_UNAVAILABLE,
                     "复验通道异常（未得到退出码）: " + e.getMessage(), command.cmd(), null);
         }
+    }
+
+    /**
+     * 复验工作目录：只覆盖「默认 cwd」，显式声明原样尊重。
+     *
+     * <p>平台仓在审核通过前不含执行者改动，按 `/workspace/repo` 跑会把「文件确实写了」判成失败；
+     * 执行者实际落点是 {@code gitDispatch.workDir}（`exec/s{sid}/repo`）。</p>
+     */
+    private static AcceptanceCommand withExecutorWorkDir(AcceptanceCommand command, SubTaskView subTask) {
+        if (!AcceptanceCommand.DEFAULT_CWD.equals(command.cwd())) {
+            return command;
+        }
+        GitDispatchPayload dispatch = GitDispatchPayload.from(subTask.context() == null
+                ? null : subTask.context().get(GitDispatchPayload.KEY));
+        if (dispatch == null || dispatch.workDir() == null || dispatch.workDir().isBlank()) {
+            return command;
+        }
+        return new AcceptanceCommand(command.cmd(), dispatch.workDir(), command.spec(),
+                command.timeoutSeconds(), command.expectExitCode());
     }
 
     /**

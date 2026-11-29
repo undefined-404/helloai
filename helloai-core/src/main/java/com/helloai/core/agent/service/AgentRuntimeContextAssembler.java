@@ -677,7 +677,9 @@ public class AgentRuntimeContextAssembler {
             sb.append("（★本子任务是 git 任务：所有代码文件的读、写、改都必须在该目录下进行，")
                     .append("不要使用其它路径。该目录是本子任务独占的克隆，平台只在该目录里计算你的改动。")
                     .append("沙箱内禁止执行任何 git 命令（add/commit/branch/checkout/push 一律不许）——")
-                    .append("分支创建与提交由平台代办。写文件即可，无需自行提交。）\n");
+                    .append("分支创建与提交由平台代办。写文件即可，无需自行提交。")
+                    .append("阶段性节点（写完一组文件）请调用 internal_commit_stage 保存进度（note 说明本阶段改了什么），")
+                    .append("最终提交仍由平台在执行结束时自动完成。）\n");
         }
         if (subTask.content() != null && !subTask.content().isBlank()) {
             sb.append("任务描述: ").append(subTask.content()).append("\n");
