@@ -223,6 +223,18 @@ class SubTaskReviewServiceTest {
         return new SubTaskView(SUB_TASK_ID, TASK_ID, SubTaskStatus.REVIEW, null, 0, "写接口文档", "整理 REST 接口清单", "接口文档", "覆盖全部端点", null, ctx, List.of());
     }
 
+    /** `GT-2` 第①层：带 gitDispatch 的子任务，发布事实才会写 task.context。 */
+    private SubTaskView reviewSubTaskWithGit() {
+        Map<String, Object> ctx = new HashMap<>();
+        ctx.put("lastExecution", Map.of("output", "接口清单已整理完毕，覆盖全部端点。"));
+        ctx.put("gitDispatch", Map.of(
+                "repoUrl", "https://gitee.com/acme/repo",
+                "baseSha", "abc123",
+                "branchName", "helloai/t10-s22-a1",
+                "startFrom", "fresh"));
+        return new SubTaskView(SUB_TASK_ID, TASK_ID, SubTaskStatus.REVIEW, null, 0, "写接口文档", "整理 REST 接口清单", "接口文档", "覆盖全部端点", null, ctx, List.of());
+    }
+
     private static SubTaskView withStatus(SubTaskView base, SubTaskStatus status) {
         return new SubTaskView(base.id(), base.taskId(), status, base.assignedAgentId(), base.reworkCount(), base.title(), base.content(), base.deliverable(), base.acceptance(), base.constraints(), base.context(), base.uncertainties());
     }
@@ -375,6 +387,42 @@ class SubTaskReviewServiceTest {
         verify(subTaskService, never()).rework(anyLong(), any());
         verify(subTaskService).markManualIntervention(
                 eq(SUB_TASK_ID), eq("review_verification_failed"), anyMap());
+    }
+
+    @Test
+    @DisplayName("GT-2 第①层：发布成功 ⇒ task.context.gitPublished.ok=true")
+    void recordsPublishedFactOnApproved() {
+        when(subTaskService.getView(SUB_TASK_ID)).thenReturn(reviewSubTaskWithGit());
+        when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class)))
+                .thenReturn(AgentResult.success("{\"pass\": true, \"score\": 5, \"issues\": \"\", \"comment\": \"ok\"}", "stop", "llm", 100));
+        when(gitBoundarySyncService.onSubTaskApproved(SUB_TASK_ID))
+                .thenReturn(new GitBoundarySyncService.Result(
+                        GitBoundarySyncService.Outcome.MERGED_AND_PUBLISHED, "ok", "sha-123", true));
+
+        reviewService.reviewSubTask(SUB_TASK_ID, EXECUTOR_ID);
+
+        verify(taskService).updateContextInNewTx(eq(TASK_ID), argThat(map -> {
+            Object raw = map.get(GitBoundarySyncService.KEY_PUBLISHED);
+            return raw instanceof Map<?, ?> value && Boolean.TRUE.equals(value.get("ok"));
+        }));
+    }
+
+    @Test
+    @DisplayName("GT-2 第①层：发布失败也覆盖为 ok=false（不得沿用上次成功）")
+    void recordsPublishFailureOverwrites() {
+        when(subTaskService.getView(SUB_TASK_ID)).thenReturn(reviewSubTaskWithGit());
+        when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class)))
+                .thenReturn(AgentResult.success("{\"pass\": true, \"score\": 5, \"issues\": \"\", \"comment\": \"ok\"}", "stop", "llm", 100));
+        when(gitBoundarySyncService.onSubTaskApproved(SUB_TASK_ID))
+                .thenReturn(new GitBoundarySyncService.Result(
+                        GitBoundarySyncService.Outcome.PUBLISH_FAILED, "push failed", null, false));
+
+        reviewService.reviewSubTask(SUB_TASK_ID, EXECUTOR_ID);
+
+        verify(taskService).updateContextInNewTx(eq(TASK_ID), argThat(map -> {
+            Object raw = map.get(GitBoundarySyncService.KEY_PUBLISHED);
+            return raw instanceof Map<?, ?> value && Boolean.FALSE.equals(value.get("ok"));
+        }));
     }
 
     @Test

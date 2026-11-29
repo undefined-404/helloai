@@ -1,10 +1,13 @@
 package com.helloai.core.task.adapter;
 
 import com.helloai.core.agent.port.TaskStatePort;
+import com.helloai.core.agent.runtime.git.GitBoundarySyncService;
 import com.helloai.core.task.entity.Task;
 import com.helloai.core.task.service.TaskService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+
+import java.util.Map;
 
 /**
  * {@link TaskStatePort} 的提供方（task 域）实现 —— 薄委托，只把实体映射成快照。
@@ -31,6 +34,25 @@ public class TaskStatePortAdapter implements TaskStatePort {
         if (task == null) {
             return TaskStateSnapshot.absent();
         }
-        return new TaskStateSnapshot(true, task.getStatus());
+        return new TaskStateSnapshot(true, task.getStatus(), publishedRemote(task));
+    }
+
+    /**
+     * 读「最近一次 git 发布是否成功」（`GT-2` 第①层）。
+     *
+     * <p>只认 {@code ok=true}；<b>缺失 / 失败 / 非法形态一律 false</b>——回收方向必须保守
+     * （没证明发布成功就不提前删）。兼容布尔形态是为将来简化写入时不必迁移存量。</p>
+     */
+    private static boolean publishedRemote(Task task) {
+        Map<String, Object> context = task.getContext();
+        if (context == null) {
+            return false;
+        }
+        Object raw = context.get(GitBoundarySyncService.KEY_PUBLISHED);
+        if (raw instanceof Map<?, ?> map) {
+            Object ok = map.get("ok");
+            return Boolean.TRUE.equals(ok) || "true".equalsIgnoreCase(String.valueOf(ok));
+        }
+        return Boolean.TRUE.equals(raw);
     }
 }

@@ -209,12 +209,16 @@ public class WorkspaceRetentionService {
                     ? retentionProperties.getSuccessRetentionHours()
                     : retentionProperties.getFailureRetentionHours()) * MILLIS_PER_HOUR;
             FileTime activity = lastActivity(dir);
+            // `GT-2` 第①层：任务 DONE 且最近一次发布成功 ⇒ 立即到期，不等保留期。
+            // 容器 / 交付物两道判据仍在下面照跑，不会删正在使用或唯一副本；
+            // CANCELLED 的现场仍按失败档长留（success() 只认 DONE）。
+            boolean publishedReclaimable = state.success() && state.publishedRemote();
             Candidate candidate = new Candidate(dir, taskId, activity, now - activity.toMillis());
             // ★未到保留期的目录**照样**要过「容器 / 交付物」两道判定，不能提前 continue：
             //   配额层（第 ③ 层）的候选就是这份集合——时间窗挡不住量，盘满时正是靠
             //   「未到期但确实可删」的目录腾地方。若在这里按时间窗提前跳过，配额层会永远
             //   拿不到候选，而表现是「盘满了、回收说可删集合为空」——一个查不出原因的死局。
-            candidate = candidate.withDue(candidate.idleMs() >= windowMs);
+            candidate = candidate.withDue(publishedReclaimable || candidate.idleMs() >= windowMs);
             if (sandboxExecutionService.hasActiveTaskWorkspace(taskId)) {
                 // 容器还在池里 ⇒ 目录正被挂载使用。此时删除会让容器里的 /workspace 突然变空
                 // （挂载点还在、底层没了），而任务看起来还活着——比不删难查得多

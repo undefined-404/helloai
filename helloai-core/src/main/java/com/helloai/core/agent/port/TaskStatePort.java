@@ -40,14 +40,22 @@ public interface TaskStatePort {
     /**
      * 任务状态快照（只读投影，零 task 实体泄漏）。
      *
-     * @param exists 任务行是否存在（物理删除后为 {@code false}）
-     * @param status 当前状态；{@code exists == false} 时为 {@code null}
+     * @param exists          任务行是否存在（物理删除后为 {@code false}）
+     * @param status          当前状态；{@code exists == false} 时为 {@code null}
+     * @param publishedRemote 最近一次 git 发布是否成功（{@code task.context.gitPublished.ok}）；
+     *                        <b>只在 {@code DONE} 上参与第 ① 层回收</b>——{@code CANCELLED} 的现场
+     *                        仍按失败档长留。非 git 任务恒 {@code false}
      */
-    record TaskStateSnapshot(boolean exists, TaskStatus status) {
+    record TaskStateSnapshot(boolean exists, TaskStatus status, boolean publishedRemote) {
+
+        /** 兼容构造：未携带发布事实（多数消费方只关心状态）。 */
+        public TaskStateSnapshot(boolean exists, TaskStatus status) {
+            this(exists, status, false);
+        }
 
         /** 任务行不存在（无主）。 */
         public static TaskStateSnapshot absent() {
-            return new TaskStateSnapshot(false, null);
+            return new TaskStateSnapshot(false, null, false);
         }
 
         /**

@@ -18,8 +18,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -100,6 +102,35 @@ class WorkspaceRetentionServiceTest {
         assertThat(report.deletedByAge()).isEqualTo(1);
         assertThat(Files.exists(dir)).as("超期目录必须被删掉").isFalse();
         assertThat(report.failed()).isZero();
+    }
+
+    @Test
+    @DisplayName("GT-2 第①层：DONE 且已发布 ⇒ 未到保留期也立即回收")
+    void reclaimsPublishedDoneTaskBeforeWindow() throws IOException {
+        Path dir = taskDir(TASK_KEEP, "report.md");
+        statePort.put(TASK_KEEP, TaskStatus.DONE);
+        statePort.publish(TASK_KEEP);
+        attachmentPort.archive(TASK_KEEP, "report.md");
+        // 不 ageDir：目录新鲜，按第②层时间窗本不该删
+
+        WorkspaceRetentionService.Report report = service.reapOnce();
+
+        assertThat(report.deletedByAge()).isEqualTo(1);
+        assertThat(Files.exists(dir)).as("已发布成功的 DONE 任务不等保留期").isFalse();
+    }
+
+    @Test
+    @DisplayName("GT-2 第①层：CANCELLED 即使已发布也不提前回收（失败现场要回看）")
+    void cancelledPublishedTaskKeepsFailureWindow() throws IOException {
+        Path dir = taskDir(TASK_KEEP, "report.md");
+        statePort.put(TASK_KEEP, TaskStatus.CANCELLED);
+        statePort.publish(TASK_KEEP);
+        attachmentPort.archive(TASK_KEEP, "report.md");
+
+        WorkspaceRetentionService.Report report = service.reapOnce();
+
+        assertThat(report.deletedByAge()).isZero();
+        assertThat(Files.exists(dir)).isTrue();
     }
 
     @Test
@@ -375,10 +406,15 @@ class WorkspaceRetentionServiceTest {
     private static final class StubTaskStatePort implements TaskStatePort {
 
         private final Map<Long, TaskStatus> states = new HashMap<>();
+        private final Set<Long> published = new HashSet<>();
         private int queries;
 
         void put(Long taskId, TaskStatus status) {
             states.put(taskId, status);
+        }
+
+        void publish(Long taskId) {
+            published.add(taskId);
         }
 
         @Override
@@ -387,7 +423,7 @@ class WorkspaceRetentionServiceTest {
             if (taskId == null || !states.containsKey(taskId)) {
                 return TaskStateSnapshot.absent();
             }
-            return new TaskStateSnapshot(true, states.get(taskId));
+            return new TaskStateSnapshot(true, states.get(taskId), published.contains(taskId));
         }
     }
 

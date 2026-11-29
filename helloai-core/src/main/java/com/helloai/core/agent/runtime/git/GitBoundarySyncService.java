@@ -67,6 +67,16 @@ public class GitBoundarySyncService {
      */
     public static final String KEY_AUDIT_BASE = "gitAuditBase";
 
+    /**
+     * 任务级「最近一次 git 发布结果」记账键（`GT-2` 第①层）。
+     *
+     * <p>值为 {@code {ok: boolean, at: ISO-8601, sha?: string}}：回收主通道据此判定
+     * 「任务终态且已发布 ⇒ 可立即回收」。写方是审核链（发布成功后），读方是
+     * {@code TaskStatePortAdapter}；<b>不是布尔键</b>——失败也要覆盖，否则「上次成功、本次失败」
+     * 会被读成「已发布」。</p>
+     */
+    public static final String KEY_PUBLISHED = "gitPublished";
+
     private final GitProperties gitProperties;
     private final GitWorkspaceLocator workspaceLocator;
     private final GitRemoteGateway remoteGateway;

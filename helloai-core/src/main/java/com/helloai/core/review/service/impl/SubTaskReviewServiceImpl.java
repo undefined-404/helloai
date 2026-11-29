@@ -14,6 +14,7 @@ import com.helloai.core.agent.quality.service.AgentQualityProfileService;
 import com.helloai.core.agent.service.ExecutionCommandService;
 import com.helloai.core.agent.port.AgentProfileSnapshot;
 import com.helloai.core.agent.runtime.git.GitBoundarySyncService;
+import com.helloai.core.agent.runtime.git.GitDispatchPayload;
 import com.helloai.core.agent.service.AgentService;
 import com.helloai.core.agent.service.ConversationService;
 import com.helloai.core.review.picker.ReviewerPicker;
@@ -656,6 +657,9 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
         try {
             GitBoundarySyncService.Result result =
                     gitBoundarySyncService.onSubTaskApproved(subTask.id());
+            // `GT-2` 第①层：把「最近一次发布是否成功」记到 task.context。
+            // 先记账再判 ok——失败也要覆盖，否则「上次成功、本次失败」会被读成已发布。
+            recordPublishedQuietly(subTask, result);
             if (!result.ok()) {
                 log.warn("git 边界收口未完成（审核结论不变，已挂人工标记）: subTaskId={}, outcome={}, msg={}",
                         subTask.id(), result.outcome(), result.message());
@@ -664,6 +668,40 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
             // 兜底：git 链路任何未预期异常都不许冒泡到审核链路（否则「审核通过」会变成一次失败）
             log.warn("git 边界收口异常（审核结论不变）: subTaskId={}, reviewerAgentId={}, err={}",
                     subTask.id(), reviewerAgentId, e.toString());
+        }
+    }
+
+    /**
+     * 把「最近一次 git 发布结果」写入 {@code task.context.gitPublished}（`GT-2` 第①层）。
+     *
+     * <p><b>只对 git 子任务写</b>：无 {@code gitDispatch} 的子任务没有发布语义，写 {@code ok=false}
+     * 会把「非 git 任务」误标成「发布失败」，进而让回收永远拿不到第 ① 层。</p>
+     *
+     * <p><b>失败也覆盖</b>：值固定为 {@code {ok, at, sha?}}，{@code ok=false} 覆盖上一次的成功——
+     * 回收主通道读的是「最近一次」，不能把历史成功当成当前已发布。写失败只 warn：回收会退回
+     * 时间窗策略（多留一会儿），不会误删。</p>
+     */
+    private void recordPublishedQuietly(SubTaskView subTask, GitBoundarySyncService.Result result) {
+        if (subTask == null || subTask.taskId() == null || result == null) {
+            return;
+        }
+        GitDispatchPayload dispatch = GitDispatchPayload.from(subTask.context() == null
+                ? null : subTask.context().get(GitDispatchPayload.KEY));
+        if (dispatch == null) {
+            return;
+        }
+        Map<String, Object> value = new HashMap<>();
+        value.put("ok", result.published());
+        value.put("at", OffsetDateTime.now().toString());
+        if (result.headSha() != null && !result.headSha().isBlank()) {
+            value.put("sha", result.headSha());
+        }
+        try {
+            taskService.updateContextInNewTx(subTask.taskId(),
+                    Map.of(GitBoundarySyncService.KEY_PUBLISHED, value));
+        } catch (Exception e) {
+            log.warn("git 发布事实写回失败（回收退回时间窗策略）: taskId={}, subTaskId={}, err={}",
+                    subTask.taskId(), subTask.id(), e.toString());
         }
     }
 
