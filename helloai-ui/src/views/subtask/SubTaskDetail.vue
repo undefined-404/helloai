@@ -304,8 +304,32 @@
         >
           <div class="detail-sec-label">
             执行结果
+            <!-- 只呈现「最终内容」：当前 lastExecution 若已被核验驳回且尚未重做，
+                 它不是最终结果，而是待返工的草稿。此处明示，避免把驳回稿读成交付。 -->
+            <el-tag
+              v-if="executionResultSuperseded"
+              size="small"
+              type="warning"
+              class="detail-sec-tag"
+            >
+              该产出已被驳回，尚未重做
+            </el-tag>
+            <el-tag
+              v-else-if="executionResultRoundLabel"
+              size="small"
+              type="info"
+              class="detail-sec-tag"
+            >
+              {{ executionResultRoundLabel }}
+            </el-tag>
           </div>
-          <div class="detail-text">
+          <!-- 默认收起（与「内容 / 交付物 / 验收标准 / 约束」同一套折叠口径）：
+               执行产出动辄数千字，默认全展开会把整页挤成一堵墙。 -->
+          <div
+            :ref="(el) => bindDetailEl('executionResult', el)"
+            class="detail-text"
+            :class="{ 'is-collapsed': !detailExpanded['executionResult'] }"
+          >
             <PartListView
               v-if="executionResult.format === 'parts'"
               :parts="executionResult.parts"
@@ -319,6 +343,13 @@
               :text="executionResult.markdown || ''"
             />
           </div>
+          <span
+            v-if="detailOverflow['executionResult']"
+            class="detail-toggle"
+            @click="toggleDetail('executionResult')"
+          >
+            {{ detailToggleText('executionResult', executionResultLength) }}
+          </span>
         </div>
       </div>
     </el-card>
@@ -429,15 +460,29 @@
               v-for="(round, rIdx) in convRounds"
               :key="rIdx"
               class="conv-round"
+              :class="{ 'is-history': round.superseded && !isRoundOpen(round) }"
             >
               <!-- 设计图轮次头：#N · type 徽标 + Agent 标签 + 状态标签 + 时间右对齐 -->
-              <div class="round-header">
+              <div
+                class="round-header"
+                :class="{ clickable: round.superseded }"
+                @click="round.superseded && toggleRound(round)"
+              >
                 <span class="round-badges">
                   <el-tag
                     size="small"
                     :type="round.type === 'execute' ? 'primary' : 'warning'"
                   >
                     #{{ round.roundNo }} · {{ round.type }}
+                  </el-tag>
+                  <!-- 历史版本标记：这一轮已被后续执行取代，正文默认不占屏 -->
+                  <el-tag
+                    v-if="round.superseded"
+                    size="small"
+                    type="info"
+                    effect="plain"
+                  >
+                    历史版本
                   </el-tag>
                   <el-tag
                     size="small"
@@ -452,9 +497,22 @@
                     {{ roundMeta(round).statusLabel }}
                   </el-tag>
                 </span>
-                <span class="round-time">{{ roundMeta(round).time }}</span>
+                <span class="round-time">
+                  {{ roundMeta(round).time }}
+                  <el-icon
+                    v-if="round.superseded"
+                    class="round-caret"
+                    :class="{ open: isRoundOpen(round) }"
+                  >
+                    <ArrowRight />
+                  </el-icon>
+                </span>
               </div>
-              <div class="conv-list">
+              <!-- 历史轮次默认整轮收起：只看最终内容，需要追溯时点轮头展开 -->
+              <div
+                v-if="!round.superseded || isRoundOpen(round)"
+                class="conv-list"
+              >
                 <div
                   v-for="msg in round.messages"
                   :key="msg.id"
@@ -860,8 +918,9 @@ function bindDetailEl(key: string, el: Element | ComponentPublicInstance | null)
   }
 }
 
-function detailToggleText(key: string, text?: string | null): string {
-  return detailExpanded.value[key] ? '收起' : ('展开全文（' + (text?.length || 0) + '字）')
+function detailToggleText(key: string, text?: string | number | null): string {
+  const n = typeof text === 'number' ? text : (text?.length || 0)
+  return detailExpanded.value[key] ? '收起' : ('展开全文（' + n + '字）')
 }
 
 function toggleDetail(key: string) {
@@ -886,6 +945,9 @@ function scheduleDetailMeasure() {
 }
 
 watch(item, () => nextTick(scheduleDetailMeasure))
+// 执行结果是独立异步请求（晚于 item 到达）：只在 watch(item) 里测量会漏掉这一块，
+// 「展开全文」按钮永远不会出现。同理，切换格式（markdown ↔ parts）也要重测。
+watch(executionResult, () => nextTick(scheduleDetailMeasure))
 
 onMounted(() => window.addEventListener('resize', scheduleDetailMeasure))
 onBeforeUnmount(() => {
@@ -1437,6 +1499,16 @@ interface ConvRound {
   /** 本轮主体 Agent ID（字符串）；平台侧消息 senderId 为空，取不到时为 null */
   senderKey: string | null
   messages: ConversationMessageItem[]
+  /**
+   * 本轮是否已被后续执行轮次取代（即「历史轮次」）。
+   *
+   * <p>判定：本轮之后还存在另一个 {@code execute} 轮。核验轮不参与判定——一次执行后
+   * 跟一次核验是被驳回前的正常配对，只有「又出现新一轮执行」才说明上一版执行被否掉了。</p>
+   *
+   * <p>为什么需要：返工 3 次就有 3 份完整执行产出 + 3 份核验分析同屏展开，页面变成
+   * 一条时间倒序的变更史。用户要的是最终内容，历史只在需要追溯时展开。</p>
+   */
+  superseded: boolean
 }
 
 // 把扁平消息按「执行轮次 / 核验轮次」分组，方便看清 Agent ↔ LLM 完整请求/返回
@@ -1462,7 +1534,9 @@ const convRounds = computed<ConvRound[]>(() => {
       type,
       roundNo: type === 'execute' ? ++executeNo : ++reviewNo,
       senderKey,
-      messages: []
+      messages: [],
+      // 先置 false，分组结束后按「后面还有没有别的 execute 轮」统一回填
+      superseded: false
     }
   }
 
@@ -1489,6 +1563,18 @@ const convRounds = computed<ConvRound[]>(() => {
     current.value!.messages.push(msg)
   }
   flush()
+
+  // 回填 superseded：从后往前扫，只要「最后一次执行轮」之前的执行轮都算历史。
+  // 用 reverse 扫而不是正向比 roundNo，是因为 executeNo 在换人时也会 +1——
+  // 正向容易把「同一版被两个 Agent 接力执行」误判成两版。这里只认「之后还有 execute 轮」。
+  let lastExecuteIdx = -1
+  for (let i = rounds.length - 1; i >= 0; i--) {
+    if (rounds[i].type === 'execute') { lastExecuteIdx = i; break }
+  }
+  for (let i = 0; i < rounds.length; i++) {
+    // 末次执行之前的执行轮 = 已被否掉的历史版本；其后的核验轮同样属于历史
+    rounds[i].superseded = lastExecuteIdx >= 0 && i < lastExecuteIdx
+  }
   return rounds
 })
 
@@ -1613,6 +1699,27 @@ function isCollapsible(msg: ConversationMessageItem): boolean {
 
 // 逐条用户开关（默认值：分析类收起、其余展开），轮询刷新不重置已打开的块
 const msgToggleOverride = ref<Record<string, boolean>>({})
+
+/**
+ * 历史轮次的展开开关（键 = `type#roundNo`）。
+ *
+ * <p>默认空表 ⇒ 所有历史轮次收起，只展示最终内容。用户点开某一轮后置 true，
+ * 轮询刷新不重置（与 {@link msgToggleOverride} 同口径，避免「看着看着被收回去」）。</p>
+ */
+const roundOpenOverride = ref<Record<string, boolean>>({})
+
+function roundKey(round: ConvRound): string {
+  return round.type + '#' + round.roundNo
+}
+
+function isRoundOpen(round: ConvRound): boolean {
+  return !!roundOpenOverride.value[roundKey(round)]
+}
+
+function toggleRound(round: ConvRound) {
+  const k = roundKey(round)
+  roundOpenOverride.value = { ...roundOpenOverride.value, [k]: !roundOpenOverride.value[k] }
+}
 
 function isMsgExpanded(msg: ConversationMessageItem): boolean {
   const key = String(msg.id)
@@ -1816,6 +1923,68 @@ function hasRenderableResult(r: SubTaskExecutionResult | null): r is SubTaskExec
   if (r.format === 'parts') return (r.parts?.length ?? 0) > 0
   return !!r.markdown && r.markdown.trim().length > 0
 }
+
+/**
+ * 执行结果正文字数（「展开全文（N 字）」用；parts 按分片正文合计）。
+ *
+ * <p>与 {@link hasRenderableResult} 同源：只有真的会渲染出正文时才有字数，
+ * 避免折叠开关在一个空块下面挂「展开全文（0 字）」。</p>
+ */
+const executionResultLength = computed<number>(() => {
+  const r = executionResult.value
+  if (!r) return 0
+  if (r.format === 'parts') {
+    return (r.parts || []).reduce((n, p) => n + ((p.text || '') + (p.data || '')).length, 0)
+  }
+  return (r.markdown || '').length
+})
+
+/**
+ * 当前「执行结果」是不是一份**已被驳回、尚未重做**的草稿。
+ *
+ * <p><b>为什么需要这个判定</b>：执行结果读的是 {@code sub_task.context.lastExecution}，
+ * 而核验驳回后子任务进入 {@code REWORK} 等重做，这段窗口里 {@code lastExecution}
+ * 仍是**被驳回的那一版**。此时把它当「最终执行结果」展示，等于让页面替一份已被否掉的
+ * 产出背书——审核方明确判了不通过，页面却只字不提。</p>
+ *
+ * <p>判定口径（两条同时成立才判「已被驳回」）：</p>
+ * <ol>
+ *   <li>{@code context.reviewHistory} 末轮存在且是非通过轮（有 {@code issues} 或
+ *       {@code executorDoneIssues} 非空）——沿用 {@code TaskIterationServiceImpl} 对
+ *       {@code reviewHistory} 的既有读法，不另立口径；</li>
+ *   <li>子任务当前停在待重做态（{@code REWORK}）或已终结但仍有未消化驳回
+ *       （{@code DEAD_LETTER} / {@code BLOCKED}）。</li>
+ * </ol>
+ *
+ * <p>只看「末轮有 issues」不够：通过轮也可能带非阻断的 {@code issues}（评语里的改进建议），
+ * 那不该被标成驳回。所以还要看状态——已重做完成（{@code DONE}）时即便末轮有 issues，
+ * 展示的就是最终版，不再加警示。</p>
+ */
+const executionResultSuperseded = computed<boolean>(() => {
+  const it = item.value
+  if (!it) return false
+  // 只有「还没拿到最终版」的态才可能展示到驳回稿
+  if (!['REWORK', 'DEAD_LETTER', 'BLOCKED'].includes(it.status)) return false
+  const history = it.context?.reviewHistory
+  if (!Array.isArray(history) || !history.length) return false
+  const last = history[history.length - 1] as Record<string, unknown> | null
+  if (!last) return false
+  const hasIssues = (v: unknown) => Array.isArray(v) ? v.length > 0 : !!(v && String(v).trim())
+  return hasIssues(last.issues) || hasIssues(last.executorDoneIssues)
+})
+
+/**
+ * 「执行结果」的轮次说明（仅在有多轮返工史时给出），例如「第 2 版」。
+ *
+ * <p>只呈现最终内容，不铺历史：返工过几次这件事压缩成一个标签即可，正文本身
+ * 只显示当前 {@code lastExecution}（后端单写点每轮覆盖，不会累积历史）。</p>
+ */
+const executionResultRoundLabel = computed<string>(() => {
+  const n = item.value?.reworkCount ?? 0
+  // reworkCount=0 表示从未返工，不需要版本标签占位
+  if (n <= 0) return ''
+  return '第 ' + (n + 1) + ' 版'
+})
 
 // ── 方案 2：产出附件列表 + 单附件下载 ──
 const attachments = ref<Attachment[]>([])
@@ -2197,6 +2366,11 @@ onActivated(() => {
   user-select: none;
 }
 .detail-toggle:hover { text-decoration: underline; }
+/* 段落标签右侧的状态小标（执行结果的「已被驳回」/「第 N 版」） */
+.detail-sec-tag {
+  margin-left: 8px;
+  vertical-align: middle;
+}
 .detail-skills { display: flex; flex-wrap: wrap; gap: 4px; }
 .detail-unc-row {
   display: flex;
@@ -2401,7 +2575,28 @@ onActivated(() => {
   font-size: 12px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
+/* 历史轮次（已被后续执行取代）：整轮收起时把轮头压成一条可点摘要，
+   去掉底部分隔线与 margin，视觉上明显弱于「当前轮」，不抢最终内容的注意力 */
+.conv-round.is-history {
+  background: var(--ha-surface-sunken, rgba(0, 0, 0, 0.015));
+  border-style: dashed;
+}
+.conv-round.is-history .round-header {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: none;
+}
+.round-header.clickable { cursor: pointer; user-select: none; }
+.round-header.clickable:hover .round-time { color: var(--el-color-primary); }
+.round-caret {
+  font-size: 12px;
+  transition: transform var(--ha-duration-fast) var(--ha-ease-out);
+}
+.round-caret.open { transform: rotate(90deg); }
 
 /* 消息列表 */
 .conv-list { display: flex; flex-direction: column; gap: 10px; }
