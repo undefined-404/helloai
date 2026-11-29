@@ -166,15 +166,68 @@ services:
     command: ["sleep", "infinity"]
 
 configs:
-  # OpenSandbox server 配置文件（server 侧 config.toml，官方 example 裁剪）。
+  # OpenSandbox server 配置（server 侧 config.toml，官方 example 裁剪）。
   # execd / egress 为 server 建沙箱时的运行时辅助镜像（非用户任务镜像）。
-  # 2026-11-24 由 content: 改为 file: 引用（非 swarm 模式下 content 变更不同步，
-  # config.toml 挂载内容不随改版更新，实测容器重建后仍为旧内容）。
-  # 被引用的 opensandbox-config.toml 不入库（含本机工作区白名单），首次使用先
-  #     cp opensandbox-config.example.toml opensandbox-config.toml
-  # 再按注释改 [storage].allowed_host_paths（不改=拒绝一切宿主路径挂载）。
+  #
+  # 2026-11-27 由 file: 改回 content:（外置 opensandbox-config.toml 已删除）。原因：
+  # 那个文件是为 G-037 试点临时建的——它的全部意义就是承载 `[storage]` 里一条写死的
+  # 本机项目路径（试点工作区），试点结束即无内容可承载；留着它等于把「每人一份本机
+  # 覆盖文件 + cp 模板」当成常态配置。
+  # 11-24 记的「content 变更不同步、重建后仍为旧内容」经隔离探针复测为**误诊**：
+  # `docker compose up -d` 不重建容器时确实陈旧，`up -d --force-recreate` 后内容正确更新
+  # （marker 1 → 2 实测）。故改内容后必须带 --force-recreate，与改 env 同一要求。
+  # 附带收益：content 做 ${} 插值，api_key 从此只有 OPEN_SANDBOX_API_KEY 一个来源
+  # （原来 file: 不插值，config 里写死的 key 与 service env 可能不一致）。
   opensandbox-config:
-    file: ./opensandbox-config.toml
+    content: |
+      [server]
+      host = "0.0.0.0"
+      port = 8090
+      api_key = "${OPEN_SANDBOX_API_KEY:-dev-test-key}"
+
+      [proxy]
+      # 生命周期 server 挂在 opensandbox-net，而经 docker.sock 建的沙箱走 Docker
+      # bridge 网络 —— 经宿主发布端口路由，而非不可达的沙箱 IP。
+      resolve_internal = false
+
+      [log]
+      level = "INFO"
+
+      [runtime]
+      type = "docker"
+      # execd：沙箱内部执行守护进程（每个沙箱容器启动时注入）
+      execd_image = "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/execd:v1.1.0"
+
+      [egress]
+      # egress：网络出口 sidecar（networkPolicy egress 白名单 + Credential Vault 凭据侧车）
+      image = "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/egress:v1.1.7"
+      readiness_timeout_seconds = 30.0
+
+      [docker]
+      network_mode = "bridge"
+      host_ip = "host.docker.internal"
+      # Windows 宿主有动态端口排除段（netsh interface ipv4 show excludedportrange），
+      # 原 40000-60000 会撞上被排除端口导致 egress sidecar 绑不上宿主端口；
+      # 2026-10-31 收敛到 20000-32000 避开全部排除段。
+      port_range_min = 20000
+      port_range_max = 32000
+      drop_capabilities = ["AUDIT_WRITE", "MKNOD", "NET_ADMIN", "NET_RAW", "SYS_ADMIN", "SYS_MODULE", "SYS_PTRACE", "SYS_TIME", "SYS_TTY_CONFIG"]
+      no_new_privileges = true
+      pids_limit = 4096
+
+      [ingress]
+      mode = "direct"
+
+      # 允许 bind mount 的宿主路径前缀白名单。release-1.1.0 默认空列表 = 拒绝一切
+      # 宿主路径挂载（server breaking change #750/#751，别照 latest 文档清空）。
+      # 本字段是 path prefixes：登记「工作区根」一次即覆盖 {root}/{kind}-{ownerId}
+      # 全部任务子目录，不逐任务登记、更不登记具体项目目录。
+      # 值与本机应用侧同源（application.yml 的 volume.workspace-root 读同一个 env），
+      # 不在这里写任何机器绝对路径。
+      # 占位值故意不可命中 ⇒ 未配即「一律拒绝」；不要写成 [""]（空串是空前缀 =
+      # 放行一切）。改完必须 --force-recreate opensandbox-server。
+      [storage]
+      allowed_host_paths = ["${SANDBOX_VOLUME_WORKSPACE_ROOT:-__helloai_volume_disabled__}", "${SANDBOX_VOLUME_HOST_PATH:-__helloai_volume_disabled__}"]
 
 volumes:
   postgres_data:

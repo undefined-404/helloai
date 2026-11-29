@@ -1,6 +1,7 @@
 package com.helloai.core.agent.runtime.sandbox;
 
 import com.helloai.common.config.OpenSandboxProperties;
+import com.helloai.core.agent.runtime.sandbox.impl.SandboxSpecMapper;
 import com.helloai.core.agent.runtime.sandbox.impl.SkillPackageInstaller;
 import com.helloai.core.agent.tool.ToolInvocationContext;
 import lombok.extern.slf4j.Slf4j;
@@ -73,6 +74,42 @@ public class SandboxRuntimeAdapter implements SandboxExecutionService {
         return runtime.exec(toRef(subTaskId), spec, command, timeoutSeconds, origin, round);
     }
 
+    /**
+     * `GT-8` 验收机：按显式 {@code taskId} 执行，<b>不走 {@link #toRef} 的身份分面</b>。
+     *
+     * <p>理由见接口方法 javadoc：验收机不在工具循环里，ThreadLocal 未绑定，走分面会落到
+     * 另一个容器（`RV-15` 同一个坑）。</p>
+     */
+    @Override
+    public ExecuteResponse executeForTask(Long taskId, Long subTaskId, String specName,
+                                          String command, Integer timeoutSeconds) {
+        if (taskId == null) {
+            return new ExecuteResponse("验收机执行缺少 taskId（无法定位任务级工作区）",
+                    ExecuteResponse.EXIT_CODE_ERROR, false);
+        }
+        if (command == null || command.isBlank()) {
+            return new ExecuteResponse("验收命令为空", ExecuteResponse.EXIT_CODE_ERROR, false);
+        }
+        SandboxSpec spec = null;
+        if (specName != null && !specName.isBlank()) {
+            OpenSandboxProperties.Spec preset = properties.findSpecPreset(specName.trim());
+            if (preset == null) {
+                // ★不回落默认：声明 java 却跑在 node 镜像里会报 command not found，
+                //   被读成「代码不过」并触发返工，而归因完全错
+                return new ExecuteResponse("声明的沙箱规格不存在: " + specName
+                        + "（检查 helloai.sandbox.opensandbox.spec-presets）",
+                        EXIT_CODE_SPEC_NOT_FOUND, false);
+            }
+            spec = SandboxSpecMapper.toDomain(preset);
+        }
+        // 与 writeReviewerArtifact 同一回落口径：scope=subtask 回滚模式下工作区是子任务级的，
+        // 强行用任务级槽会让命令跑在另一份工作区上。回滚模式是过渡形态，跟它保持一致即可。
+        WorkspaceRef ref = taskScopeEnabled() || subTaskId == null
+                ? WorkspaceRef.task(taskId, subTaskId)
+                : WorkspaceRef.subtask(subTaskId);
+        return runtime.exec(ref, spec, command, timeoutSeconds, SandboxCallOrigin.PLATFORM, 0);
+    }
+
     @Override
     public void release(Long subTaskId) {
         if (subTaskId == null) {
@@ -90,6 +127,20 @@ public class SandboxRuntimeAdapter implements SandboxExecutionService {
         runtime.release(WorkspaceRef.task(taskId, null));
         // 作用域缓存同步失效：任务已终结，「子任务 ID ⇒ task:{taskId}」的旧解析不应再命中
         scopes.invalidateTask(taskId);
+    }
+
+    /**
+     * `GT-2` 宿主目录回收的前置判据：容器是否还在池里。
+     *
+     * <p>按任务句柄问，<b>不带规格指纹、不限访问意图</b>——执行者与核验者各有一个槽，
+     * 两个都算「在用」。交由运行时实现判定，本层不做任何推断。</p>
+     */
+    @Override
+    public boolean hasActiveTaskWorkspace(Long taskId) {
+        if (taskId == null) {
+            return false;
+        }
+        return runtime.hasActiveSlot(WorkspaceRef.task(taskId, null));
     }
 
     @Override

@@ -103,7 +103,7 @@ public class OpenSandboxRuntime implements SandboxRuntime {
         // 只读与否按句柄声明的 access 落底：oneShot 是 READ_ONLY，校验通道建即毁无需写工作区。
         if (!properties.isReuseEnabled() || !ref.pooled()) {
             return observation.record(contextId, command,
-                    executeOneShot(contextId, effective, command, timeoutSec, start, ref.readOnly()),
+                    executeOneShot(ref, effective, command, timeoutSec, start),
                     origin, round);
         }
         // opener 返回 null 只表达「创建失败」，真实原因经 errorSink 带出
@@ -126,13 +126,19 @@ public class OpenSandboxRuntime implements SandboxRuntime {
 
     /**
      * 一次性语义（复用关闭 / 无复用上下文）：建 → 跑 → 无条件 kill（原 S-7 行为，零变化）。
+     *
+     * <p><b>为什么收句柄而不是 {@code contextId}</b>：容器要挂哪个宿主目录由句柄算（`GT-2` 前置 A），
+     * 只传 {@code contextId} 就得在工厂里反猜作用域。注意 {@code reuse-enabled=false} 时句柄仍可能是
+     * 池化作用域（如 {@code task:7}）——那时按句柄挂 {@code task-7} 是对的：关掉复用只改「容器活多久」，
+     * 不该顺带把工作区目录换回共享目录。</p>
      */
-    private ExecuteResponse executeOneShot(Long contextId, SandboxSpec spec, String command,
-                                           long timeoutSec, long start, boolean readOnly) {
+    private ExecuteResponse executeOneShot(WorkspaceRef ref, SandboxSpec spec, String command,
+                                           long timeoutSec, long start) {
+        Long contextId = ref.contextId();
         Sandbox sandbox = null;
         try {
             AtomicReference<String> createFailure = new AtomicReference<>();
-            sandbox = factory.create(spec, contextId, createFailure, readOnly);
+            sandbox = factory.create(spec, ref, createFailure, ref.readOnly());
             if (sandbox == null) {
                 return new ExecuteResponse(SandboxFactory.createFailedMessage(createFailure.get()),
                         ExecuteResponse.EXIT_CODE_ERROR, false);
@@ -376,6 +382,17 @@ public class OpenSandboxRuntime implements SandboxRuntime {
     @Override
     public void release(WorkspaceRef ref) {
         registry.release(ref);
+    }
+
+    /**
+     * `GT-2` 宿主目录回收的前置判据：该句柄作用域下是否还有在册容器。
+     *
+     * <p>直接委托注册表（槽池的唯一持有者）。本层不加任何判定——「算不算在用」的规则在
+     * {@code SandboxWorkspaceRegistry#hasActiveSlot} 一处，避免两处各判一次。</p>
+     */
+    @Override
+    public boolean hasActiveSlot(WorkspaceRef ref) {
+        return registry.hasActiveSlot(ref);
     }
 
     /**

@@ -21,6 +21,25 @@ import java.util.List;
 public interface SandboxExecutionService {
 
     /**
+     * 「该能力在当前实现下不可用」的失败码（`GT-8`）。
+     *
+     * <p><b>为什么不复用 {@code EXIT_CODE_ERROR}</b>：两者在调用方要分开处置——
+     * {@link ExecuteResponse#EXIT_CODE_ERROR} 表示「沙箱调了但出错」（可重试 / 需查环境），
+     * 本值表示「这个实现根本不支持这条通道」（配置或实现的边界）。合成一个码会让
+     * 「换个实现就能跑」被记成「环境抖动」，从而反复重试一个永远不会成功的东西。</p>
+     */
+    int EXIT_CODE_UNSUPPORTED = -2;
+
+    /**
+     * 「声明的规格名在配置里不存在」的失败码（`GT-8` 验收机）。
+     *
+     * <p><b>为什么不回落默认规格</b>：声明了 {@code java} 却回落到 node 镜像，命令会以
+     * {@code command not found} 退出（普通非零码）⇒ 被读成「代码不通过」并触发返工，
+     * 而归因方向完全错。故「规格名不存在」必须与「命令失败」是两个码。</p>
+     */
+    int EXIT_CODE_SPEC_NOT_FOUND = -3;
+
+    /**
      * 在沙箱内执行一次命令，返回统一执行结果。
      *
      * @param subTaskId      调用方子任务 ID（上下文日志定位；可为 null）
@@ -116,6 +135,28 @@ public interface SandboxExecutionService {
     }
 
     /**
+     * 该任务是否仍有<b>在册</b>的复用容器（`GT-2` 宿主目录回收的前置判据）。
+     *
+     * <p><b>为什么这条判据必须在删目录之前</b>：目录被挂进容器后，删掉宿主侧目录不会让容器内
+     * {@code /workspace} 消失（挂载点还在、底层没了）。容器里的写入会落到别处或直接失败，
+     * 而任务看起来还活着——这个形态比「目录没删」难查得多。</p>
+     *
+     * <p><b>与 {@link #releaseByTask(Long)} 的分工</b>：那个是「主动销毁容器」，本条是
+     * 「容器是否还在」的<b>只读询问</b>。回收链路需要先问再删，因为容器释放失败只 warn
+     * （容器可重建），而目录删错不可逆——两条落点不同，不能合成一个「连容器带目录一起清」。</p>
+     *
+     * <p><b>默认返回 false</b>：不支持的实现会被读成「没有容器在用」。这与保守方向相反，
+     * 故只有明确不涉及宿主目录的实现才可以沿用默认值；回收侧另有 {@code enabled} /
+     * {@code dryRun} 两道闸与保留期兜底。</p>
+     *
+     * @param taskId 任务 ID（{@code null} ⇒ {@code false}）
+     * @return 仍有在册容器（执行者或核验者任一规格）为 true
+     */
+    default boolean hasActiveTaskWorkspace(Long taskId) {
+        return false;
+    }
+
+    /**
      * 列出工作区内某目录的条目（`SL-9`，；<b>不创建</b>沙箱）。
      *
      * <p><b>为什么在通道上</b>：{@code SL-9} 把「哪一份文件算交付物」的策略（最新 {@code .md} 优先、
@@ -165,6 +206,45 @@ public interface SandboxExecutionService {
                                                    String packageName, String version) {
         return SkillInstallResult.fail("skill install unsupported by "
                 + getClass().getSimpleName());
+    }
+
+    /**
+     * 按<b>显式任务身份</b>与<b>规格名</b>执行一次命令（`GT-8` 验收机专用）。
+     *
+     * <p><b>★为什么不能用 {@link #execute(Long, SandboxSpec, String, Integer, SandboxCallOrigin, int)}
+     * 代替</b>：那条路径经 {@code toRef} 的<b>身份分面</b>解析句柄（{@code ToolInvocationContext}
+     * 的 ThreadLocal）。平台编排层——合并后的验收机、{@code ReviewExecutionEngine} 等——<b>不在
+     * 工具循环里</b>，ThreadLocal 未绑定，{@code toRef} 会去查库甚至落成一次性句柄 ⇒ 命令跑在
+     * <b>另一个容器 / 一份空工作区</b>里，报「找不到文件」或「命令不存在」，而归因会被误读成
+     * 「代码有问题」。这正是 `RV-15` 给 {@link #writeReviewerArtifact} 加显式 {@code taskId}
+     * 重载的同一个坑，故此处同样由调用方显式给身份。</p>
+     *
+     * <p><b>★为什么第二个参数是「规格名」而不是 {@link SandboxSpec}</b>：规格名的解析器
+     * （{@code SandboxSpecMapper}）与配置目录（{@code specPresets}）都在沙箱层内部，是
+     * <b>包私有实现细节</b>。让上层自己把名字翻成 {@code SandboxSpec} 会把配置结构暴露到
+     * 编排层（换个配置写法就要改验收机）。故由实现侧解析，并在名字不存在时返回
+     * {@link #EXIT_CODE_SPEC_NOT_FOUND}——<b>绝不回落默认规格</b>：声明 java 却跑在 node
+     * 镜像里会报 {@code command not found}，被读成「代码不过」并触发返工，归因完全错。</p>
+     *
+     * <p><b>落哪个槽</b>：与执行者同一个任务级可写槽（{@code task:{taskId}} + 规格指纹）——
+     * 验收机要读的是<b>执行者刚写进去/平台刚合并进来的那份工作区</b>，换只读槽会看不见；
+     * 与 {@link #writeReviewerArtifact} 的只读槽刻意不同，两者读的不是同一件事。</p>
+     *
+     * <p><b>失败语义</b>：沙箱未启用 / 身份非法 ⇒ 返回结构化失败，不抛异常——与
+     * {@link #execute} 同一条容错哲学。调用方据此区分「环境不可用」与「命令非零退出」，
+     * <b>不得</b>把前者读成验收不通过。</p>
+     *
+     * @param taskId         任务 ID（锁定任务级槽；{@code null} ⇒ 结构化失败，不猜）
+     * @param subTaskId      子任务 ID（观测归属，进台账；可为 {@code null}）
+     * @param specName       规格名（对应 {@code spec-presets} 的键）；{@code null} / 空白 ⇒ 全局默认
+     * @param command        命令（bash 语义）
+     * @param timeoutSeconds 超时秒数；{@code null} / 非正 ⇒ 默认，上限由实现钳制
+     * @return 统一执行结果（超时 / 失败 / SDK 异常也结构化返回）
+     */
+    default ExecuteResponse executeForTask(Long taskId, Long subTaskId, String specName,
+                                           String command, Integer timeoutSeconds) {
+        return new ExecuteResponse("sandbox execution unsupported by " + getClass().getSimpleName(),
+                EXIT_CODE_UNSUPPORTED, false);
     }
 
     /**

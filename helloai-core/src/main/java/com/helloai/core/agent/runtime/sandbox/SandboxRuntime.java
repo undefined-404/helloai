@@ -93,6 +93,28 @@ public interface SandboxRuntime {
     boolean writeFile(WorkspaceRef ref, String path, byte[] content);
 
     /**
+     * 该句柄作用域下是否还有<b>在册</b>的复用容器（`GT-2` 宿主目录回收的前置判据）。
+     *
+     * <p><b>为什么回收目录前必须问这一句</b>：目录被挂进容器后，删掉宿主机上的目录不会让容器里的
+     * {@code /workspace} 消失——挂载点还在，只是底层没了。于是容器里的写入会落到别处、或直接失败，
+     * 而任务看起来还活着、还能调工具，症状远比「目录没删」难查。故「容器不在池」必须是硬前置。</p>
+     *
+     * <p><b>为什么不看池的总数</b>：池里同时有别的任务与别的会话作用域，总数非零不代表这个句柄还在用。
+     * 实现须按 {@code kind:ownerId} 匹配且<b>不限规格、不限访问意图</b>——执行者与核验者各有一个槽，
+     * 两个都算「在用」。</p>
+     *
+     * <p><b>默认返回 false 是保守的负面</b>：不支持的实现会被回收侧读成「没有容器在用」⇒ 更倾向于删。
+     * 这与「删错不可逆」方向相反，故实现方<b>必须</b>覆写本方法；默认值只为兼容不涉及回收的实现
+     * （回收侧另有 {@code enabled}/{@code dryRun} 两道闸，且保留期按最后活跃时间算）。</p>
+     *
+     * @param ref 工作区句柄（{@code null} ⇒ {@code false}）
+     * @return 仍有在册容器为 true
+     */
+    default boolean hasActiveSlot(WorkspaceRef ref) {
+        return false;
+    }
+
+    /**
      * 释放句柄作用域下的复用工作区。
      *
      * <p><b>收窄语义</b>：{@code specFingerprint == null} ⇒ 释放该 {@code kind:ownerId} 下<b>全部规格</b>

@@ -193,11 +193,37 @@ helloai:
       # /workspace 卷化（SL-10，2026-11-13）：默认关闭（回落容器可写层，零变化）。
       # 开启后把 /workspace 从容器可写层移到共享卷：executor 挂 rw、reviewer 挂 ro（EROFS），
       # 达成「审核隔离」——reviewer touch /workspace/x 被容器层拒，/tmp 仍可写。
-      # 本地形态用 host-path 指向宿主机目录（所有该任务实例共享）；服务器换 pvc / ossfs。
-      # 留空 host-path 且无 pvc/ossfs 时视同未启用卷。
+      # ★为什么必须有共享卷（GT-2）：executor 与 reviewer 是**两个容器**（槽键含 access），
+      # 不共享存储时 reviewer 根本看不到 executor 写下的仓库。克隆落点是**沙箱内的**
+      # /workspace/repo；写字节的是平台 JGit，沙箱只负责读/改这份目录。
+      # ★口径订正（2026-11-29 实测）：原文写「预设镜像不带 git，且 network-policy 默认
+      # deny 拉不到远端」——前半句**只对旧默认镜像 python:3.12 的 mvn/java 成立**，git 其实
+      # 一直在（python:3.12 与 maven 镜像实测均 `/usr/bin/git`）。后半句对**全局默认规格**仍成立
+      # （全局 spec 未在 yml 覆盖 ⇒ 取字段默认 `python:3.12` + 空 egress = 出网全禁）；
+      # 而 `spec-presets.java` 自带 Maven Central 白名单，用它建的容器能出网。
+      # 但「不要在沙箱里假设有 git」这条结论仍然有效且更要紧：沙箱内**不执行 git** 是架构约定
+      # （GT-11 写者切分 + 平台代提交），不是「没有 git 才不做」的权宜之计。有 git 也不许 push/commit。
+      # ★工作区根必须是**平台自建的空目录，不是任何项目路径**：G-037 试点曾把
+      # E:/yhzx/1027/unip-review-workspace 写进沙箱白名单，那是试点夹具，已随
+      # opensandbox-config.toml 一并删除。指向项目目录的后果是任务产出写进别人的源码树，
+      # 且所有人的白名单各不相同（配置无法入库）。
+      # 形态优先级：workspace-root（推荐，按 {kind}-{ownerId} 隔离）> host-path（兼容；
+      # 全平台共用一个目录 ⇒ 两个任务同时跑会互相看到对方的文件）。服务器可用 pvc / ossfs。
+      # 留空 host-path 且无 pvc/ossfs/workspace-root 时视同未启用卷。
+      # ★这个值要在**两处**一致：容器栈（docker compose 插值，读 shell / .env）与 JVM
+      # 环境变量（IDEA Run Configuration）。只配一边的症状是「沙箱建不出来
+      # （VOLUME::HOST_PATH_NOT_ALLOWED，报错里会列出当前白名单）」或「建出来了但挂的是共享目录」。
       volume-enabled: ${SANDBOX_VOLUME_ENABLED:false}
       volume:
         host-path: ${SANDBOX_VOLUME_HOST_PATH:}
+        # 按任务隔离的工作区根（GT-2 前置 A，2026-11-27）：配了它，宿主目录取
+        # {workspace-root}/{kind}-{ownerId}（task-7 / scope-7 / subtask-7 各自一个子目录）。
+        # 这是**推荐形态**，也是 GT-2 的落点：平台 JGit 把仓库克隆到 {root}/task-N/repo，
+        # 再挂成沙箱的 /workspace/repo（不是 /workspace —— 否则仓库里的 README.md 会被
+        # DeliverableReader 当成交付物）。取一个平台自建的空根即可，不要填项目目录。
+        # 留空 ⇒ 零变化（仍用 host-path 的共享目录）。配了它则它独占 host 形态、不再回落
+        # host-path；一次性句柄（Kind.ONESHOT，建即毁）不挂卷，其 /workspace 在容器可写层。
+        workspace-root: ${SANDBOX_VOLUME_WORKSPACE_ROOT:}
         mount-path: /workspace
       spec-presets:
         node:

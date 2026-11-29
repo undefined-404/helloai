@@ -77,12 +77,14 @@ class EnvironmentSandboxProviderTest {
     }
 
     @Test
-    @DisplayName("无环境命中 → null")
+    @DisplayName("环境层未命中 → null（本类不做兜底降级）")
     void shouldReturnNullWhenNoEnvironmentMatched() {
-        when(environmentProvider.resolve(AgentAccessType.WEB_BROWSER)).thenReturn(null);
+        // WEB_BROWSER 退役后两类枚举都有归属环境，故用 mock 直接模拟「环境层返回 null」
+        // —— 这正是本类该守的契约：环境解析失败时不自己造一个 Sandbox。
+        when(environmentProvider.resolve(AgentAccessType.CLI_CLIENT)).thenReturn(null);
 
         assertThat(new EnvironmentSandboxProvider(environmentProvider)
-                .resolve(new SandboxContext(AgentAccessType.WEB_BROWSER, 1L, 10L, 3L))).isNull();
+                .resolve(new SandboxContext(AgentAccessType.CLI_CLIENT, 1L, 10L, 3L))).isNull();
     }
 
     @Test

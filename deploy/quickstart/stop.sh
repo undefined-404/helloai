@@ -16,7 +16,21 @@ set -euo pipefail
 QS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$QS_DIR"
 
-dc() { docker compose -f docker-compose.yml "$@"; }
+# GT-10 (2026-11-27): `down` MUST run against the same file list `up` used,
+#   otherwise the effective config differs between the two commands. stop.sh has
+#   no .env helpers of its own, so the switch is read inline (absent file => off,
+#   which is also what start.sh does).
+dc() {
+  local enabled=""
+  if [ -f .env ]; then
+    enabled="$(sed -n 's/^SANDBOX_VOLUME_ENABLED=//p' .env | head -n1)"
+  fi
+  local files=(-f docker-compose.yml)
+  if [ "$enabled" = "true" ]; then
+    files+=(-f docker-compose.volume.yml)
+  fi
+  docker compose "${files[@]}" "$@"
+}
 
 PURGE=0
 for arg in "$@"; do

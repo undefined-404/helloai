@@ -92,6 +92,113 @@ helloai:
       enabled: ${SANDBOX_ENABLED:true}
       url: ${SANDBOX_URL:http://localhost:8090}
       api-key: ${SANDBOX_API_KEY:dev-test-key}
+      # /workspace 卷化（SL-10）：真机 git 联调必须打开——git 任务的工作区在宿主
+      # {workspace-root}/task-{id}/repo，不挂卷则沙箱内看不到仓库。
+      # ★只开这个开关不够，还必须有卷源：root 为空时 GitDispatchPreparer 会 fail-close
+      #   报「已启用卷但未配置任何卷源」（这是两个不同的处置动作，故分开读）。
+      # ★workspace-root **不写死机器路径**（本文件入库）：由 env 提供。容器侧
+      #   docker-compose.yml 的 allowed_host_paths 读的是同一个变量，两边必须一致——
+      #   不一致的症状是 VOLUME::HOST_PATH_NOT_ALLOWED（报错里会列当前白名单），
+      #   或「建出来了但挂的是共享目录」。
+      #   IDEA 直跑时在 Run Configuration 里设（本机已有）：
+      #     SANDBOX_VOLUME_ENABLED=true
+      #     SANDBOX_VOLUME_WORKSPACE_ROOT=<平台自建空目录，如 E:/yhzx/1027/helloai-workspace>
+      #   ★该目录不能指向项目源码树，否则任务产出会写进别人的源码。
+      volume-enabled: ${SANDBOX_VOLUME_ENABLED:true}
+      volume:
+        # 只按任务分目录（{kind}-{ownerId}）；配了它就不再回落主机共享的 host-path。
+        workspace-root: ${SANDBOX_VOLUME_WORKSPACE_ROOT:}
+      # ──────────────────────────────────────────────────────────────
+      # GT-8 验收机专用规格（2026-11-28）
+      # ──────────────────────────────────────────────────────────────
+      # 默认规格 node:20-bookworm-slim 里**没有** mvn / java / git。验收命令落在它上面
+      # 会以「command not found」退出——那是**普通非零码**，会被判成「代码不合格」
+      # 并触发返工，而真因是镜像缺工具。故必须有这个命名规格，由
+      # sub_task.context.acceptanceCommand 的 spec 字段显式指过来。
+      # ★「不声明 spec」不是回落到 node，而是回落到**全局 spec**——它的镜像是
+      #   `python:3.12`（OpenSandboxProperties.Spec#image 的字段默认值，application.yml
+      #   没有覆盖它）。实测确认，此前把它记成 node 是错的。python:3.12 里同样没有
+      #   mvn/java，所以「必须显式声明 spec=java」这条比预想的更硬。
+      # 实测 maven:3.9-eclipse-temurin-17 自带 mvn 3.9.16 / java 17.0.20.1 / git 2.43.0。
+      # ★本节点只新增 java，不重写 node：两份 yml 的 Map 是**合并**不是整体替换
+      #   （已用真实 Spring Binder 实测：presets=[node, java]，node.image 未被覆盖）。
+      # ★同一文件里不能出现第二个 `sandbox:` 顶层键——那是 YAML 解析失败，
+      #   不是「后者覆盖前者」。故必须写在这里，不能追加到文件末尾。
+      spec-presets:
+        java:
+          image: maven:3.9-eclipse-temurin-17
+          resource-limits:
+            cpu: "2"
+            memory: 2Gi
+          network-policy:
+            # 默认仍禁出，只放行 Maven Central：镜像内 /root/.m2/repository 是**空的**
+            # （实测 count=0），首次 mvn 必须联网拉依赖，否则卡在下载阶段超时（124），
+            # 会被归为 ENVIRONMENT_UNAVAILABLE。归因虽正确，但验收永远跑不完。
+            # ★只认 FQDN：SDK 的 NetworkRule.target 注释明确「IP / CIDR not yet supported」。
+            default-action: deny
+            egress:
+              - repo.maven.apache.org
+              - repo1.maven.org
+      # ──────────────────────────────────────────────────────────────
+      # ★★ 写 acceptanceCommand 时的两条硬约束（与配置无关，但会毁掉验收）
+      # ──────────────────────────────────────────────────────────────
+      # ① 必须显式 `spec: java`。缺省不回落到 node，而回落**全局 spec**（python:3.12），
+      #    里面同样没有 mvn/java ⇒ 命令 command not found，被读成「代码不合格」。
+      # ② 命令必须带 `-DskipTests=false`。根 POM 的 `<skipTests>true</skipTests>` 会让
+      #    `mvn test` 直接打印 "Tests are skipped" + BUILD SUCCESS 并**退出 0**。
+      #    实测对照（maven:3.9-eclipse-temurin-17，故意写坏的用例）：
+      #      mvn test                      ⇒ Tests are skipped / BUILD SUCCESS / rc=0
+      #      mvn test -DskipTests=false    ⇒ Tests run: 1, Failures: 1 / BUILD FAILURE / rc≠0
+      #    即：漏这个参数 ⇒ **假通过**——一个必然失败的用例被判成「验收通过」并放行发布。
+      #    这比「验收跑不起来」危险得多，因为它没有任何报错。
+      # 正确写法示例（sub_task.context.acceptanceCommand）：
+      #   {"cmd": "mvn -B -pl helloai-core test -DskipTests=false", "spec": "java",
+      #    "cwd": "/workspace/repo", "timeoutSeconds": 1800, "expectExitCode": 0}
+      # ★timeout 要给足：首次要联网拉全部依赖（数百 MB），默认 300s 几乎必然超时；
+      #   超时判 ENVIRONMENT_UNAVAILABLE（归因正确但验收永远不完整）。依赖拉过一轮后才会快。
+  # ────────────────────────────────────────────────────────────────
+  # git 能力集成（GT-*）真机联调
+  # ────────────────────────────────────────────────────────────────
+  # 与上面的 volume 是**两条独立链路**：这里只管「允不允许代 clone / 发布」，
+  # 能不能真挂上卷由 sandbox.volume 决定。缺任何一条，git 任务都在派发阶段 fail-close。
+  git:
+    enabled: ${HELLOAI_GIT_ENABLED:true}
+    # 精确匹配（末尾**不带** /）= 只放行这一个仓库；
+    # 要覆盖整个组织就写成 https://gitee.com/undefined_404/ （末尾**带** /，前缀匹配）。
+    # ★空表 = 全拒（fail-close，GitProperties 里写死的口径），不是「不限制」。
+    allowed-repositories:
+      - https://gitee.com/undefined_404/secmis
+      # 测试期的对照仓：留注释而非直接留条目，避免误把任务派到它上面
+      # - https://gitee.com/undefined_404/helloai
+    # ──────────────────────────────────────────────────────────────
+    # 远端凭证（GT-7 / GT-12B 真机联调必需）
+    # ──────────────────────────────────────────────────────────────
+    # ★为什么必须配：本仓**匿名可读但不可写**。实测（2026-11-28，JGit 7.8.1）：
+    #     clone  → OK（匿名）
+    #     push   → TransportException: Authentication is required
+    #              but no CredentialsProvider has been registered
+    #   而 `git push --dry-run` 从 CLI 走是**成功**的——因为 git CLI 用
+    #   credential.helper=manager（Windows 凭据管理器），**JGit 完全不读它**。
+    #   故「CLI 能推、平台不能推」不是权限差异，是两套凭证体系。
+    # ★空表 = 匿名访问（不是全拒）：公开仓库照常可用，与 allowed-repositories
+    #   的「空表全拒」语义相反——那是授权判据，这只是认证素材。
+    #
+    # secretRef 填的是**环境变量名**，不是 token 本身（密钥绝不进本文件）。
+    # 变量值支持两种写法：
+    #   纯 token                     → 用户名取下面的 username
+    #   username:token（含冒号）     → 用户名从变量值里取，覆盖 username
+    # ★username 默认值 oauth2 是 GitHub/GitLab 口径，**Gitee 必须显式配真实用户名**；
+    #   填错（或留 oauth2）的症状是「token 有效却认证失败」，且报错不会提用户名。
+    # ★Gitee 最小权限建议：仓库级私人令牌，只勾 projects，范围只选 helloai。
+    #
+    # IDEA 直跑时在 Run Configuration 的环境变量里设：
+    #   HELLOAI_GIT_TOKEN=<粘贴令牌>
+    # 或写成 HELLOAI_GIT_TOKEN=undefined_404:<粘贴令牌>（效果相同）
+    # ★改完必须重启后端——环境变量在启动时固化。
+    credentials:
+      - url-prefix: https://gitee.com/undefined_404/secmis
+        secret-ref: HELLOAI_GIT_TOKEN
+        username: undefined_404
   # G-026 额度抓取开关：本地开发默认开（本地已配好外部 key）
   quota:
     enabled: ${QUOTA_ENABLED:true}

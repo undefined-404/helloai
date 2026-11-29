@@ -72,6 +72,18 @@
 #   SANDBOX_VOLUME_ENABLED       # optional, default false; true mounts /workspace as a volume
 #   SANDBOX_VOLUME_HOST_PATH     # required when the above is true; host dir, must be allowlisted
 #                                #   in the sandbox server [storage].allowed_host_paths
+#   SANDBOX_VOLUME_WORKSPACE_ROOT # optional (GT-2 precondition A): per-task isolation root.
+#                                #   When set, each pooled workspace mounts
+#                                #   {root}/{kind}-{ownerId} instead of the single shared
+#                                #   host path above. Empty => unchanged behaviour.
+#                                #   Must ALSO be allowlisted (prefix allowlist => the root
+#                                #   alone covers every task subdirectory).
+#   App container visibility (GT-10): the app process must SEE the workspace directory at
+#     its host absolute path, otherwise a container-mode deploy cannot read the tree it
+#     hands to the sandbox server. That bind mount lives in a SEPARATE override file
+#     (docker-compose.volume.yml) because an empty `${V}:${V}` silently degrades to an
+#     anonymous volume instead of failing (measured). Load both files when enabling:
+#       docker compose -f docker-compose.yml -f docker-compose.volume.yml up -d
 # ============================================================
 
 services:
@@ -488,6 +500,13 @@ services:
       #   re-read env vars or config.toml.
       SANDBOX_VOLUME_ENABLED: ${SANDBOX_VOLUME_ENABLED:-false}
       SANDBOX_VOLUME_HOST_PATH: ${SANDBOX_VOLUME_HOST_PATH:-}
+      # GT-2 precondition A (2026-11-27): per-task isolation root. Empty => every task
+      #   still shares SANDBOX_VOLUME_HOST_PATH (old behaviour, zero change). Non-empty =>
+      #   the host directory is {root}/{kind}-{ownerId}, so two concurrent tasks can no
+      #   longer read or overwrite each other's files. Must also appear in the [storage]
+      #   allowlist below; the app may or may not see this dir depending on whether
+      #   docker-compose.volume.yml is loaded (GT-10).
+      SANDBOX_VOLUME_WORKSPACE_ROOT: ${SANDBOX_VOLUME_WORKSPACE_ROOT:-}
     # Joins opensandbox-net so `http://opensandbox-server:8090` above resolves to the
     #   sandbox server container (compose service-name DNS). `default` is kept so
     #   postgres / minio / rabbitmq keep resolving by service name.
@@ -591,7 +610,15 @@ configs:
       #   VOLUME::HOST_PATH_NOT_ALLOWED). Single source of truth is
       #   SANDBOX_VOLUME_HOST_PATH in .env; changing either side requires
       #   `docker compose up -d --force-recreate opensandbox-server`.
-      allowed_host_paths = ["${SANDBOX_VOLUME_HOST_PATH:-/home/admin/helloai/sandbox-workspace}"]
+      # GT-2 precondition B (2026-11-27): the workspace ROOT must be listed too, because
+      #   the mount path becomes {root}/{kind}-{ownerId}. This is a PREFIX allowlist --
+      #   registering the root once covers every task subdirectory, no per-task entry.
+      #   Defaults are deliberately NON-MATCHING placeholders, not a baked-in directory:
+      #   a shipped default path would silently authorize one specific host dir, and an
+      #   empty string is worse still (empty prefix matches every host path = fail-OPEN).
+      #   Unset now means "deny every host mount", which is the correct default; set
+      #   SANDBOX_VOLUME_WORKSPACE_ROOT to the platform-owned workspace root to enable it.
+      allowed_host_paths = ["${SANDBOX_VOLUME_HOST_PATH:-__helloai_volume_disabled__}", "${SANDBOX_VOLUME_WORKSPACE_ROOT:-__helloai_volume_disabled__}"]
 
       [ingress]
       mode = "direct"

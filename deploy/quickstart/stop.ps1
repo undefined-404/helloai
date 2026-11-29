@@ -25,8 +25,21 @@ $QS_DIR = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $QS_DIR
 $EnvFile = Join-Path $QS_DIR '.env'
 
+# GT-10 (2026-11-27): `down` MUST run against the same file list `up` used,
+# otherwise the effective config differs between the two commands. The switch
+# is read inline from .env (absent file => off), matching start.ps1.
 function Invoke-Dc {
-    $dockerArgs = @('compose', '-f', 'docker-compose.yml') + $args
+    $fileArgs = @('compose', '-f', 'docker-compose.yml')
+    $enabled = ''
+    if (Test-Path $EnvFile) {
+        $line = Select-String -Path $EnvFile -Pattern '^SANDBOX_VOLUME_ENABLED=' |
+                Select-Object -First 1
+        if ($line) { $enabled = ($line.Line -replace '^SANDBOX_VOLUME_ENABLED=', '') }
+    }
+    if ($enabled -eq 'true') {
+        $fileArgs += @('-f', 'docker-compose.volume.yml')
+    }
+    $dockerArgs = $fileArgs + $args
     & docker @dockerArgs
     return $LASTEXITCODE
 }

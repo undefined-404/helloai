@@ -51,8 +51,18 @@ function Stop-WithError {
 # Raw docker compose invocation. No param block on purpose: $args keeps
 # switches such as '-d' and '--profile' from being parsed as PowerShell
 # parameters. Returns the exit code instead of throwing.
+#
+# GT-10 (2026-11-27): the /workspace host bind mount lives in a SEPARATE
+# override file, because `- ${V}:${V}` with an empty V does not fail --
+# compose expands it to an anonymous volume on an illegal target and the
+# stack comes up looking healthy (measured 2026-11-24). Appended only when
+# the switch is on, so "not enabled" cannot degrade silently.
 function Invoke-Dc {
-    $dockerArgs = @('compose', '-f', 'docker-compose.yml') + $args
+    $fileArgs = @('compose', '-f', 'docker-compose.yml')
+    if ((Get-EnvValue 'SANDBOX_VOLUME_ENABLED') -eq 'true') {
+        $fileArgs += @('-f', 'docker-compose.volume.yml')
+    }
+    $dockerArgs = $fileArgs + $args
     & docker @dockerArgs
     return $LASTEXITCODE
 }

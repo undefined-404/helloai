@@ -1,0 +1,49 @@
+# ============================================================================
+# HelloAI - /workspace host bind mount override (GT-10, 2026-11-27)
+#
+# NOT part of the base stack. Load it EXPLICITLY, and only together with
+#   SANDBOX_VOLUME_ENABLED=true:
+#
+#     docker compose -f docker-compose.yml -f docker-compose.volume.yml up -d
+#
+# WHY A SEPARATE FILE (measured 2026-11-24, not a style preference):
+#   `- ${V}:${V}` with V empty or undefined does NOT fail. `docker compose
+#   config` exits 0 and expands the entry to `type: volume` + `target: ':'`,
+#   i.e. an ANONYMOUS volume mounted on an illegal path. The stack comes up,
+#   looks healthy, and the host directory was never mounted -- the exact
+#   silent-degradation shape this project treats as a defect. Keeping the line
+#   out of the base file means "not enabled" cannot degrade silently: either
+#   the file is not loaded at all, or the variables below are satisfied.
+#
+# `:?` AND NOT `:-`: loading this file without a workspace path is a usage error.
+#   Fail with a named variable instead of half-mounting the stack.
+#
+# WHICH PATH (`ROOT` WINS, 2026-11-27): the app must see the directory the
+#   sandboxes actually mount, and that is `{workspace-root}/{kind}-{ownerId}`
+#   whenever SANDBOX_VOLUME_WORKSPACE_ROOT is set -- mounting HOST_PATH in that
+#   case would expose an empty legacy dir and every read would miss. So the
+#   source is `WORKSPACE_ROOT`, falling back to `HOST_PATH` only when the root
+#   is unset. Nesting is measured, not assumed: root-only -> root, host-only ->
+#   host, neither -> exit 1 naming the variable.
+#
+# SAME PATH ON BOTH SIDES, DELIBERATELY: the app hands HOST absolute paths to
+#   the sandbox server (whose [storage].allowed_host_paths allowlists host
+#   prefixes) and may also read the workspace directory directly. The container
+#   therefore must see the directory at its host absolute path, not at some
+#   remapped container-internal path.
+#
+# WRITE ACCESS IS REQUIRED: the app publishes git refs and stages artifacts in
+#   this tree (GT-12). Do not add `:ro` -- a read-only mount fails at publish
+#   time, long after the deploy looked fine.
+#
+# The business workspace directory is still the sandbox volume itself; this
+#   override only makes the SAME directory visible inside the app container.
+#   Sandboxes remain isolated per task by {workspace-root}/{kind}-{ownerId}
+#   (GT-2 precondition A).
+#
+# ASCII-only (repo convention for deploy artifacts).
+# ============================================================================
+services:
+  app:
+    volumes:
+      - "${SANDBOX_VOLUME_WORKSPACE_ROOT:-${SANDBOX_VOLUME_HOST_PATH:?set SANDBOX_VOLUME_WORKSPACE_ROOT (recommended) or SANDBOX_VOLUME_HOST_PATH when loading docker-compose.volume.yml}}:${SANDBOX_VOLUME_WORKSPACE_ROOT:-${SANDBOX_VOLUME_HOST_PATH:?set SANDBOX_VOLUME_WORKSPACE_ROOT (recommended) or SANDBOX_VOLUME_HOST_PATH when loading docker-compose.volume.yml}}"

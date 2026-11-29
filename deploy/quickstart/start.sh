@@ -40,7 +40,23 @@ WITH_SANDBOX=0
 OFFLINE=0
 NO_PULL=0
 
-dc() { docker compose -f docker-compose.yml "$@"; }
+# GT-10 (2026-11-27): compose file list. The /workspace host bind mount lives in
+#   a SEPARATE override file because `- ${V}:${V}` with an empty V does not
+#   fail -- compose expands it to an anonymous volume on an illegal target and
+#   the stack comes up looking healthy (measured 2026-11-24). Appending the file
+#   only when the switch is on means "not enabled" cannot degrade silently.
+#   Evaluated per call (not once) so a .env edit takes effect without a code
+#   change and so nothing is captured before .env exists.
+#   Depends on env_get(), defined further down in the ".env helpers" block: safe
+#   because the first dc() call happens long after that (function bodies resolve
+#   at call time). Do not add a dc() call above the helpers.
+dc() {
+  local files=(-f docker-compose.yml)
+  if [ "$(env_get SANDBOX_VOLUME_ENABLED)" = "true" ]; then
+    files+=(-f docker-compose.volume.yml)
+  fi
+  docker compose "${files[@]}" "$@"
+}
 
 log()  { printf '[helloai] %s\n' "$*"; }
 warn() { printf '[helloai][warn] %s\n' "$*" >&2; }

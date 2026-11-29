@@ -12,6 +12,12 @@ import java.util.Locale;
 /**
  * 配置规格 → 领域规格的转换与「规格指纹」（`SKX-5`）。
  *
+ * <p><b>为什么本类与 {@link #toDomain} 是 {@code public}</b>：{@code SandboxRuntimeAdapter}
+ * 位于父包 {@code sandbox}，却要回答「调用方按<b>名字</b>指定的规格是哪一个」——而「配置
+ * {@link OpenSandboxProperties.Spec} → 领域 {@link SandboxSpec}」的转换只在 impl 包内。
+ * 适配器已是既定的唯一装配点（`SL-9`，它原本就跨包 import 了 {@code impl.SkillPackageInstaller}），
+ * 故把这条转换开口，而不是让适配器自己再抄一份映射（抄一份就会与指纹口径分叉）。</p>
+ *
  * <p><b>为什么需要两个类型</b>：{@link OpenSandboxProperties.Spec} 是 <b>Spring 可绑定的配置类</b>
  * （字段可变、默认值散布在字段初始化器里），{@link SandboxSpec} 是<b>领域纯声明 record</b>
  * （不可变、不承载提供方调用参数，见 `REF-3.2`：spec 不得内嵌 Docker API 参数，否则换提供方要返工）。
@@ -21,7 +27,7 @@ import java.util.Locale;
  * 「先 python 验算、再 node 出图」时，若 key 只有 {@code subTaskId}，第二次会命中第一次的槽，
  * 拿到<b>没有 node 的 python 容器</b>。指纹只覆盖<b>真正决定容器身份</b>的字段。</p>
  */
-final class SandboxSpecMapper {
+public final class SandboxSpecMapper {
 
     /** 指纹取前 16 位十六进制（64 bit）：碰撞概率对「几个规格槽」量级完全够，日志里也可读。 */
     private static final int FINGERPRINT_HEX_LEN = 16;
@@ -32,10 +38,12 @@ final class SandboxSpecMapper {
     /**
      * 配置规格 → 领域规格。
      *
+     * <p>{@code public} 的原因见类 javadoc：{@code SandboxRuntimeAdapter} 跨包需要它。</p>
+     *
      * @param config 配置侧规格（不得为 null；调用方保证）
      * @return 不可变领域规格
      */
-    static SandboxSpec toDomain(OpenSandboxProperties.Spec config) {
+    public static SandboxSpec toDomain(OpenSandboxProperties.Spec config) {
         OpenSandboxProperties.ResourceLimits limits = config.getResourceLimits();
         OpenSandboxProperties.NetworkPolicy network = config.getNetworkPolicy();
         return new SandboxSpec(

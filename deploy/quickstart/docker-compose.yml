@@ -151,8 +151,18 @@ services:
       #   workspace instead of each keeping a private writable layer.
       # The same SANDBOX_VOLUME_HOST_PATH is fed to the [storage] allowlist in the
       #   opensandbox-config below -- one value, two consumers, no second key.
+      # GT-10 (2026-11-27): when on, start.sh / stop.sh ALSO load
+      #   docker-compose.volume.yml, which bind mounts that host directory into the
+      #   app container at the same absolute path. Without it the app cannot read the
+      #   workspace tree in container mode; the mount is kept out of this file because
+      #   an empty `${V}:${V}` degrades to an anonymous volume instead of failing.
       SANDBOX_VOLUME_ENABLED: ${SANDBOX_VOLUME_ENABLED:-false}
       SANDBOX_VOLUME_HOST_PATH: ${SANDBOX_VOLUME_HOST_PATH:-}
+      # GT-2 precondition A (2026-11-27): per-task isolation root. Empty => every task
+      #   still shares SANDBOX_VOLUME_HOST_PATH (old behaviour, zero change). Non-empty =>
+      #   each pooled workspace mounts {root}/{kind}-{ownerId}, so two concurrent tasks
+      #   can no longer read or overwrite each other's files.
+      SANDBOX_VOLUME_WORKSPACE_ROOT: ${SANDBOX_VOLUME_WORKSPACE_ROOT:-}
     networks:
       - default
       - opensandbox-net
@@ -319,7 +329,12 @@ configs:
       # Single source of truth is SANDBOX_VOLUME_HOST_PATH in .env, shared with the
       #   app service above. Changing it requires:
       #     docker compose up -d --force-recreate opensandbox-server
-      allowed_host_paths = ["${SANDBOX_VOLUME_HOST_PATH:-__helloai_volume_disabled__}"]
+      # GT-2 precondition B (2026-11-27): the workspace ROOT needs its own entry,
+      #   because the mount path becomes {root}/{kind}-{ownerId}. Prefix semantics
+      #   mean the root alone covers every task subdirectory -- never list tasks.
+      #   Same non-existent placeholder default as above, for the same reason: an
+      #   empty prefix would allow every host path.
+      allowed_host_paths = ["${SANDBOX_VOLUME_HOST_PATH:-__helloai_volume_disabled__}", "${SANDBOX_VOLUME_WORKSPACE_ROOT:-__helloai_volume_disabled__}"]
 
       [ingress]
       mode = "direct"

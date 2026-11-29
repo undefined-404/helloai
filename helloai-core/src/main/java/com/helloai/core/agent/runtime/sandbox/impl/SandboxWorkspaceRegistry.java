@@ -154,7 +154,7 @@ public class SandboxWorkspaceRegistry implements SandboxIdleReaper {
                                                 AtomicReference<String> createFailure) {
         SlotKey key = slotKey(ref, effective);
         return pool.acquire(key, slotTtlMillis(key),
-                () -> factory.create(effective, ref.contextId(), createFailure,
+                () -> factory.create(effective, ref, createFailure,
                         ref.access() == WorkspaceRef.Access.READ_ONLY),
                 factory::destroy);
     }
@@ -200,6 +200,27 @@ public class SandboxWorkspaceRegistry implements SandboxIdleReaper {
     /** 显式摘除并销毁某槽（技能注入失败后丢弃半装包）。 */
     void remove(SlotKey key) {
         pool.remove(key, factory::destroy);
+    }
+
+    /**
+     * 该句柄作用域下是否还有<b>在册</b>的容器（`GT-2` 宿主目录回收的前置判据）。
+     *
+     * <p><b>为什么回收目录前必须问这一句</b>：目录被挂进容器后，删掉宿主机上的目录不会让容器里的
+     * {@code /workspace} 消失——挂载点还在，只是底层没了。于是容器里的写入会落在别处（或直接失败），
+     * 而任务看起来还活着、还能调工具，症状远比「目录没删」难查。所以「容器不在池」必须是硬前置。</p>
+     *
+     * <p><b>为什么不看 {@code size()} 之类的总数</b>：池里同时有别的任务的槽，总数非零
+     * 不代表这个任务还在用。必须按句柄作用域匹配（不限规格、不限访问意图——executor 与 reviewer
+     * 各有一个槽，两个都在用）。</p>
+     *
+     * @param ref 工作区句柄（{@code null} ⇒ {@code false}）
+     * @return 仍有在册容器为 true
+     */
+    public boolean hasActiveSlot(WorkspaceRef ref) {
+        if (ref == null) {
+            return false;
+        }
+        return pool.containsMatching(key -> key.matches(ref.kind(), ref.ownerId(), null, null));
     }
 
     /**

@@ -12,6 +12,8 @@ import com.alibaba.opensandbox.sandbox.domain.models.sandboxes.Volume;
 import com.helloai.common.config.OpenSandboxProperties;
 import com.helloai.core.agent.runtime.sandbox.SandboxRuntime;
 import com.helloai.core.agent.runtime.sandbox.SandboxSpec;
+import com.helloai.core.agent.runtime.sandbox.WorkspaceLayout;
+import com.helloai.core.agent.runtime.sandbox.WorkspaceRef;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
@@ -56,6 +58,9 @@ public class SandboxFactory {
     /** 建沙箱失败时上报的 cause 上限（字符，600；防网关整页 HTML 把失败消息撑爆）。 */
     private static final int MAX_CAUSE_CHARS = 600;
 
+    /** 卷源写进日志的字符上限（200；正常宿主路径远短于此，超长必是被误填成了别的东西）。 */
+    private static final int MAX_SOURCE_CHARS = 200;
+
     /** 目录权限（755）。 */
     private static final int DIR_MODE = 755;
 
@@ -70,13 +75,14 @@ public class SandboxFactory {
      * 由调用方降级为结构化失败（不抛异常，与既有容错哲学一致）。
      *
      * @param spec       生效规格（非 null；调用方已回落默认）
-     * @param contextId  上下文 ID（仅日志定位，可为 null）
+     * @param ref        工作区句柄（决定本轮挂哪个宿主目录，`GT-2` 前置 A；null ⇒ 无归属、不参与隔离）
      * @param errorSink  失败原因出口（可 null；仅在失败时写入，含 SDK cause 与连接配置摘要）
      * @param readOnly   `/workspace` 是否只读挂载（reviewer 用；executor 传 false）
      * @return 已就绪的容器；失败 ⇒ {@code null}
      */
-    public Sandbox create(SandboxSpec spec, Long contextId, AtomicReference<String> errorSink,
+    public Sandbox create(SandboxSpec spec, WorkspaceRef ref, AtomicReference<String> errorSink,
                           boolean readOnly) {
+        Long contextId = ref == null ? null : ref.contextId();
         long sandboxTimeout = resolveSandboxTimeoutSeconds(spec);
         try {
             Sandbox.Builder builder = Sandbox.builder()
@@ -87,17 +93,20 @@ public class SandboxFactory {
             applyEntrypoint(builder, spec);
             applyResourceLimits(builder, spec);
             applyNetworkPolicy(builder, spec);
-            applyWorkspaceVolume(builder, readOnly);
+            // 卷源只解析一次：它同时决定「挂不挂」「挂哪个目录」「要不要预建目录」。
+            // 拆成两处各算一次，迟早出现「日志说挂了、实际没挂」——那类错只在排障时被发现。
+            VolumeSource volume = resolveVolumeSource(ref);
+            applyWorkspaceVolume(builder, readOnly, volume);
             Sandbox sandbox = builder.build();
-            // 卷未启用时 `/workspace` 仍是容器可写层，落库实例上建好根目录
-            if (!workspaceVolumeConfigured()) {
+            // 不挂卷时 `/workspace` 仍是容器可写层，需在落库实例上把根目录建出来
+            if (volume == null) {
                 prepareWorkspace(sandbox, contextId);
             }
             log.info("SandboxFactory: sandbox created id={}, contextId={}, reuse={}, "
-                            + "image={}, cpu={}, memory={}, ttl={}s, fingerprint={}, {}",
+                            + "image={}, cpu={}, memory={}, ttl={}s, fingerprint={}, workspace={}",
                     sandbox.getId(), contextId, properties.isReuseEnabled() && contextId != null,
                     resolveImage(spec), resourceOf(spec, true), resourceOf(spec, false), sandboxTimeout,
-                    SandboxSpecMapper.fingerprint(spec), volumeLog(workspaceVolumeConfigured(), readOnly));
+                    SandboxSpecMapper.fingerprint(spec), volumeLog(volume, readOnly));
             return sandbox;
         } catch (Exception e) {
             String detail = describeCreateFailure(e);
@@ -111,18 +120,64 @@ public class SandboxFactory {
     }
 
     /**
-     * 是否实际挂 `/workspace` 卷（`SL-10`）：开关开启且配置了任一卷源。
+     * 卷源（`SL-10` + `GT-2` 前置 A）：host / pvc / ossfs 三选一；{@code null} ⇒ 不挂卷。
      *
-     * <p><b>缺省即安全</b>：开关默认 false，或开关开但 host/pvc/ossfs 全空 ⇒ 不挂卷，
-     * 回落既有「容器可写层」行为（零变化）。</p>
+     * <p>record 而非三元 {@code String}：三个来源的语义不同（宿主目录 / 卷声明名 / 桶名），
+     * 拼成一个字符串后「哪个字段有值」只能靠猜，而猜错的后果是挂载整体失败。</p>
      */
-    private boolean workspaceVolumeConfigured() {
-        if (!properties.isVolumeEnabled()) {
-            return false;
+    record VolumeSource(String hostPath, String pvc, String ossfs) {
+
+        /** 日志摘要：卷源原文（host 路径是「哪个任务挂到哪个目录」唯一可核对的证据）。 */
+        String describe() {
+            String text = hostPath != null ? hostPath
+                    : pvc != null ? "pvc:" + pvc : "ossfs:" + ossfs;
+            return text.length() > MAX_SOURCE_CHARS ? text.substring(0, MAX_SOURCE_CHARS) + "…" : text;
         }
-        OpenSandboxProperties.Volume volume = properties.getVolume();
-        return volume != null
-                && (hasText(volume.getHostPath()) || hasText(volume.getPvc()) || hasText(volume.getOssfs()));
+    }
+
+    /**
+     * 解析本轮要挂的卷源（`SL-10` + `GT-2` 前置 A）。返回 {@code null} ⇒ 不挂卷。
+     *
+     * <p><b>缺省即安全</b>：{@code volume-enabled=false}，或开关开但 {@code workspace-root} 与
+     * host/pvc/ossfs 全空 ⇒ 不挂卷，回落既有「容器可写层」行为（零变化）。</p>
+     *
+     * <p><b>配了 {@code workspace-root} 就只按任务分目录，不再回落到 {@code host-path}</b>：
+     * 回落等于留下「隔离根配好了、一旦某条路径没算出归属就退回共享目录」的口子，
+     * 而这种静默降级只会表现为「偶尔又能看到别的任务的文件」。故 {@code workspace-root}
+     * 非空时它是 host 形态的唯一来源（{@code pvc}/{@code ossfs} 亦然不参与——它们是服务器形态，
+     * 与宿主目录互斥）。</p>
+     *
+     * <p><b>一次性句柄（{@link WorkspaceRef.Kind#ONESHOT}）不挂卷</b>：它建即毁、不需要持久
+     * 工作区，{@code ownerId} 又恒为 {@code NO_OWNER}——落成目录就是所有一次性沙箱共用
+     * {@code oneshot-0}，正是要消除的形态。无卷时由 {@link #prepareWorkspace} 建容器内
+     * {@code /workspace}。</p>
+     *
+     * @param ref 工作区句柄（可 null ⇒ 无归属，不参与隔离）
+     */
+    VolumeSource resolveVolumeSource(WorkspaceRef ref) {
+        if (!properties.isVolumeEnabled()) {
+            return null;
+        }
+        OpenSandboxProperties.Volume configured = properties.getVolume();
+        if (configured == null) {
+            return null;
+        }
+        if (hasText(configured.getWorkspaceRoot())) {
+            if (ref == null || ref.kind() == WorkspaceRef.Kind.ONESHOT) {
+                return null;
+            }
+            return new VolumeSource(WorkspaceLayout.dir(configured.getWorkspaceRoot(), ref), null, null);
+        }
+        if (hasText(configured.getHostPath())) {
+            return new VolumeSource(configured.getHostPath().trim(), null, null);
+        }
+        if (hasText(configured.getPvc())) {
+            return new VolumeSource(null, configured.getPvc().trim(), null);
+        }
+        if (hasText(configured.getOssfs())) {
+            return new VolumeSource(null, null, configured.getOssfs().trim());
+        }
+        return null;
     }
 
     private static boolean hasText(String value) {
@@ -132,13 +187,17 @@ public class SandboxFactory {
     /**
      * 挂 `/workspace` 卷（`SL-10`）：executor 读 {@code readOnly=false}，reviewer 读
      * {@code readOnly=true}——同一 host 目录，靠容器层只读实现写权限分面（EROFS）。
+     *
+     * <p>`GT-2` 前置 A 只改「哪个 host 目录」这一件事：目录由 {@link #resolveVolumeSource}
+     * 按句柄算好传进来，本方法不碰 {@code workspace-root}，也不再看全局 {@code host-path}。</p>
+     *
+     * @param source 卷源；{@code null} ⇒ 不挂卷（调用方已按它决定是否预建 {@code /workspace}）
      */
-    private void applyWorkspaceVolume(Sandbox.Builder builder, boolean readOnly) {
-        if (!workspaceVolumeConfigured()) {
+    private void applyWorkspaceVolume(Sandbox.Builder builder, boolean readOnly, VolumeSource source) {
+        if (source == null) {
             return;
         }
         OpenSandboxProperties.Volume configured = properties.getVolume();
-        String hostPath = hasText(configured.getHostPath()) ? configured.getHostPath() : null;
         // SDK 1.1.1 的 Volume 必须有 name（DNS label），缺失会在 build() 抛
         // IllegalArgumentException("Name must be specified")，沙箱创建整体失败。
         // 同一沙箱内仅挂一个工作区卷，故用固定标识。
@@ -146,20 +205,28 @@ public class SandboxFactory {
                 .name("workspace")
                 .mountPath(hasText(configured.getMountPath()) ? configured.getMountPath() : "/workspace")
                 .readOnly(readOnly);
-        if (hostPath != null) {
-            volumeBuilder.host(Host.of(hostPath));
-        } else if (hasText(configured.getPvc())) {
-            volumeBuilder.pvc(PVC.of(configured.getPvc().trim()));
+        if (source.hostPath() != null) {
+            volumeBuilder.host(Host.of(source.hostPath()));
+        } else if (source.pvc() != null) {
+            volumeBuilder.pvc(PVC.of(source.pvc()));
         } else {
             // ossfs 字段承载 OSS 桶名；endpoint/密钥走服务器环境变量，不在代码里新增配置面
-            volumeBuilder.ossfs(OSSFS.builder().bucket(configured.getOssfs().trim()).build());
+            volumeBuilder.ossfs(OSSFS.builder().bucket(source.ossfs()).build());
         }
         builder.volume(volumeBuilder.build());
     }
 
-    /** 卷挂载日志摘要（只报开关与方位，不含路径之外的敏感值）。 */
-    private static String volumeLog(boolean attached, boolean readOnly) {
-        return attached ? (" /workspace volume " + (readOnly ? "ro" : "rw")) : " /workspace layered";
+    /**
+     * 卷挂载日志摘要（方位 + 卷源）。
+     *
+     * <p><b>为什么把卷源打进日志</b>：`GT-2` 前置 A 之后，同一份配置下不同任务挂的是
+     * <b>不同子目录</b>；一旦出现「产出里混进别的任务的文件」，能直接对上的证据只有这行日志里的
+     * host 路径。只打路径，不含其它敏感值（apiKey 另有「是否配置」口径）。</p>
+     */
+    private static String volumeLog(VolumeSource source, boolean readOnly) {
+        return source == null
+                ? " /workspace layered"
+                : " /workspace volume " + (readOnly ? "ro" : "rw") + " src=" + source.describe();
     }
 
     /** 销毁容器（幂等、绝不抛异常）：SDK {@code close()} 不删远端沙箱，必须显式 {@code kill()}。 */
