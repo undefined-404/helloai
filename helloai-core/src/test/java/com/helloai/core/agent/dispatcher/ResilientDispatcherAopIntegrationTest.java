@@ -98,6 +98,23 @@ class ResilientDispatcherAopIntegrationTest {
     @MockBean
     private TaskTimelinePort taskTimelinePort;
 
+    /**
+     * 沙箱执行通道的唯一启用事实源（{@code ResilientDispatcher} 构造参数之一）。
+     *
+     * <p><b>为什么必须补</b>：派发器的执行密集闸要问「这个 Agent 有没有可用执行手段」，
+     * 而手段有两个来源——Agent 自带 {@code supportsMCP} 或平台代跑沙箱。判据 {@code §6.52}
+     * 因此把 {@code OpenSandboxProperties} 注入构造器（{@code @RequiredArgsConstructor}
+     * ⇒ 它成为第 10 个参数）。漏补即 {@code No qualifying bean}，整个上下文起不来、
+     * 本类 5 个用例全 ERROR——但报错停在「参数 9」上，看起来像与本测试无关的装配问题，
+     * 极易被当成环境问题放过去（判据 30：加字段后必须搜 {@code @InjectMocks} /
+     * 测试上下文配置，补全所有构造依赖）。</p>
+     *
+     * <p>用 Mock 而非真 Bean：本类只验证 AOP 织入与 fallback，沙箱是否启用不该影响结论；
+     * Mock 的 {@code isEnabled()} 默认 false ⇒ 走「无沙箱兜底」分支，行为可预期。</p>
+     */
+    @MockBean
+    private com.helloai.common.config.OpenSandboxProperties sandboxProperties;
+
     /** D1：改派前置的「作废在飞旧执行」依赖（端口新增方法后必须补齐，否则上下文起不来）。 */
     @MockBean
     private com.helloai.core.agent.service.AgentExecutionRecordService agentExecutionRecordService;

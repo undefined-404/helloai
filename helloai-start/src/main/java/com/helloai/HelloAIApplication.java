@@ -1,52 +1,39 @@
 package com.helloai;
 
-import java.util.TimeZone;
-
-import com.helloai.common.config.AgentProviderProperties;
-import com.helloai.common.config.ContextWindowProperties;
-import com.helloai.common.config.KbProperties;
-import org.mybatis.spring.annotation.MapperScan;
+import com.helloai.start.config.CglibCachePolicy;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
-import org.springframework.boot.context.properties.EnableConfigurationProperties;
-import org.springframework.scheduling.annotation.EnableAsync;
 import org.springframework.scheduling.annotation.EnableScheduling;
 
+/**
+ * 生产启动类。
+ *
+ * <p><b>只留两条东西</b>，其余装配一律移出（2026-11-29 重构）：</p>
+ * <ol>
+ *   <li>{@code @EnableScheduling}——<b>生产专属、必须与测试差异化</b>的开关。集成测试禁用调度
+ *       （把时序交给用例手动触发），因此它绝不能下沉到共享配置类里。</li>
+ *   <li>{@code main()}——容器入口，顺带在 Spring 启动前套用 CGLIB 缓存策略。</li>
+ * </ol>
+ *
+ * <p>移出去的四条（{@code @MapperScan} 9 包 / {@code @EnableConfigurationProperties} 3 类 /
+ * {@code @EnableAsync} / {@code cglib.cache.classes} 默认值）在生产与测试两侧要求完全一致，
+ * 统一收敛到 {@link com.helloai.start.config.SharedAssemblyConfig} 与 {@link CglibCachePolicy}。
+ * 原先是两份逐字复制的注解清单，已因漏改分叉过一次（新增 {@code ContextWindowProperties}
+ * 只注册到本类 ⇒ 40 个 {@code *IT} 全 ERROR）。</p>
+ *
+ * <p><b>为什么本类不能再承担共享装配</b>：{@code ItTestApplication} 为了让测试上下文里
+ * 没有 {@code @EnableScheduling}，必须把本类整个从扫描中排除（{@code excludeFilters}，
+ * 见该类注释）；排除是整类粒度，本类上的任何注解都会跟着一起被排掉。把共享装配留在本类，
+ * 测试侧就只能再抄一份清单来补偿——这正是分叉的入口。</p>
+ */
 @SpringBootApplication(scanBasePackages = "com.helloai")
-@EnableConfigurationProperties({AgentProviderProperties.class, KbProperties.class,
-        ContextWindowProperties.class})
-@MapperScan({
-        "com.helloai.core.agent.mapper",
-        "com.helloai.core.agent.session.mapper",
-        "com.helloai.core.agent.quality.mapper",
-        "com.helloai.core.task.mapper",
-        "com.helloai.core.task.workflow.mapper",
-        "com.helloai.core.review.mapper",
-        "com.helloai.core.system.mapper",
-        "com.helloai.core.planner.mapper",
-        "com.helloai.core.planner.memory.mapper"
-})
 @EnableScheduling
-@EnableAsync(proxyTargetClass = true)
 public class HelloAIApplication {
 
     public static void main(String[] args) {
-        // === §3.1 配套：禁用 CGLIB 类缓存 ===
-        // 该开关是 JVM 系统属性（非 Spring 配置项），**只能**从这里或命令行给：
-        //   - IDEA Run Configuration VM options：-Dcglib.cache.classes=true
-        //   - 命令行：java -Dcglib.cache.classes=true -jar helloai-start.jar
-        //   - Docker ENV：JAVA_TOOL_OPTIONS=-Dcglib.cache.classes=true
-        // 写在 application.yml 里不生效（Spring 不把配置项反射成系统属性），
-        // 2026-11-26 已删除原 yml 中的说明块，以免被当成"配置项存在"。
-        // false（默认）：每次启动重新生成代理类，多花 ~2s，但异常退出（kill -9 / OOM / 断电）
-        //   后不会残留损坏的 cglib 缓存。true：启动更快，但偶发 "Unable to load cache item"，
-        //   需先清 %TEMP%\cglib* 才能启动。
-        // 背景：spring-ai 1.x + spring-boot 3.4 + McpAuthFilterConfig CGLIB 增强。
-        // 详细参见项目 memory "Spring Boot CGLIB 缓存污染诊断与修复"。
-        String cglibCache = System.getProperty("cglib.cache.classes");
-        if (cglibCache == null) {
-            System.setProperty("cglib.cache.classes", "false");
-        }
+        // CGLIB 类缓存策略（JVM 系统属性，只能在这里或命令行给；写在 yml 里不生效）。
+        // 取值语义与背景见 CglibCachePolicy 类注释。
+        CglibCachePolicy.apply();
         SpringApplication.run(HelloAIApplication.class, args);
     }
 }
