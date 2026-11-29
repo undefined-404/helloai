@@ -16,7 +16,6 @@ import com.helloai.core.agent.mapper.AgentEventMapper;
 import com.helloai.core.agent.mapper.AgentExecutionRecordMapper;
 import com.helloai.core.agent.mapper.AgentInboxMapper;
 import com.helloai.core.agent.mapper.AgentMapper;
-import com.helloai.core.agent.mapper.BrowserSessionMapper;
 import com.helloai.core.agent.mapper.ConversationArchiveMapper;
 import com.helloai.core.agent.mapper.ConversationMessageMapper;
 import com.helloai.core.agent.mapper.TeamMemberMapper;
@@ -96,7 +95,6 @@ public class AgentServiceImpl extends ServiceImpl<AgentMapper, Agent> implements
     // D-1：task_id/sub_task_id/agent_id 语义列但无外键的漏删表，按域收口在此清理
     private final AgentEventMapper agentEventMapper;
     private final AgentSessionMapper agentSessionMapper;
-    private final BrowserSessionMapper browserSessionMapper;
     private final AgentQualityProfileMapper agentQualityProfileMapper;
     /** D-1：team_member（agent 域）按 agent 物理删除，删 Agent 时清团队花名册成员关系。 */
     private final TeamMemberMapper teamMemberMapper;
@@ -120,7 +118,6 @@ public class AgentServiceImpl extends ServiceImpl<AgentMapper, Agent> implements
                             ConversationMessageMapper conversationMessageMapper,
                             AgentEventMapper agentEventMapper,
                             AgentSessionMapper agentSessionMapper,
-                            BrowserSessionMapper browserSessionMapper,
                             AgentQualityProfileMapper agentQualityProfileMapper,
                             TeamMemberMapper teamMemberMapper,
                             AgentMcpServerService agentMcpServerService,
@@ -141,7 +138,6 @@ public class AgentServiceImpl extends ServiceImpl<AgentMapper, Agent> implements
         this.conversationMessageMapper = conversationMessageMapper;
         this.agentEventMapper = agentEventMapper;
         this.agentSessionMapper = agentSessionMapper;
-        this.browserSessionMapper = browserSessionMapper;
         this.agentQualityProfileMapper = agentQualityProfileMapper;
         this.teamMemberMapper = teamMemberMapper;
         this.agentMcpServerService = agentMcpServerService;
@@ -651,12 +647,11 @@ public class AgentServiceImpl extends ServiceImpl<AgentMapper, Agent> implements
         // （task_agent_member_agent_id_fkey），漏清会撞 FK → HTTP 500。
         // task 域表经端口收口（agent 域不得直捅 task.mapper）。
         taskTeamMemberPort.physicalDeleteByAgentId(agentId);
-        // D-1：以下 4 表带 agent_id 语义列但**无外键**，原 Agent 级联被静默漏删
-        // （全库孤儿实测：agent_event 91、agent_quality_profile 1；agent_session/browser_session 现网 0）。
+        // D-1：以下 3 表带 agent_id 语义列但**无外键**，原 Agent 级联被静默漏删
+        // （全库孤儿实测：agent_event 91、agent_quality_profile 1；agent_session 现网 0）。
         // 均须先于 agent 行删除。
         agentEventMapper.physicalDeleteByAgentId(agentId);
         agentSessionMapper.physicalDeleteByAgentId(agentId);
-        browserSessionMapper.physicalDeleteByAgentId(agentId);
         agentQualityProfileMapper.physicalDeleteByAgentId(agentId);
         // D-1：删 Agent 却仍留在团队花名册里语义错误 —— 清 team_member（agent 域，无外键）
         teamMemberMapper.physicalDeleteByAgentId(agentId);
@@ -762,12 +757,11 @@ public class AgentServiceImpl extends ServiceImpl<AgentMapper, Agent> implements
         total += agentExecutionRecordMapper.physicalDeleteByTaskId(taskId);
         total += conversationArchiveMapper.physicalDeleteByTaskId(taskId);
         total += conversationMessageMapper.physicalDeleteByTaskId(taskId);
-        // D-1：以下 5 表带 task_id/sub_task_id 语义列但**无外键**，原任务级联被静默漏删
-        // （全库孤儿实测：agent_event 211、agent_session 10、reward_log 2；activity_log/browser_session 现网 0）。
+        // D-1：以下 4 表带 task_id/sub_task_id 语义列但**无外键**，原任务级联被静默漏删
+        // （全库孤儿实测：agent_event 211、agent_session 10、reward_log 2；activity_log 现网 0）。
         // 均须在 sub_task 行删除之前执行（子查询依赖 sub_task）。
         total += agentEventMapper.physicalDeleteByTaskId(taskId);
         total += agentSessionMapper.physicalDeleteByTaskId(taskId);
-        total += browserSessionMapper.physicalDeleteByTaskId(taskId);
         total += rewardService.physicalDeleteByTask(taskId);
         total += activityLogService.physicalDeleteByTask(taskId);
         return total;

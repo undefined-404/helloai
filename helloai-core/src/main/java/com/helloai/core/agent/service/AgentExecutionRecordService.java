@@ -195,8 +195,8 @@ public interface AgentExecutionRecordService extends IService<AgentExecutionReco
      * 开启一次<b>外部</b>执行 attempt（直接落 {@code RUNNING}），幂等。
      *
      * <p><b>为什么要这个方法</b>：{@code agent_execution_record} 此前只由平台内 MQ 派发链
-     * （{@link #createPending} → {@link #markRunning}）写入，外部 Agent（CLI_CLIENT /
-     * WEB_BROWSER）认领后本地执行、平台侧无对应行 ⇒ 成本画像、执行审计、
+     * （{@link #createPending} → {@link #markRunning}）写入，外部 Agent（CLI_CLIENT）
+     * 认领后本地执行、平台侧无对应行 ⇒ 成本画像、执行审计、
      * 「同子任务是否仍有人在跑」三类判断对外部路径全部为空白。</p>
      *
      * <p><b>为什么直接 RUNNING 而不是 PENDING</b>：外部路径没有「命令投递 → 消费」两段，

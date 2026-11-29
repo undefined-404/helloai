@@ -16,7 +16,7 @@ import java.util.Map;
  * <p>决策矩阵（已拍板，见 {@code doc/design/Planner_Capability_Awareness.md} §1-D3）：
  * <ul>
  *   <li>全部 CLI_CLIENT（外部强执行者）→ COARSE；</li>
- *   <li>全部 API_KEY_LLM / WEB_BROWSER（内部兜底）→ FINE；</li>
+ *   <li>全部 API_KEY_LLM（内部兜底）→ FINE；</li>
  *   <li>混合（明确强弱并存）→ FINE（按弱者兜底，下限导向）；</li>
  *   <li>白名单为空（不限定）→ STANDARD（不确定执行者不默认细拆，保持现状）；</li>
  *   <li>difficulty=HIGH → 上移一档（COARSE→STANDARD→FINE），LOW/MEDIUM 不变。</li>
@@ -65,7 +65,7 @@ public final class PlannerGranularityResolver {
                 profile = "外部 AI Agent（CLI_CLIENT）";
             } else if (!hasStrong && hasWeak) {
                 base = PlannerGranularity.FINE;
-                profile = "内部 LLM 兜底（API_KEY_LLM / WEB_BROWSER）";
+                profile = "内部 LLM 兜底（API_KEY_LLM）";
             } else if (hasStrong && hasWeak) {
                 base = PlannerGranularity.FINE;
                 profile = "混合（外部 + 内部兜底）";

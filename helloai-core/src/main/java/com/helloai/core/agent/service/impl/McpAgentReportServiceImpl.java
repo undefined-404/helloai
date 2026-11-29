@@ -508,8 +508,8 @@ public class McpAgentReportServiceImpl implements McpAgentReportService {
      * {@code requiredBaseCapabilities} 引用边），越界项<b>丢弃并告警</b>，
      * 自定义技能仍放行（平台侧能力声明，与模型原生能力无关）。</p>
      *
-     * <p><b>作用域限定 {@code API_KEY_LLM}</b>：外部 Agent（{@code CLI_CLIENT} /
-     * {@code WEB_BROWSER}）的模型由其自身掌控，平台无从判其能力（与
+     * <p><b>作用域限定 {@code API_KEY_LLM}</b>：外部 Agent（{@code CLI_CLIENT}）
+     * 的模型由其自身掌控，平台无从判其能力（与
      * {@code agent.capabilities} 模态三键的同源口径一致）⇒ 只对内部 LLM 收口，
      * 不拦外部 Agent 的自报。</p>
      *

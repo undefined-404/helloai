@@ -53,7 +53,7 @@ public class ExternalAgentFailureTracker {
      * 被提前回退」。</p>
      *
      * <p>仅在 Agent.access_type = CLI_CLIENT 时生效；
-     * API_KEY_LLM / WEB_BROWSER 不参与 N11 闭环（被 SQL 条件直接跳过）。</p>
+     * API_KEY_LLM 不参与 N11 闭环（被 SQL 条件直接跳过）。</p>
      *
      * <p>使用 {@code REQUIRES_NEW} 事务：即便外层主链路事务回滚，失败计数也保留，
      * 避免"任务被回滚后 Agent 不再被计入失败"导致阈值永远触发不了。</p>

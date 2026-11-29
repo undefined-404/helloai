@@ -32,7 +32,7 @@ public record WorkbenchVO(AssistantProfileVO profile,
                                  long pendingManual) {
     }
 
-    /** 活跃 Agent 条目（名册 + 实时状态；内 = API_KEY_LLM，外 = CLI_CLIENT / WEB_BROWSER）。 */
+    /** 活跃 Agent 条目（名册 + 实时状态；内 = API_KEY_LLM，外 = CLI_CLIENT）。 */
     public record ActiveAgentVO(@JsonSerialize(using = ToStringSerializer.class) Long agentId,
                                 String name,
                                 boolean internal,

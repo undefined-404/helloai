@@ -12,7 +12,6 @@ import com.helloai.core.agent.mapper.AgentEventMapper;
 import com.helloai.core.agent.mapper.AgentExecutionRecordMapper;
 import com.helloai.core.agent.mapper.AgentInboxMapper;
 import com.helloai.core.agent.mapper.AgentMapper;
-import com.helloai.core.agent.mapper.BrowserSessionMapper;
 import com.helloai.core.agent.mapper.ConversationArchiveMapper;
 import com.helloai.core.agent.mapper.ConversationMessageMapper;
 import com.helloai.core.agent.mapper.TeamMemberMapper;
@@ -83,8 +82,6 @@ class AgentServiceTest {
     @Mock
     private AgentSessionMapper agentSessionMapper;
     @Mock
-    private BrowserSessionMapper browserSessionMapper;
-    @Mock
     private AgentQualityProfileMapper agentQualityProfileMapper;
     @Mock
     private TeamMemberMapper teamMemberMapper;
@@ -108,7 +105,7 @@ class AgentServiceTest {
         return spy(new AgentServiceImpl(subTaskStatsPort, subTaskCommandPort, taskTeamMemberPort, rewardService, activityLogService,
                 agentInboxMapper, agentDutyLeaseMapper,
                 agentExecutionRecordMapper, conversationArchiveMapper, conversationMessageMapper,
-                agentEventMapper, agentSessionMapper, browserSessionMapper, agentQualityProfileMapper,
+                agentEventMapper, agentSessionMapper, agentQualityProfileMapper,
                 teamMemberMapper,
                 agentMcpServerService, agentApiKeyCipher,
                 new AgentCredentialService(agentMapper, agentApiKeyCipher),
@@ -160,7 +157,7 @@ class AgentServiceTest {
     // ════════════════════════════════════════════════════════════
 
     @Test
-    @DisplayName("D-1 physicalDeleteTaskTrace：任务级联须清 agent_event/agent_session/browser_session/reward_log/activity_log")
+    @DisplayName("D-1 physicalDeleteTaskTrace：任务级联须清 agent_event/agent_session/reward_log/activity_log")
     void physicalDeleteTaskTraceShouldCleanLeakyTables() {
         AgentService service = newSpyService();
 
@@ -174,7 +171,6 @@ class AgentServiceTest {
         // D-1 新增（无外键、原级联静默漏删）
         verify(agentEventMapper).physicalDeleteByTaskId(9L);
         verify(agentSessionMapper).physicalDeleteByTaskId(9L);
-        verify(browserSessionMapper).physicalDeleteByTaskId(9L);
         verify(rewardService).physicalDeleteByTask(9L);
         verify(activityLogService).physicalDeleteByTask(9L);
     }
@@ -186,14 +182,14 @@ class AgentServiceTest {
 
         assertThat(service.physicalDeleteTaskTrace(null)).isZero();
 
-        verifyNoInteractions(agentEventMapper, agentSessionMapper, browserSessionMapper,
+        verifyNoInteractions(agentEventMapper, agentSessionMapper,
                 conversationMessageMapper, conversationArchiveMapper, agentInboxMapper);
         verify(rewardService, never()).physicalDeleteByTask(any());
         verify(activityLogService, never()).physicalDeleteByTask(any());
     }
 
     @Test
-    @DisplayName("D-1 deleteAgentCascade：Agent 级联须清 agent_event/agent_session/browser_session/agent_quality_profile")
+    @DisplayName("D-1 deleteAgentCascade：Agent 级联须清 agent_event/agent_session/agent_quality_profile")
     void deleteAgentCascadeShouldCleanLeakyTables() {
         AgentService service = newSpyService();
         ReflectionTestUtils.setField(service, "baseMapper", agentMapper);
@@ -212,7 +208,6 @@ class AgentServiceTest {
         // D-1 新增（无外键、原级联静默漏删）
         verify(agentEventMapper).physicalDeleteByAgentId(1L);
         verify(agentSessionMapper).physicalDeleteByAgentId(1L);
-        verify(browserSessionMapper).physicalDeleteByAgentId(1L);
         verify(agentQualityProfileMapper).physicalDeleteByAgentId(1L);
         // D-1：删 Agent 须清团队花名册成员关系（team_member 按 agent 计数归零）
         verify(teamMemberMapper).physicalDeleteByAgentId(1L);

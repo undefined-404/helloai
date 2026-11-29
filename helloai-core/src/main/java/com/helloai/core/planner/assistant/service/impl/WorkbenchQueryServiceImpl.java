@@ -35,7 +35,7 @@ import java.util.stream.Collectors;
  * {@link TaskService#listActiveTasksForOwner}（owner 宽松并入）；最近产物走
  * {@link MyArtifactsQueryService#conversationArtifacts}（会话单源）。
  * Agent 名册取自 {@link AgentService}（ACTIVE 的执行 / 复核角色），
- * 接入类型由同源回填（内 = API_KEY_LLM，外 = CLI_CLIENT / WEB_BROWSER），
+ * 接入类型由同源回填（内 = API_KEY_LLM，外 = CLI_CLIENT），
  * 每人的运行状态由 task 域负载（owner 宽松口径）推导。</p>
  */
 @Slf4j
@@ -125,7 +125,7 @@ public class WorkbenchQueryServiceImpl implements WorkbenchQueryService {
      * <ul>
      *   <li><b>内部 LLM</b>（{@code API_KEY_LLM}）：平台自持凭证，<b>常驻在线</b>，
      *       一律可见，空闲即「待命中」。不看心跳——它没有外部进程需要报活。</li>
-     *   <li><b>外部 Agent</b>（{@code CLI_CLIENT} / {@code WEB_BROWSER}）：必须
+     *   <li><b>外部 Agent</b>（{@code CLI_CLIENT}）：必须
      *       <b>心跳在线</b>（{@code ONLINE} / {@code IDLE}）才进列表；{@code OFFLINE} /
      *       {@code SLEEPING} / 未知一律不进候选，只汇总条数给前端提示「已隐藏 N 个」。</li>
      * </ul>

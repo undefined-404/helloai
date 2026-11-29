@@ -12,7 +12,13 @@ public class SubTaskStateMachine {
     private static final Map<SubTaskStatus, Set<SubTaskStatus>> TRANSITIONS = new EnumMap<>(SubTaskStatus.class);
 
     static {
-        TRANSITIONS.put(SubTaskStatus.PENDING,     Set.of(SubTaskStatus.ASSIGNED, SubTaskStatus.CANCELLED, SubTaskStatus.DEAD_LETTER));
+        // PENDING → BLOCKED：**派发前置未满足**（`GT-5`）。此前 PENDING 只能去 ASSIGNED /
+        // CANCELLED / DEAD_LETTER，于是「配置没配好导致派不出去」只能抛异常留在 PENDING，
+        // 表现为子任务永远 pending 而原因只在日志里——孤儿巡检会一遍遍把它捡起来重试
+        // （2026-11-27 实测：单个探针任务触发 32 次孤儿巡检）。
+        // 与 ASSIGNED → BLOCKED 的区别只在**谁发现的**：那个是执行方报的，这个是平台派发前判的。
+        // 回边 BLOCKED → PENDING 已存在，故人工补完配置后可放行重派。
+        TRANSITIONS.put(SubTaskStatus.PENDING,     Set.of(SubTaskStatus.ASSIGNED, SubTaskStatus.BLOCKED, SubTaskStatus.CANCELLED, SubTaskStatus.DEAD_LETTER));
         TRANSITIONS.put(SubTaskStatus.ASSIGNED,     Set.of(SubTaskStatus.IN_PROGRESS, SubTaskStatus.BLOCKED, SubTaskStatus.PENDING, SubTaskStatus.CANCELLED, SubTaskStatus.DEAD_LETTER));
         // PENDING 仅限租约过期回收路径（LeaseReconcilerTask）：Worker 崩溃后
         // 租约到期将任务退回分发链重派；人工/正常路径不允许把在执行的子任务打回 PENDING。

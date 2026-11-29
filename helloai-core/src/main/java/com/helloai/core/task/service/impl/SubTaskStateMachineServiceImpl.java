@@ -7,6 +7,7 @@ import com.helloai.common.config.WatchdogProperties;
 import com.helloai.common.constant.AgentEventType;
 import com.helloai.common.constant.AgentRole;
 import com.helloai.common.constant.ExecutionStatus;
+import com.helloai.common.constant.ManualInterventionReasons;
 import com.helloai.common.constant.RetryPolicy;
 import com.helloai.common.util.SubTaskRound;
 import com.helloai.common.constant.SubTaskStatus;
@@ -51,6 +52,9 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.time.OffsetDateTime;
 import java.util.HashMap;
 import java.util.List;
+import com.helloai.core.agent.runtime.git.StartFrom;
+import com.helloai.core.agent.runtime.git.StartFromRecorder;
+import com.helloai.core.agent.runtime.git.StartTrigger;
 import java.util.Map;
 import java.util.Set;
 
@@ -428,16 +432,45 @@ public class SubTaskStateMachineServiceImpl implements SubTaskStateMachineServic
         block(subTaskId, null, null);
     }
 
+    /**
+     * 标记阻塞（通用入口）。
+     *
+     * <p><b>不在这里推导 {@code blockedSource}</b>：本方法有多个来源——人工经 API 标记
+     * （{@code SubTaskController}）、超时任务（{@code SubTaskTimeoutTask}）、执行者自报
+     * （{@code ExecutionResultHandler} / {@code internal_report_blocked}）。它们全都可能
+     * 传 {@code reporterAgentId=null}，故「{@code null} ⇒ 派发前置阻塞」是错的推导：
+     * 会把人工与超时阻塞误标成 precheck，进而被自动重派巡检永久跳过（真机实证：
+     * 1 个夹具被标 precheck 后自动重派恒跳过）。</p>
+     *
+     * <p>因此本方法只按<b>有执行者</b>这一件事写 {@code executor}；调用方若确实在判派发前置，
+     * 必须走 {@link #block(Long, String, Long, String)} 显式声明。</p>
+     */
     @Transactional(rollbackFor = Exception.class)
     public void block(Long subTaskId, String reason, Long reporterAgentId) {
+        block(subTaskId, reason, reporterAgentId, null);
+    }
+
+    /**
+     * 标记阻塞（显式声明来源）。
+     *
+     * @param blockedSource 阻塞来源：{@link ManualInterventionReasons#BLOCKED_SOURCE_PRECHECK}
+     *                      表示「平台派发前判定的阻塞」（配置/声明不改就永不会成功）⇒ 自动重派巡检跳过；
+     *                      传 {@code null} 表示不声明（历史语义：不写该键，{@code isPrecheckBlocked}
+     *                      按非 precheck 处理，与 `GT-5` 之前的行为一致）。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void block(Long subTaskId, String reason, Long reporterAgentId, String blockedSource) {
         SubTask subTask = subTaskMapper.selectById(subTaskId);
         if (subTask == null) {
             throw new BizException("子任务不存在: " + subTaskId);
         }
+        // PENDING 也允许：`GT-5` 的派发前置校验发生在派发之前，此时子任务还没 ASSIGNED。
+        // 不加这一档的话，「配置没配好」只能抛异常留在 PENDING，孤儿巡检会反复重试。
         if (subTask.getStatus() != SubTaskStatus.IN_PROGRESS
                 && subTask.getStatus() != SubTaskStatus.ASSIGNED
-                && subTask.getStatus() != SubTaskStatus.REWORK) {
-            throw new BizException("只能对 IN_PROGRESS/ASSIGNED/REWORK 状态的子任务标记 BLOCKED");
+                && subTask.getStatus() != SubTaskStatus.REWORK
+                && subTask.getStatus() != SubTaskStatus.PENDING) {
+            throw new BizException("只能对 PENDING/ASSIGNED/IN_PROGRESS/REWORK 状态的子任务标记 BLOCKED");
         }
 
         Map<String, Object> patch = new HashMap<>();
@@ -447,21 +480,37 @@ public class SubTaskStateMachineServiceImpl implements SubTaskStateMachineServic
         if (reporterAgentId != null) {
             patch.put("blockedByAgentId", reporterAgentId);
         }
+        // ★阻塞来源（`GT-5`）：`SubTaskBlockedAutoRedispatchTask` 据此决定要不要自动重派。
+        // 「执行方报的阻塞」可能靠换人 / 重试缓解，值得自动拉起来；
+        // 「平台派发前判的阻塞」（git 开关没开、卷没配）重派一万次也是同一条错，
+        // 只会烧预算刷日志，必须等人工改配置。
+        // 显式入参优先；否则只有「有执行者」能确定是 executor；两者都不成立则不写
+        //（不写 ⇒ 读侧按非 precheck 处理 ⇒ 与 GT-5 之前完全一致，人工/超时阻塞仍可自动重派）。
+        String effectiveSource = blockedSource != null
+                ? blockedSource
+                : (reporterAgentId != null ? ManualInterventionReasons.BLOCKED_SOURCE_EXECUTOR : null);
+        if (effectiveSource != null) {
+            patch.put(ManualInterventionReasons.KEY_BLOCKED_SOURCE, effectiveSource);
+        }
         patch.put("blockedAt", OffsetDateTime.now().toString());
 
         changeStatus(subTaskId, SubTaskStatus.BLOCKED, null, patch);
 
         SubTask updated = subTaskMapper.selectById(subTaskId);
         if (updated != null) {
+            // ★事件语义必须与实际触发方一致（真机实证缺陷）：平台派发前置阻塞此前被记成
+            // 「EXECUTOR + source=agent_report」，而 agent_id 为空——角色说执行者、身份说没有，
+            // 前端时间线上就是一条看不出是谁报的阻塞。precheck 属系统判定，记 SYSTEM。
+            boolean precheck = ManualInterventionReasons.BLOCKED_SOURCE_PRECHECK.equals(effectiveSource);
             taskTimelineService.recordEvent(
                     updated.getTaskId(),
                     updated.getId(),
                     TimelineEventCode.SUB_TASK_REPORT_BLOCKED.code(),
-                    AgentRole.EXECUTOR,
+                    precheck ? AgentRole.SYSTEM : AgentRole.EXECUTOR,
                     reporterAgentId,
                     Map.of(
                             "reason", reason != null ? reason : "",
-                            "source", "agent_report"));
+                            "source", precheck ? "platform_precheck" : "agent_report"));
         }
     }
 
@@ -539,6 +588,26 @@ public class SubTaskStateMachineServiceImpl implements SubTaskStateMachineServic
 
     @Transactional(rollbackFor = Exception.class)
     public boolean rework(Long subTaskId, Long reworkAgentId) {
+        // 默认触发原因 = 审核驳回（自动核验 deny 走这条）：这版实现整体被否 ⇒ 起点 FRESH。
+        // ★人工经 API 直接调用的那条路径**不能**用这个默认值——它不知道人想「接着改」还是
+        //   「从基线重来」。故 SubTaskController 走下面的三参重载并显式传起点。
+        return rework(subTaskId, reworkAgentId, StartTrigger.REVIEW_REJECTED, null);
+    }
+
+    /**
+     * 返工（带触发原因与显式起点）。
+     *
+     * <p><b>为什么必须把「触发原因」作为入参而不是在方法内部推断</b>：起点策略
+     * （{@link StartPointPolicy}）的输入是原因，不是「rework 被调了」这个事实。
+     * 自动核验驳回（活儿干完但不合格）与租约超时（活儿没干完）都可能走到本方法，
+     * 两者应当拉到**不同基线**；在内部推断就只能靠「有没有 review 记录」之类的间接证据，
+     * 判错时<b>不报错</b>——只表现为「返工了但毛病还在」。</p>
+     *
+     * @param trigger  触发原因（决定起点映射）
+     * @param explicit 人裁定时的显式起点；机器触发传 {@code null}
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public boolean rework(Long subTaskId, Long reworkAgentId, StartTrigger trigger, StartFrom explicit) {
         SubTask subTask = subTaskMapper.selectById(subTaskId);
         if (subTask == null) {
             throw new BizException("子任务不存在: " + subTaskId);
@@ -557,6 +626,15 @@ public class SubTaskStateMachineServiceImpl implements SubTaskStateMachineServic
         subTask.setReworkCount(subTask.getReworkCount() != null ? subTask.getReworkCount() + 1 : 1);
         if (reworkAgentId != null) {
             subTask.setAssignedAgentId(reworkAgentId);
+        }
+        // ★GT-11 / GT-4 剩余动作③：把「本次起点」写进 sub_task.context.startFrom。
+        // 不写这一行的后果不是「少个字段」，而是**必然死锁**：下一次派发 attempt>=2 时
+        // GitDispatchPreparer 读不到该键 ⇒ START_POINT_UNDECIDED ⇒ 被 isPrecheckFailure
+        // 判为配置类阻塞（BLOCKED + blockedSource=precheck）⇒ 自动重派巡检永久跳过。
+        // record() 返回新 map（不就地改）：空 context 可能是 Map.of() 这类不可变实例。
+        Map<String, Object> withStart = StartFromRecorder.record(subTask.getContext(), trigger, explicit);
+        if (withStart != null) {
+            subTask.setContext(withStart);
         }
         subTaskMapper.updateById(subTask);
         // 返工换人同样实时入队（null = 原执行者继续，无需新增成员行）
@@ -578,6 +656,19 @@ public class SubTaskStateMachineServiceImpl implements SubTaskStateMachineServic
 
     @Transactional(rollbackFor = Exception.class)
     public void reworkFresh(Long subTaskId, Long reworkAgentId) {
+        // 默认起点 = FRESH：方法名本身就是「从基线重来」的语义（人工驳回改派后重新做一版）。
+        // ★需要「接着改」的人工返工应走 rework(..., MANUAL_REWORK, CONTINUE)，
+        //   而不是改这里——两档语义互斥，混用会让「返工」变成随机行为。
+        reworkFresh(subTaskId, reworkAgentId, StartFrom.FRESH);
+    }
+
+    /**
+     * 人工驳回重置（带显式起点）。
+     *
+     * @param startFrom 本次起点（{@code FRESH} = 从任务基线重来；{@code CONTINUE} = 在上一版上接着改）
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void reworkFresh(Long subTaskId, Long reworkAgentId, StartFrom startFrom) {
         SubTask subTask = subTaskMapper.selectById(subTaskId);
         if (subTask == null) {
             throw new BizException("子任务不存在: " + subTaskId);
@@ -612,6 +703,17 @@ public class SubTaskStateMachineServiceImpl implements SubTaskStateMachineServic
         Map<String, Object> ctx = new HashMap<>(subTask.getContext() != null ? subTask.getContext() : Map.of());
         if (ctx.remove("manualIntervention") != null) {
             subTask.setContext(ctx);
+        }
+        // ★GT-11：人工驳回必须显式声明起点（StartPointPolicy 对 MANUAL_REWORK 无默认值）。
+        // 这里的人已经通过「用哪个方法 / 传什么参数」表达了意图，本行只负责把它落到
+        // sub_task.context.startFrom——不落则下一次派发 attempt>=2 时判 START_POINT_UNDECIDED
+        // ⇒ BLOCKED(precheck) ⇒ 自动重派永久跳过（死锁）。
+        // ★依赖 record() 返回副本：上一行的 ctx 可能刚被 setContext 过，也可能仍是原对象；
+        //   用返回值统一收口，避免「改的是 A、落库的是 B」。
+        Map<String, Object> withStart =
+                StartFromRecorder.record(subTask.getContext(), StartTrigger.MANUAL_REWORK, startFrom);
+        if (withStart != null) {
+            subTask.setContext(withStart);
         }
         subTaskMapper.updateById(subTask);
         // 人工驳回改派同样实时入队（null = 原执行者继续，无需新增成员行）

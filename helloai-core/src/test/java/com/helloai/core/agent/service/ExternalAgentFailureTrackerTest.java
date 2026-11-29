@@ -281,11 +281,13 @@ class ExternalAgentFailureTrackerTest {
         }
 
         @Test
-        @DisplayName("WEB_BROWSER → false（无论计数）")
-        void shouldReturnFalseForWebBrowser() {
+        @DisplayName("accessType 为 null → false（无论计数）")
+        void shouldReturnFalseForNullAccessType() {
+            // WEB_BROWSER 退役后只剩两类枚举，故用 null 覆盖「非 CLI_CLIENT 一律不参与 N11」
+            // 的另一半分支 —— 判据是 access_type != CLI_CLIENT，与具体是哪种非 CLI 值无关。
             Agent a = new Agent();
             a.setId(1L);
-            a.setAccessType(AgentAccessType.WEB_BROWSER);
+            a.setAccessType(null);
             a.setConsecutiveFailureCount(99);
             assertThat(tracker.shouldFallback(a)).isFalse();
         }

@@ -52,7 +52,7 @@ public interface AgentMcpServerService extends IService<AgentMcpServer> {
      *       getSubTaskDetail / heartbeat / uploadArtifact / submitResult / reportBlocked /
      *       getAgentStatus / getDepsSummary / checkIn / checkOut）——它们依赖
      *       {@code McpAuthContext} 的 sessionId，进程内调用必然 401；</li>
-     *   <li>{@code CLI_CLIENT} / {@code WEB_BROWSER} / {@code null}：<b>原样返回</b>，
+     *   <li>{@code CLI_CLIENT} / {@code null}：<b>原样返回</b>，
      *       与 {@link #getEnabledTools(Long)} 逐字一致（外部 Agent 唯一在用链路，零回归）。</li>
      * </ul>
      *

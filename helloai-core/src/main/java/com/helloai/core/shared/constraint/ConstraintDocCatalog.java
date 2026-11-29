@@ -87,33 +87,104 @@ public class ConstraintDocCatalog {
     }
 
     /**
-     * 按 {@code ref} + {@code scope} 读取章节正文。
+     * 按 {@code ref} + {@code scope} 读取章节正文（<b>平台通道</b>：读 {@code docRoot} 下的文件）。
      *
      * <p>入参 {@code scope} 为空 / null = 整文档；非空 = 只取命中的章节。
      * 未登记 ref / scope、文件缺失、解析失败均返回不可用结果（不抛异常）。</p>
      */
     public ConstraintDocLoadResult load(String ref, List<String> scope) {
+        return load(ref, scope, null);
+    }
+
+    /**
+     * 按 {@code ref} + {@code scope} 读取章节正文，<b>优先从任务仓库读</b>（`GT-3` 的第一通道）。
+     *
+     * <h2>为什么仓库通道优先</h2>
+     * <p>{@code repoPath} 的语义是「规范随<b>仓库版本</b>一致」：代码任务的规范应当来自它自己仓库里
+     * 那一个版本的规范文档，而不是平台当前装的那一份。平台文档随部署更新，仓库文档随分支更新——
+     * 拿平台的新规范去审一个旧分支的代码，会得出「按新规这也不对」的结论，而那个分支当时根本没这条规则。</p>
+     *
+     * <h2>为什么仓库读不到要回落，而不是直接失败</h2>
+     * <p>回落是这条通道能被信任的前提：仓库里没有该文档（多数仓库没有）、{@code repoPath} 未登记、
+     * 章节标题在仓库版本里改了名——这三种都很常见。若一律失败，约束读取会从「能读到平台版」
+     * 退化成「读不到」，那是**功能倒退**而不是安全增强。故本方法的失败语义只有一条：
+     * <b>两条通道都读不到才 unavailable</b>。</p>
+     *
+     * <p>回落时结果里的 {@code source} 会如实标成 {@code platform}——让读的人知道自己拿到的是
+     * 「平台那一版」，而不是任务仓库那一版。这个差别在评审结论里是有意义的。</p>
+     *
+     * @param repoRoot 任务仓库根（{@code null} ⇒ 只走平台通道，行为与单参重载逐字一致）
+     */
+    public ConstraintDocLoadResult load(String ref, List<String> scope, Path repoRoot) {
         ConstraintDocEntry entry = find(ref);
         if (entry == null) {
             return ConstraintDocLoadResult.unavailable(ref, "未登记的约束文档 ref: " + ref);
         }
-        Path file = resolveFile(entry);
-        if (file == null || !Files.isReadable(file)) {
-            return ConstraintDocLoadResult.unavailable(ref,
-                    "约束文档文件不可读，请检查 HELLOAI_CONSTRAINT_DOC_ROOT 指向（期望 docRoot=" + docRoot + ", path=" + entry.path() + ")");
+        Path repoFile = resolveRepoFile(entry, repoRoot);
+        if (repoFile != null && Files.isReadable(repoFile)) {
+            ConstraintDocLoadResult fromRepo = read(entry, repoFile, scope, "repo");
+            if (!fromRepo.unavailable()) {
+                return fromRepo;
+            }
+            // 章节未命中 / 解析失败 ⇒ 回落平台版本（仓库版本文档可能改过标题）
+            log.debug("约束文档仓库通道未命中，回落平台通道: ref={}, repoPath={}, reason={}",
+                    ref, entry.repoPath(), fromRepo.reason());
         }
+        Path platformFile = resolveFile(entry);
+        if (platformFile == null || !Files.isReadable(platformFile)) {
+            return ConstraintDocLoadResult.unavailable(ref,
+                    "约束文档两处均不可读（repoRoot=" + repoRoot + ", repoPath=" + entry.repoPath()
+                            + ", docRoot=" + docRoot + ", path=" + entry.path() + "）");
+        }
+        return read(entry, platformFile, scope, "platform");
+    }
+
+    /**
+     * 统一的读 + 切分（两条通道共用），失败一律降级为 {@code unavailable}。
+     *
+     * @param source 通道标识（{@code repo} / {@code platform}），原样透出给调用方
+     */
+    private ConstraintDocLoadResult read(ConstraintDocEntry entry, Path file, List<String> scope,
+                                        String source) {
         try {
             List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
             List<LoadedSection> sections = cutSections(entry, lines, scope);
             if (sections.isEmpty()) {
-                return ConstraintDocLoadResult.unavailable(ref,
-                        "scope 未命中任何章节（可用章节: " + sectionIds(entry) + "）");
+                return ConstraintDocLoadResult.unavailable(entry.ref(),
+                        "scope 未命中任何章节（来源=" + source + "，可用章节: " + sectionIds(entry) + "）");
             }
-            return new ConstraintDocLoadResult(ref, entry.title(), sections, false, null);
+            return new ConstraintDocLoadResult(entry.ref(), entry.title(), sections, false, null, source);
         } catch (IOException e) {
-            log.warn("约束文档读取失败（fail-open 降级）: ref={}, path={}, err={}",
-                    ref, entry.path(), e.getMessage());
-            return ConstraintDocLoadResult.unavailable(ref, "约束文档读取失败: " + e.getMessage());
+            log.warn("约束文档读取失败（fail-open 降级）: ref={}, source={}, file={}, err={}",
+                    entry.ref(), source, file, e.getMessage());
+            return ConstraintDocLoadResult.unavailable(entry.ref(),
+                    "约束文档读取失败（来源=" + source + "）: " + e.getMessage());
+        }
+    }
+
+    /**
+     * 仓库通道的文件路径；未登记 {@code repoPath} / 未给仓库根 / 越界 ⇒ {@code null}。
+     *
+     * <p><b>必须做越界校验</b>：{@code repoPath} 虽然来自入库的 manifest（不是用户输入），
+     * 但它是「按仓库相对路径解析」的第一处落地点，将来若允许按任务声明扩展，这行校验就是
+     * 阻止 {@code ../../etc/passwd} 的唯一一道。校验放在这里而不是调用方，是因为调用方会忘。</p>
+     *
+     * <p><b>为什么是包内可见而非 private</b>：越界分支无法从 {@link #load} 的公开入参触发
+     * （{@code repoPath} 恒来自 classpath manifest，测试改不了它）——留 private 就只能靠
+     * 反射或「不测」。同包单测直连本方法是有意义的：它断言的正是「越界必须返回 null」这条
+     * 反例，而反例必须落在被禁的那条路径上。</p>
+     */
+    static Path resolveRepoFile(ConstraintDocEntry entry, Path repoRoot) {
+        if (repoRoot == null || entry.repoPath() == null || entry.repoPath().isBlank()) {
+            return null;
+        }
+        try {
+            Path base = repoRoot.normalize();
+            Path candidate = base.resolve(entry.repoPath()).normalize();
+            return candidate.startsWith(base) ? candidate : null;
+        } catch (Exception e) {
+            // 非法路径（Windows 保留字 / 盘符错乱等）⇒ 视为未登记，回落平台通道
+            return null;
         }
     }
 
@@ -249,16 +320,24 @@ public class ConstraintDocCatalog {
     ) {
     }
 
-    /** 读取结果（正常 / 不可用两态；unavailable 时 reason 说明降级原因）。 */
+    /**
+     * 读取结果（正常 / 不可用两态；unavailable 时 reason 说明降级原因）。
+     *
+     * @param source 正文来源通道：{@code repo}（任务仓库里的版本，`GT-3` 首选）/
+     *               {@code platform}（平台 docRoot 的版本，回落）；unavailable 时为 {@code null}。
+     *               <b>这个字段是给人看的判断依据</b>——「按仓库版规范」与「按平台版规范」
+     *               是两个不同的结论，光看章节正文分不出来。
+     */
     public record ConstraintDocLoadResult(
             String ref,
             String title,
             List<LoadedSection> sections,
             boolean unavailable,
-            String reason
+            String reason,
+            String source
     ) {
         public static ConstraintDocLoadResult unavailable(String ref, String reason) {
-            return new ConstraintDocLoadResult(ref, null, List.of(), true, reason);
+            return new ConstraintDocLoadResult(ref, null, List.of(), true, reason, null);
         }
     }
 

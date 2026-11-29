@@ -465,7 +465,7 @@ public class AgentSelector {
             return false;
         }
         try {
-            // API_KEY_LLM / WEB_BROWSER 列为"不需运行时心跳"，始终视为新鲜
+            // API_KEY_LLM 列为"不需运行时心跳"，始终视为新鲜
             AgentAccessType accessType = agent.getAccessType();
             if (accessType != null && !accessType.requiresRuntimeLiveness()) {
                 return true;
@@ -730,7 +730,6 @@ public class AgentSelector {
         return switch (agent.getAccessType()) {
             case CLI_CLIENT -> 3;
             case API_KEY_LLM -> 2;
-            case WEB_BROWSER -> 1;
         };
     }
 

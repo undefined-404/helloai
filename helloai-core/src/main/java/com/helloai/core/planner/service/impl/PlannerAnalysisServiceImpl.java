@@ -9,6 +9,7 @@ import com.helloai.common.constant.SubTaskStatus;
 import com.helloai.common.constant.TaskArchetype;
 import com.helloai.common.constant.TaskStatus;
 import com.helloai.common.constant.TimelineEventCode;
+import com.helloai.core.agent.runtime.git.GitRemoteBranchPreparer;
 import com.helloai.core.planner.entity.PlanDraft;
 import com.helloai.core.planner.mapper.PlanDraftMapper;
 import com.helloai.core.planner.policy.SemanticContractGate;
@@ -111,6 +112,21 @@ public class PlannerAnalysisServiceImpl implements PlannerAnalysisService {
     private final PlanDraftFindingsStore planDraftFindingsStore;
     /** `ADR-008` 草案期派生：建独立 Task `Y`（只依赖 task 域契约，不触碰 task.mapper/entity）。 */
     private final TaskDerivationService taskDerivationService;
+
+    /**
+     * `GT-7`：落「待建远端任务分支」意图（**纯本地写，零网络 IO**）。
+     *
+     * <p><b>★这里为什么不能直接建分支</b>：建分支是 fetch + push 的网络往返，本方法跑在
+     * `confirmPlan` 的<b>同步 HTTP 请求路径</b>上——用户点「确认草案」就要等它。
+     * `GT-7` 对此有明文「不得内联进 {@code confirmPlan}」，`ADR-008` §18.2 / §13.5④
+     * 也否掉了「git IO 混入单事务」。故这里只落意图，由
+     * {@code GitRemoteBranchPrepareTask} 异步兑现。</p>
+     *
+     * <p><b>反向的错法更隐蔽</b>：内联进来同样能让「远端有分支」这条验收判据通过，
+     * 代价只是确认变慢——不会报错，所以能长期存活。这正是必须靠这条注释与
+     * {@code GitDispatchPreparer#checkRemoteTaskBranch} 的「只读判据」共同守住的原因。</p>
+     */
+    private final GitRemoteBranchPreparer gitRemoteBranchPreparer;
 
     /**
      * 派生会话的关闭口（`V150`）：父任务「拒绝重拆」级联取消派生任务时，同步关闭其派生会话。
@@ -453,6 +469,18 @@ public class PlannerAnalysisServiceImpl implements PlannerAnalysisService {
         Long taskId = task.id();
         taskTimelineService.recordEvent(taskId, null, TimelineEventCode.TASK_PLAN_CONFIRMED.code(),
                 AgentRole.PLANNER, null, Map.of("subTaskCount", confirmed.size()));
+
+        // ★GT-7：落「待建远端任务分支」意图 —— **纯本地写，零网络 IO**。
+        //   必须在下面的派发循环之前：派发前置会读记账值决定「能否放行外部执行者」，
+        //   意图不落库则记账值永远不存在，外部 agent 任务会被永久缓办（看起来像「任务卡住了」）。
+        //   best-effort：失败不阻断确认——确认是用户显式动作；分支缺口由派发前置的
+        //   REMOTE_BRANCH_NOT_READY 拦住，不会让外部 agent 被派出去自建分叉分支。
+        try {
+            gitRemoteBranchPreparer.recordIntent(task.id());
+        } catch (Exception e) {
+            log.warn("落远端任务分支意图失败（确认继续，外部执行者派发会等分支就绪）: taskId={}, err={}",
+                    task.id(), e.getMessage());
+        }
 
         // 事务外触发自动分发（分发链内部有独立事务与事件），单条失败不阻断其余。
         // 确认草案是用户显式启动内循环的动作，不受 auto-assign-on-create

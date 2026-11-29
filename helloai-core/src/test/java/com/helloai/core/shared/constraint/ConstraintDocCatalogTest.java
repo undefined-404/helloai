@@ -31,10 +31,16 @@ class ConstraintDocCatalogTest {
                     + "# 6. Core 域依赖方向\n\n6A 依赖方向正文……\n";
 
     private ConstraintDocCatalog catalogWithDoc(String docContent) throws IOException {
-        Path doc = tempDir.resolve("doc/HelloAI_CODE_STYLE.md");
+        writeDoc(tempDir, docContent);
+        return new ConstraintDocCatalog(tempDir);
+    }
+
+    /** 把文档写到指定根下的 manifest {@code path}（{@code doc/HelloAI_CODE_STYLE.md}）位置。 */
+    private static Path writeDoc(Path root, String docContent) throws IOException {
+        Path doc = root.resolve("doc/HelloAI_CODE_STYLE.md");
         Files.createDirectories(doc.getParent());
         Files.writeString(doc, docContent);
-        return new ConstraintDocCatalog(tempDir);
+        return doc;
     }
 
     @Test
@@ -127,5 +133,119 @@ class ConstraintDocCatalogTest {
 
         assertThat(result.unavailable()).isTrue();
         assertThat(result.reason()).contains("不可读");
+    }
+
+    // ────────────────────────────────────────────────────────────
+    //  GT-3：仓库通道（repoPath）优先 + 回落平台通道 + source 如实标注
+    // ────────────────────────────────────────────────────────────
+
+    /** 仓库版文档：章节骨架与平台版一致，正文不同（用于断言「读到的是哪一版」）。 */
+    private static final String REPO_DOC =
+            "# HelloAI 代码开发规范\n\n序言……\n\n"
+                    + "# 5. Core 业务域结构\n\n5A 仓库版正文……\n\n"
+                    + "# 6. Core 域依赖方向\n\n6A 依赖方向正文……\n";
+
+    @Test
+    @DisplayName("GT-3 仓库通道优先：仓库有该文档时读仓库版正文，source=repo（不读平台版）")
+    void loadShouldPreferRepoChannel() throws IOException {
+        ConstraintDocCatalog catalog = catalogWithDoc(FAKE_DOC);
+        Path repoRoot = tempDir.resolve("ws/task-1/repo");
+        writeDoc(repoRoot, REPO_DOC);
+
+        ConstraintDocCatalog.ConstraintDocLoadResult result =
+                catalog.load("code-style", List.of("s5"), repoRoot);
+
+        assertThat(result.unavailable()).isFalse();
+        assertThat(result.source()).isEqualTo("repo");
+        assertThat(result.sections()).hasSize(1);
+        assertThat(result.sections().get(0).content())
+                .contains("5A 仓库版正文")
+                .doesNotContain("5A 域结构正文");
+    }
+
+    @Test
+    @DisplayName("GT-3 仓库无该文档：回落平台通道，source=platform（功能不倒退）")
+    void loadShouldFallBackWhenRepoDocMissing() throws IOException {
+        ConstraintDocCatalog catalog = catalogWithDoc(FAKE_DOC);
+        // 仓库根存在但里面没有 doc/HelloAI_CODE_STYLE.md
+        Path repoRoot = tempDir.resolve("ws/task-2/repo");
+        Files.createDirectories(repoRoot);
+
+        ConstraintDocCatalog.ConstraintDocLoadResult result =
+                catalog.load("code-style", List.of("s5"), repoRoot);
+
+        assertThat(result.unavailable()).isFalse();
+        assertThat(result.source()).isEqualTo("platform");
+        assertThat(result.sections().get(0).content()).contains("5A 域结构正文");
+    }
+
+    @Test
+    @DisplayName("GT-3 仓库版章节标题改名（scope 未命中）：回落平台通道，不判不可用")
+    void loadShouldFallBackWhenRepoSectionMissed() throws IOException {
+        ConstraintDocCatalog catalog = catalogWithDoc(FAKE_DOC);
+        Path repoRoot = tempDir.resolve("ws/task-3/repo");
+        // 仓库版本只有 s6 骨架 ⇒ 请求 s5 在仓库侧必然未命中
+        writeDoc(repoRoot, "# HelloAI 代码开发规范\n\n# 6. Core 域依赖方向\n\n6A 仓库版正文……\n");
+
+        ConstraintDocCatalog.ConstraintDocLoadResult result =
+                catalog.load("code-style", List.of("s5"), repoRoot);
+
+        assertThat(result.unavailable()).isFalse();
+        assertThat(result.source()).isEqualTo("platform");
+        assertThat(result.sections().get(0).content()).contains("5A 域结构正文");
+    }
+
+    @Test
+    @DisplayName("GT-3 两条通道都读不到才 unavailable（reason 同时列出两处路径）")
+    void loadShouldBeUnavailableWhenBothChannelsMiss() throws IOException {
+        ConstraintDocCatalog catalog = new ConstraintDocCatalog(tempDir);   // 平台侧无文档
+        Path repoRoot = tempDir.resolve("ws/task-4/repo");
+        Files.createDirectories(repoRoot);                                  // 仓库侧也无文档
+
+        ConstraintDocCatalog.ConstraintDocLoadResult result =
+                catalog.load("code-style", List.of("s5"), repoRoot);
+
+        assertThat(result.unavailable()).isTrue();
+        assertThat(result.source()).isNull();
+        assertThat(result.reason()).contains("两处均不可读").contains("repoPath=").contains("docRoot=");
+    }
+
+    @Test
+    @DisplayName("GT-3 未给仓库根（null）：只走平台通道，source=platform（与单参重载等价）")
+    void nullRepoRootShouldKeepPlatformChannel() throws IOException {
+        ConstraintDocCatalog catalog = catalogWithDoc(FAKE_DOC);
+
+        ConstraintDocCatalog.ConstraintDocLoadResult result =
+                catalog.load("code-style", List.of("s5"), null);
+
+        assertThat(result.unavailable()).isFalse();
+        assertThat(result.source()).isEqualTo("platform");
+    }
+
+    @Test
+    @DisplayName("GT-3 repoPath 越界：解析结果不在仓库根之下 ⇒ 返回 null（拒绝任意文件读取）")
+    void resolveRepoFileShouldRejectTraversal() {
+        Path repoRoot = tempDir.resolve("ws/task-5/repo");
+        ConstraintDocCatalog.ConstraintDocEntry escape = new ConstraintDocCatalog.ConstraintDocEntry(
+                "evil", "doc/x.md", "越界", "",
+                List.of(), null, "../../etc/passwd");
+
+        assertThat(ConstraintDocCatalog.resolveRepoFile(escape, repoRoot)).isNull();
+    }
+
+    @Test
+    @DisplayName("GT-3 repoPath 未登记 / 未给仓库根：返回 null（回落平台通道而不是抛异常）")
+    void resolveRepoFileShouldReturnNullWhenUnavailable() {
+        Path repoRoot = tempDir.resolve("ws/task-6/repo");
+        ConstraintDocCatalog.ConstraintDocEntry noRepoPath = new ConstraintDocCatalog.ConstraintDocEntry(
+                "code-style", "doc/HelloAI_CODE_STYLE.md", "HelloAI 代码开发规范", "", List.of());
+        ConstraintDocCatalog.ConstraintDocEntry withRepoPath = new ConstraintDocCatalog.ConstraintDocEntry(
+                "code-style", "doc/HelloAI_CODE_STYLE.md", "HelloAI 代码开发规范", "",
+                List.of(), null, "doc/HelloAI_CODE_STYLE.md");
+
+        assertThat(ConstraintDocCatalog.resolveRepoFile(noRepoPath, repoRoot)).isNull();
+        assertThat(ConstraintDocCatalog.resolveRepoFile(withRepoPath, null)).isNull();
+        assertThat(ConstraintDocCatalog.resolveRepoFile(withRepoPath, repoRoot))
+                .isEqualTo(repoRoot.resolve("doc/HelloAI_CODE_STYLE.md"));
     }
 }

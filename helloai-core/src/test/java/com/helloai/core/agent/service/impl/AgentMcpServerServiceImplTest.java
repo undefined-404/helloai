@@ -113,7 +113,7 @@ class AgentMcpServerServiceImplTest {
     }
 
     @Test
-    @DisplayName("CLI_CLIENT / WEB_BROWSER / null：与 getEnabledTools 逐字一致（外部链路零回归）")
+    @DisplayName("CLI_CLIENT / null：与 getEnabledTools 逐字一致（外部链路零回归）")
     void shouldReturnIdenticalToGetEnabledToolsForNonApiKeyLlm() {
         List<String> authorized = List.of(
                 "pullTasks", "ack", "claimSubTask", "startSubTask", "cancelSubTask", "getSubTaskDetail", "heartbeat",
@@ -125,8 +125,6 @@ class AgentMcpServerServiceImplTest {
 
         // ★外部 Agent（trae-excutor / TeleAgent-executor）为 CLI_CLIENT，14 工具注入必须逐字不变
         assertThat(service.getEnabledToolsForAccess(11L, AgentAccessType.CLI_CLIENT))
-                .containsExactlyElementsOf(baseline);
-        assertThat(service.getEnabledToolsForAccess(11L, AgentAccessType.WEB_BROWSER))
                 .containsExactlyElementsOf(baseline);
         assertThat(service.getEnabledToolsForAccess(11L, null))
                 .containsExactlyElementsOf(baseline);

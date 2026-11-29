@@ -62,8 +62,16 @@ public class TaskController {
     @SaCheckPermission("task:add")
     @PostMapping
     public R<Task> create(@Valid @RequestBody CreateTaskRequest req) {
+        // GT-5：context 是白名单键，不是自由透传。非法键整单拒绝而非静默丢弃——
+        // 静默丢弃会让调用方以为「仓库地址已写入」，直到派发时才报「未声明 context.repoUrl」。
+        List<String> illegalKeys = illegalContextKeys(req.getContext());
+        if (!illegalKeys.isEmpty()) {
+            return R.fail("context 含不允许写入的键: " + illegalKeys
+                    + "；本接口只接受 " + CreateTaskRequest.ALLOWED_CONTEXT_KEYS
+                    + "（其余键各有专门写方，直写会与拆解链 / 派发链抢写）");
+        }
         Task task = taskService.createTask(req.getTitle(), req.getDescription(), req.getSlaMinutes(),
-                req.getAgentPolicy(), req.getRequiredSkills(), req.getTaskArchetype());
+                req.getAgentPolicy(), req.getRequiredSkills(), req.getTaskArchetype(), req.getContext());
 
         // 修复: 创建任务后通知所有 PLANNER
         try {
@@ -162,6 +170,15 @@ public class TaskController {
     @SaCheckPermission("task:edit")
     @PutMapping("/updateById/{id}")
     public R<Task> update(@PathVariable("id") Long id, @RequestBody CreateTaskRequest req) {
+        // GT-5：更新路径刻意不支持改 context。改了 repoUrl 意味着「已克隆的仓库要换」——
+        // 旧仓库目录、已建的执行者分支、已落库的 gitDispatch 全都属旧地址，
+        // 换地址的正确处置（是否保留旧分支、已提交的代码怎么办）尚未定义，
+        // 静默改掉只会让审计去读一份地址与声明不符的仓库。显式拒绝好过假装成功。
+        if (req.getContext() != null && !req.getContext().isEmpty()) {
+            return R.fail("当前不支持通过更新接口修改 context（含仓库声明）："
+                    + "已克隆的仓库与已建的执行者分支都绑定在原地址上，换地址的处置尚未定义。"
+                    + "如需改仓库，请新建任务。");
+        }
         Task task = taskService.updateTask(id, req.getTitle(), req.getDescription(), req.getSlaMinutes(),
                 req.getAgentPolicy(), req.getRequiredSkills(), req.getTaskArchetype());
         if (task == null) return R.fail("任务不存在");
@@ -370,6 +387,24 @@ public class TaskController {
             return R.fail("请输入任务标题以确认删除");
         }
         return R.ok(toRelatedCounts(taskService.deleteTaskCascade(id, confirmTitle)));
+    }
+
+    /**
+     * 挑出 {@code context} 里不在白名单内的键（`GT-5`）。
+     *
+     * <p><b>为什么返回列表而不是第一个非法键</b>：调用方一次写错多个键时，逐个报错要试多轮；
+     * 一次列全才能一次改完。</p>
+     *
+     * <p><b>为什么 null 键也算非法</b>：JSON 的 {@code "": {...}} 会被反序列化成空串键，
+     * 落进 {@code context} 后既取不到也用不上，且会让「context 到底有哪些键」不可枚举。</p>
+     */
+    private static List<String> illegalContextKeys(Map<String, Object> context) {
+        if (context == null || context.isEmpty()) {
+            return List.of();
+        }
+        return context.keySet().stream()
+                .filter(key -> key == null || !CreateTaskRequest.ALLOWED_CONTEXT_KEYS.contains(key))
+                .toList();
     }
 
     private TaskRelatedCounts toRelatedCounts(Map<String, Object> counts) {

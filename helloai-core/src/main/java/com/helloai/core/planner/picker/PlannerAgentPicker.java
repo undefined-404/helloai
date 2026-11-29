@@ -39,7 +39,7 @@ import java.util.List;
  *       且有启用态托管凭证；权重一致，优先空闲（in-progress 子任务数最少者）。</li>
  * </ul>
  *
- * <p>外部 Agent（CLI_CLIENT / WEB_BROWSER）走收件箱异步链路，无同步应答桥，
+ * <p>外部 Agent（CLI_CLIENT）走收件箱异步链路，无同步应答桥，
  * 暂不支持担任对话澄清 Planner——{@link #listOptions()} 中展示但标记不可选。</p>
  */
 @Slf4j

@@ -4,6 +4,7 @@ import com.helloai.core.agent.runtime.sandbox.SandboxArtifact;
 import com.helloai.core.agent.runtime.sandbox.SandboxExecutionService;
 import com.helloai.core.agent.runtime.sandbox.SandboxRuntime;
 import com.helloai.core.agent.runtime.sandbox.WorkspaceEntry;
+import com.helloai.core.agent.runtime.sandbox.WorkspaceLayout;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
@@ -91,6 +92,12 @@ public class DeliverableReader {
      *
      * <p>目录项一律跳过；修改时间未知（{@code null}）按最早处理，不与已知时间竞争。</p>
      *
+     * <p><b>仓库子树一律不参与</b>（`GT-2`）：克隆下来的仓库挂在
+     * {@code /workspace/repo}，其 {@code README.md} / {@code CLAUDE.md} 是<b>上游代码库自带的</b>
+     * 文件，不是本轮产出。列目录深度是 2，正好看得见 {@code /workspace/repo/README.md}
+     * ——不排除的话，一个代码任务会被判定成「交付物 = 那个仓库的 README」，
+     * 而且内容完全合法（一份像模像样的 README），从结果上看不出任何异常。</p>
+     *
      * @param entries 目录条目（可 null）
      * @return 选中的条目；无候选 ⇒ {@code null}
      */
@@ -104,6 +111,9 @@ public class DeliverableReader {
             if (entry == null || entry.path() == null || entry.directory()) {
                 continue;
             }
+            if (inRepoSubtree(entry.path())) {
+                continue;
+            }
             if (entry.path().endsWith(MARKDOWN_SUFFIX)
                     && isLater(entry.modifiedAt(), latestMarkdown)) {
                 latestMarkdown = entry;
@@ -114,6 +124,30 @@ public class DeliverableReader {
             }
         }
         return latestMarkdown != null ? latestMarkdown : largest;
+    }
+
+    /**
+     * 是否落在「仓库子树」里（`GT-2` 平台仓 / `GT-8` 丙形态执行方 clone）。
+     *
+     * <p><b>判据用路径分段</b>而不是 {@code contains("/repo/")}：后者会把
+     * {@code /workspace/my-repo/x.md} 或 {@code /workspace/x/repo/y.md} 一起误杀，
+     * 而模型自己建的 {@code repo} 同名目录（不在工作区根下）恰恰是本轮真实产出。</p>
+     *
+     * <p><b>为什么要连 {@code exec/} 一起排</b>：丙形态下每个子任务的执行方 clone 落在
+     * {@code /workspace/exec/s{id}/repo}，那里面同样有上游代码库自带的 {@code README.md}。
+     * 只排 {@code /workspace/repo} 会让「两个子任务各自的 README」成为候选——而它们<b>更新</b>
+     * （刚 clone 出来），mtime 判据会稳定选中它们。排除要落在<b>整棵 {@code exec/} 子树</b>上，
+     * 不能只排到 {@code exec/s{id}/repo} 这一层：执行方还可能在自己的工作区旁留下临时文件。</p>
+     */
+    private static boolean inRepoSubtree(String path) {
+        return underWorkspace(path, WorkspaceLayout.REPO_LEAF)
+                || underWorkspace(path, WorkspaceLayout.EXEC_LEAF);
+    }
+
+    /** 是否等于或位于 {@code /workspace/{leaf}} 之下（按路径分段，不按子串）。 */
+    private static boolean underWorkspace(String path, String leaf) {
+        String root = SandboxRuntime.WORKSPACE_DIR + "/" + leaf;
+        return path.startsWith(root + "/") || path.equals(root);
     }
 
     private static boolean isLater(OffsetDateTime candidate, WorkspaceEntry current) {

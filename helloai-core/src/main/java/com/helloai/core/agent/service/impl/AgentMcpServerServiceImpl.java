@@ -339,7 +339,7 @@ public class AgentMcpServerServiceImpl extends ServiceImpl<AgentMcpServerMapper,
      * 无 MCP 会话上下文（{@code McpAuthContext} 无 sessionId），调用外部 MCP 会话工具
      * （{@link #MCP_SESSION_TOOLS}）100% 401（L3 P1-1 已修）。故为其返回
      * <b>内部授权集</b>——与平台实际可用工具求交（保留已授权 / 已注册的内部与 contributor 工具），
-     * 而非返回被剥空后的空集。其余接入类型（{@code CLI_CLIENT} / {@code WEB_BROWSER} / {@code null}）
+     * 而非返回被剥空后的空集。其余接入类型（{@code CLI_CLIENT} / {@code null}）
      * <b>原样返回</b>，与 {@link #getEnabledTools(Long)} <b>逐字一致</b>（外部链路零回归）。</p>
      *
      * <p><b>REF-1.3b 边界：{@link #CRITICAL_TOOLS} 刻意<b>不</b>并入内部集。</b>

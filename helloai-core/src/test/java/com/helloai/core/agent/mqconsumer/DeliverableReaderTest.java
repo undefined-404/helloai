@@ -59,6 +59,70 @@ class DeliverableReaderTest {
     }
 
     @Test
+    @DisplayName("pick：克隆仓库子树里的 .md 不参与挑选（GT-2，防 README 被误当交付物）")
+    void pickShouldIgnoreRepoSubtree() {
+        OffsetDateTime base = OffsetDateTime.parse("2026-11-27T10:00:00Z");
+        // 仓库自带的 README 比本轮草稿更新 —— 不排除的话它会被选中
+        WorkspaceEntry repoReadme = new WorkspaceEntry("/workspace/repo/README.md", 4_000L,
+                base.plusHours(2), "file");
+        WorkspaceEntry repoNested = new WorkspaceEntry("/workspace/repo/docs/guide.md", 9_000L,
+                base.plusHours(3), "file");
+        WorkspaceEntry draft = new WorkspaceEntry("/workspace/draft.md", 800L, base, "file");
+
+        assertThat(DeliverableReader.pick(List.of(repoReadme, repoNested, draft))).isEqualTo(draft);
+    }
+
+    @Test
+    @DisplayName("pick：只有 repo 子树有 .md ⇒ 不选它，退回体积兜底的同级文件")
+    void repoSubtreeOnlyShouldFallThroughToLargest() {
+        WorkspaceEntry repoReadme = new WorkspaceEntry("/workspace/repo/README.md", 4_000L, null, "file");
+        WorkspaceEntry sibling = new WorkspaceEntry("/workspace/report.html", 900L, null, "file");
+
+        assertThat(DeliverableReader.pick(List.of(repoReadme, sibling))).isEqualTo(sibling);
+        assertThat(DeliverableReader.pick(List.of(repoReadme))).isNull();
+    }
+
+    @Test
+    @DisplayName("pick：名字里含 repo 但不在工作区根下的同名目录，仍参与挑选（不能按子串排除）")
+    void repoLikeNamesOutsideRootStayEligible() {
+        OffsetDateTime base = OffsetDateTime.parse("2026-11-27T10:00:00Z");
+        WorkspaceEntry myRepo = new WorkspaceEntry("/workspace/my-repo/notes.md", 700L, base, "file");
+        WorkspaceEntry innerRepo = new WorkspaceEntry("/workspace/out/repo/notes.md", 700L,
+                base.plusMinutes(1), "file");
+
+        assertThat(DeliverableReader.pick(List.of(myRepo))).isEqualTo(myRepo);
+        assertThat(DeliverableReader.pick(List.of(innerRepo))).isEqualTo(innerRepo);
+    }
+
+    @Test
+    @DisplayName("pick：执行方独立 clone 子树（GT-8 丙形态 exec/s*/repo）里的 .md 也不参与挑选")
+    void pickShouldIgnoreExecutorCloneSubtree() {
+        OffsetDateTime base = OffsetDateTime.parse("2026-11-27T10:00:00Z");
+        // 执行方 clone 是刚建出来的，mtime 必然比草稿新 —— 不排除的话它稳定胜出
+        WorkspaceEntry execReadme = new WorkspaceEntry("/workspace/exec/s501/repo/README.md", 5_000L,
+                base.plusHours(4), "file");
+        WorkspaceEntry execNested = new WorkspaceEntry("/workspace/exec/s501/repo/docs/x.md", 7_000L,
+                base.plusHours(5), "file");
+        WorkspaceEntry draft = new WorkspaceEntry("/workspace/draft.md", 700L, base, "file");
+
+        assertThat(DeliverableReader.pick(List.of(execReadme, execNested, draft))).isEqualTo(draft);
+        // 只有 exec 子树有 .md ⇒ 不选它（退回体积兜底也拿不到就把 null 交出去）
+        assertThat(DeliverableReader.pick(List.of(execReadme, execNested))).isNull();
+    }
+
+    @Test
+    @DisplayName("pick：名字像 exec 但不在工作区根下的目录仍参与挑选（与 repo 同一口径，不能按子串排）")
+    void execLikeNamesOutsideRootStayEligible() {
+        OffsetDateTime base = OffsetDateTime.parse("2026-11-27T10:00:00Z");
+        WorkspaceEntry myExec = new WorkspaceEntry("/workspace/my-exec/notes.md", 700L, base, "file");
+        WorkspaceEntry innerExec = new WorkspaceEntry("/workspace/out/exec/notes.md", 700L,
+                base.plusMinutes(1), "file");
+
+        assertThat(DeliverableReader.pick(List.of(myExec))).isEqualTo(myExec);
+        assertThat(DeliverableReader.pick(List.of(innerExec))).isEqualTo(innerExec);
+    }
+
+    @Test
     @DisplayName("pick：空列表 / null / 全是目录与碎片 ⇒ null（保守，不乱猜）")
     void pickShouldReturnNullWithoutCandidates() {
         assertThat(DeliverableReader.pick(null)).isNull();

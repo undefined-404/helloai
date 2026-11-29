@@ -129,6 +129,10 @@ class PlannerAnalysisServiceTest {
     @Mock
     private com.helloai.core.planner.service.RequirementConversationService conversationService;
 
+    /** `GT-7`：`confirmPlan` 落「待建远端分支」意图（同步侧零网络 IO，真正建分支在 job 里）。 */
+    @Mock
+    private com.helloai.core.agent.runtime.git.GitRemoteBranchPreparer gitRemoteBranchPreparer;
+
     /** 用真实实例（而非 Mock）：payload 形状与「写/清同源」正是被测语义。 */
     private PlanGateRunner planGateRunner;
 
@@ -173,7 +177,10 @@ class PlannerAnalysisServiceTest {
                 taskTimelineService, planGateRunner, semanticContractGate,
                 subTaskDispatchService, taskRunningSpecService,
                 plannerDecomposeProperties, planAttemptService, planDraftRoundService, planDraftMapper,
-                planDraftService, planDraftFindingsStore, taskDerivationService, conversationService);
+                planDraftService, planDraftFindingsStore, taskDerivationService,
+                // GT-7：确认计划后落「待建远端分支」意图（桩，不测建分支本体）
+                // 注意位置：GitRemoteBranchPreparer 在 RequirementConversationService 之前
+                gitRemoteBranchPreparer, conversationService);
 
         lenient().when(subTaskService.countByTaskIdExcludingStatus(anyLong(), any())).thenReturn(0L);
         lenient().when(subTaskService.countByTaskIdAndStatus(anyLong(), any())).thenReturn(0L);

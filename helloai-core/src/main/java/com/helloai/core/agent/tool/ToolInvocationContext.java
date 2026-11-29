@@ -50,11 +50,16 @@ public final class ToolInvocationContext {
     private static final String PARAM_AGENT_ID = "agentId";
 
     /**
-     * 平台注入字段名（{@code taskId}）——**预留通路，当前零消费方**（审计确认）。
+     * 平台注入字段名（{@code taskId}）。
      *
-     * <p>全仓无任何内部工具声明 {@code @ToolParam(…) Long taskId}，故正常路径下
-     * {@link #inject} 的 schema 门控恒为 false、本常量不被写入。保留理由与移除代价见
-     * {@link #inject} 方法体内的同点注释。</p>
+     * <p><b>消费方（`GT-3` 起）</b>：{@code GitAuditTools} 的 {@code internal_git_status} /
+     * {@code internal_git_diff} 声明了 {@code @ToolParam(required = false) Long taskId}，
+     * 任务是「按任务 ID 定位宿主工作区目录」。此前该支长期零消费方、仅靠预留理由保留——
+     * 保留是对的：它避免了「新工具声明了 taskId 却拿不到值」这类<b>静默失败</b>。</p>
+     *
+     * <p><b>工具侧仍不得采信入参</b>：注入是<b>覆盖</b>模型所给值；工具方法内一律读
+     * {@link #currentTaskId()} / {@link Ids#taskId()}，不要用形参兜底——用形参等于允许模型
+     * 指定「去读哪个任务的仓库」。</p>
      */
     private static final String PARAM_TASK_ID = "taskId";
 
@@ -316,10 +321,11 @@ public final class ToolInvocationContext {
     /**
      * 把平台标识注入内部工具的调用参数（两道门控见类 javadoc）。
      *
-     * <p><b>三支的消费现状（审计）</b>：{@code agentId} / {@code subTaskId} 各有多个
-     * 内部工具以 {@code @ToolParam} 声明，属<b>在用</b>；{@code taskId}<b>零消费方</b>，属<b>预留</b>
-     * ——它的实际去向是 {@link #currentTaskId()} 的 ThreadLocal 直读（任务级工作区句柄）。
-     * 保留该支的理由（而非删除）见方法体内同点注释，核心是「不为『ID 只能带外注入』开例外」。</p>
+     * <p><b>三支的消费现状</b>：{@code agentId} / {@code subTaskId} 各有多个内部工具以
+     * {@code @ToolParam} 声明，属<b>在用</b>；{@code taskId} 自 `GT-3` 起也有消费方
+     * （{@code GitAuditTools} 的两个工具），同时在 {@link #currentTaskId()} 上仍有一条
+     * <b>不经参数</b>的直读通路（任务级工作区句柄）。两条通路不是二选一：注入让工具形参拿到
+     * 真实值，直读让「不在参数面」的代码也能拿到——工具方法内只应使用后者。</p>
      *
      * @param toolName      工具名（非 {@link #INTERNAL_TOOL_PREFIX} 前缀则<b>原样返回</b>）
      * @param inputSchema   工具自身的输入 schema（JSON 字符串，取自
@@ -338,28 +344,14 @@ public final class ToolInvocationContext {
         if (ids.agentId() != null && declares(inputSchema, PARAM_AGENT_ID)) {
             node.put(PARAM_AGENT_ID, ids.agentId());
         }
-        // taskId：预留通路，当前零消费方（审计确认）。
-        // 现状：没有任何内部工具声明 `@ToolParam(…) Long taskId`，且内部工具的 inputSchema
-        // 正常可达（取自 ToolCallback.getToolDefinition()），故 declares() 恒为 false，本分支
-        // 在正常路径上不生效（唯一的例外是 schema 取不到时的 fail-open 放行，此时多写的键
-        // 会被 spring-ai 按参数名取参忽略）。单测 ToolInvocationContextTest#taskIdShouldFollowSchemaGating
-        // 用**合成 schema** 覆盖本分支，不代表存在真实消费方。
+        // taskId：`GT-3` 起有真实消费方（GitAuditTools 的两个工具声明了 @ToolParam taskId），
+        // 故 schema 门控在此路径上不再恒为 false。写作位置不变，仍受 declares() 约束——
+        // 未声明该字段的工具逐字不会多出键（含 schema 取不到时的 fail-open 放行，那时多写的键
+        // 会被 spring-ai 按参数名取参忽略）。
         //
-        // 为什么不删——taskId 的真实用途本就「不经参数」：
-        //   1) 绑定与读取自成一条通路：RuntimeTurnExecutor.bind(…, taskId, …) →
-        //      currentTaskId() → SandboxRuntimeAdapter#toRef 构造任务级工作区句柄
-        //      （`SL-8`：执行链已知道 taskId，就省掉热路径上每轮一次 SubTaskQueries 查库）。
-        //      本分支只是同一条契约在「工具参数面」上的出口，不是 taskId 的唯一去向。
-        //   2) 三支与 Ids 的三字段、bind(...) 的三个重载一一对应；只删一支，等于在
-        //      「ID 只能带外注入、不能由模型自报」上开一个例外，读者会据此认定「taskId 永不
-        //      作为工具参数」。将来新增任务级内部工具（如任务级产物清单 / 任务级台账汇总）
-        //      按既有惯例声明 `@ToolParam(required = false) Long taskId`（描述「平台自动注入，
-        //      无需填写」）时，模型只会传 null 或幻觉值，且是**静默失败**——正是本类要消除的
-        //      缺陷类型。而 fails-loud 在这里不成立：该惯例下参数本身就允许缺省。
-        //   3) 留存成本仅 3 行 + 1 常量，且 schema 门控保证「无声明即不写」，不会误伤任何工具。
-        //
-        // 反过来说，若将来确定 taskId 永不进入参数面，应连同 Ids#taskId() 与 currentTaskId()
-        // 一起收口，而不是只删这一段——只删注入会让「已绑定但不注入」变成无声的半套语义。
+        // ★工具侧纪律（本次同批写进 GitAuditTools）：只读 currentTaskId()，不用形参兜底。
+        // 注入值覆盖模型所给值，所以「用形参」在本路径上等价于「采信模型」，那会让模型得以
+        // 指定去读哪个任务的仓库。
         if (ids.taskId() != null && declares(inputSchema, PARAM_TASK_ID)) {
             node.put(PARAM_TASK_ID, ids.taskId());
         }

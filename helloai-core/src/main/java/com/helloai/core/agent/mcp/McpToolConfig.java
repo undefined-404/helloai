@@ -2,6 +2,7 @@ package com.helloai.core.agent.mcp;
 
 import com.helloai.core.agent.runtime.tool.InternalLlmExecutorTools;
 import com.helloai.core.agent.tool.InternalToolCallbacks;
+import com.helloai.core.agent.runtime.git.GitAuditTools;
 import com.helloai.core.agent.tool.ToolCallbackContributor;
 import lombok.RequiredArgsConstructor;
 import org.springframework.ai.tool.ToolCallback;
@@ -59,6 +60,8 @@ public class McpToolConfig {
     private final McpMcpServer mcpMcpServer;
     /** REF-8.1：内部 LLM 进程内工具通道（读型 + 受控交付登记，internal_ 前缀，无 session 依赖）。 */
     private final InternalLlmExecutorTools internalLlmExecutorTools;
+    /** `GT-3`：执行器 git 审计工具（平台侧 JGit 读工作区；与上面一组依赖完全不同，故独立成类）。 */
+    private final GitAuditTools gitAuditTools;
     /** 平台内置工具贡献（各域 +@Tool 实例；空列表时不影响既有 MCP 工具注册）。 */
     private final List<ToolCallbackContributor> toolContributors;
 
@@ -90,11 +93,17 @@ public class McpToolConfig {
      * <p>类型为 {@link InternalToolCallbacks}（<b>不是</b> {@link ToolCallbackProvider}），
      * 故不被 spring-ai MCP Server 自动配置收集 ⇒ 不进对外 {@code tools/list}；
      * 运行时经 {@link InternalToolCallbacks#union} 与对外面合成唯一目录消费。</p>
+     *
+     * <p><b>为什么 {@code toolObjects} 收两个实例</b>（`GT-3`）：{@code internal_git_status} /
+     * {@code internal_git_diff} 与其余内部工具的依赖完全不同（要 JGit 与工作区根配置，不要业务服务），
+     * 且 {@link InternalLlmExecutorTools} 已超 CODE_STYLE §9 的 1000 行阈值。二者都经同一个
+     * {@code MethodToolCallbackProvider} 装配，<b>不新增第二个 provider Bean</b>——
+     * 那会让 spring-ai MCP Server 自动配置出现多 provider 冲突（本类头注已记该约束）。</p>
      */
     @Bean
     public InternalToolCallbacks internalToolCallbacks() {
         ToolCallback[] internal = MethodToolCallbackProvider.builder()
-                .toolObjects(internalLlmExecutorTools)
+                .toolObjects(internalLlmExecutorTools, gitAuditTools)
                 .build()
                 .getToolCallbacks();
         return new InternalToolCallbacks(internal);

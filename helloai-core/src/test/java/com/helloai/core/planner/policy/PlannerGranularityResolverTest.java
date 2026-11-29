@@ -5,6 +5,7 @@ import com.helloai.core.task.policy.TaskAgentPolicy;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -51,12 +52,16 @@ class PlannerGranularityResolverTest {
     }
 
     @Test
-    @DisplayName("全部 WEB_BROWSER（网页兜底，非 CLI）→ FINE")
-    void webBrowserResolvesFine() {
+    @DisplayName("白名单非空但类型画像缺失（全 null）→ STANDARD（保守不细拆）")
+    void unknownAccessTypesResolveStandard() {
+        // WEB_BROWSER 退役后「非 CLI 即弱」这半个分支只剩 API_KEY_LLM 一条样本
+        // （已由上一条覆盖），故此处改守更易回归的边界：白名单给了 id，但类型画像
+        // 取不到（Agent 已删 / 异常）时，不得当成「弱执行者」默认细拆。
         Map<String, Object> policy = TaskAgentPolicy.build(null, List.of(1L), null, null, null);
         PlannerGranularityResolver.GranularityDecision d =
-                PlannerGranularityResolver.resolve(policy, List.of(AgentAccessType.WEB_BROWSER));
-        assertThat(d.granularity()).isEqualTo(PlannerGranularity.FINE);
+                PlannerGranularityResolver.resolve(policy, Arrays.asList((AgentAccessType) null));
+        assertThat(d.granularity()).isEqualTo(PlannerGranularity.STANDARD);
+        assertThat(d.profile()).contains("画像缺失");
     }
 
     @Test

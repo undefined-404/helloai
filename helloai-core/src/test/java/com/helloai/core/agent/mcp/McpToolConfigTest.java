@@ -1,5 +1,6 @@
 package com.helloai.core.agent.mcp;
 
+import com.helloai.core.agent.runtime.git.GitAuditTools;
 import com.helloai.core.agent.runtime.sandbox.SandboxExecutionToolContributor;
 import com.helloai.core.agent.runtime.tool.InternalLlmExecutorTools;
 import com.helloai.core.agent.service.McpToolService;
@@ -48,6 +49,14 @@ class McpToolConfigTest {
     /** mock 的 InternalLlmExecutorTools：反射扫描会扫到父类全部 @Tool（internal_* 9 个）——正好验证「内部面独立承载」。 */
     private final InternalLlmExecutorTools internalTools = mock(InternalLlmExecutorTools.class);
 
+    /**
+     * `GT-3` 的 git 审计工具（{@code internal_git_status} / {@code internal_git_diff}）。
+     *
+     * <p>用 mock 而非真实实例：本组用例断言的是「对外面/内部面怎么分」，git 工具只要在内部面出现、
+     * 不出现在对外面即可；真实实例会拉起 {@code GitWorkspaceLocator} 的配置依赖。</p>
+     */
+    private final GitAuditTools gitAuditTools = mock(GitAuditTools.class);
+
     /** 纯声明 contributor：toolObject()=null（默认实现），只声明 internal_run_in_sandbox 可用。 */
     private ToolCallbackContributor pureDeclaringContributor() {
         return new ToolCallbackContributor() {
@@ -77,7 +86,7 @@ class McpToolConfigTest {
     }
 
     private McpToolConfig config(List<ToolCallbackContributor> contributors) {
-        return new McpToolConfig(echoMcpTool, mcpMcpServer, internalTools, contributors);
+        return new McpToolConfig(echoMcpTool, mcpMcpServer, internalTools, gitAuditTools, contributors);
     }
 
     @Test

@@ -162,7 +162,7 @@ class WorkbenchQueryServiceImplTest {
     void 内外接入类型按接入方式判定() {
         when(agentService.listActiveProfiles()).thenReturn(List.of(
                 agent(1L, "内部辛", AgentRole.EXECUTOR, AgentAccessType.API_KEY_LLM),
-                agent(2L, "外部壬", AgentRole.EXECUTOR, AgentAccessType.WEB_BROWSER)));
+                agent(2L, "外部壬", AgentRole.EXECUTOR, AgentAccessType.CLI_CLIENT)));
         when(subTaskQueryService.activeAgentLoadsForOwner(any(), anyInt())).thenReturn(List.of());
 
         List<ActiveAgent> agents = service.aggregate().activeAgents();
@@ -189,8 +189,8 @@ class WorkbenchQueryServiceImplTest {
         when(agentService.listActiveProfiles()).thenReturn(List.of(
                 agent(1L, "在线甲", AgentRole.EXECUTOR, AgentAccessType.CLI_CLIENT, AgentOnlineStatus.ONLINE),
                 agent(2L, "休眠乙", AgentRole.EXECUTOR, AgentAccessType.CLI_CLIENT, AgentOnlineStatus.SLEEPING),
-                agent(3L, "离线丙", AgentRole.EXECUTOR, AgentAccessType.WEB_BROWSER, AgentOnlineStatus.OFFLINE),
-                agent(4L, "未知丁", AgentRole.EXECUTOR, AgentAccessType.WEB_BROWSER, null)));
+                agent(3L, "离线丙", AgentRole.EXECUTOR, AgentAccessType.CLI_CLIENT, AgentOnlineStatus.OFFLINE),
+                agent(4L, "未知丁", AgentRole.EXECUTOR, AgentAccessType.CLI_CLIENT, null)));
         when(subTaskQueryService.activeAgentLoadsForOwner(any(), anyInt())).thenReturn(List.of());
 
         Workbench workbench = service.aggregate();

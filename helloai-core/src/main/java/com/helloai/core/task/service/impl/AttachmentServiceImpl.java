@@ -431,6 +431,17 @@ public class AttachmentServiceImpl extends ServiceImpl<AttachmentMapper, Attachm
     }
 
     /**
+     * {@inheritDoc}
+     *
+     * <p>直接复用 {@code ServiceImpl#getById}（{@code getByIdRequired} 内部也是它），
+     * 只是把「不存在」从抛 404 改成返回 {@code null} —— 内部管道不需要 HTTP 语义。</p>
+     */
+    @Override
+    public Attachment getByIdOrNull(Long id) {
+        return id == null ? null : getById(id);
+    }
+
+    /**
      * 获取附件存储地址（用于下载重定向）。
      *
      * @param id 附件主键

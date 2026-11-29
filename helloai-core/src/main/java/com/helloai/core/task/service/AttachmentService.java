@@ -194,6 +194,26 @@ public interface AttachmentService extends IService<Attachment> {
     List<Attachment> listAllIncludingDeleted();
 
     /**
+     * 按 ID 查询附件；<b>不存在返回 {@code null}</b>（`G-055` ② 新增）。
+     *
+     * <p><b>与 {@link #getByIdRequired(Long)} 的分工</b>：那个方法用于
+     * <b>Controller 直连用户请求</b>的场景——「id 不存在」是用户可见的 404，
+     * 由全局异常处理透传是正确形态。本方法用于<b>内部管道</b>（如
+     * {@code internal_read_attachment} 判 MIME）：那里「附件不存在」是
+     * 一个<b>正常分支</b>（可能被并发删除），用异常表达会让调用方写出
+     * {@code catch (BizException)} 的控制流，且把 404 语义（HTTP 协议）泄漏进
+     * 领域内部调用。</p>
+     *
+     * <p><b>为什么不用 {@code listActive(...)} 过滤代替</b>：那是子任务级列举，
+     * 调用方只有 {@code attachmentId}、没有 {@code subTaskId}，为查一条要先知道它属于谁
+     * ——这正是 {@code G-051} 里「两表主键空间独立、来源必须显式」所警告的推测式查找。</p>
+     *
+     * @param id 附件主键（{@code null} ⇒ {@code null}）
+     * @return 附件实体；不存在返回 {@code null}
+     */
+    Attachment getByIdOrNull(Long id);
+
+    /**
      * 按 ID 查询附件；不存在时抛 {@link BizException}(404, "附件不存在")，
      * 供 Controller 统一透传给全局异常处理。
      *

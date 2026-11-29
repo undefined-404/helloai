@@ -28,13 +28,6 @@ class ExecutionEnvironmentProviderTest {
     }
 
     @Test
-    @DisplayName("resolve：WEB_BROWSER → remote-agent（网页版 AI 桥接，外部 AI 服务执行）")
-    void shouldResolveRemoteAgentForWebBrowser() {
-        assertThat(provider.resolve(AgentAccessType.WEB_BROWSER).name())
-                .isEqualTo(RemoteAgentEnvironment.NAME);
-    }
-
-    @Test
     @DisplayName("resolve：API_KEY_LLM → local-process（平台进程内 ChatClient 直调）")
     void shouldResolveLocalProcessForApiKeyLlm() {
         assertThat(provider.resolve(AgentAccessType.API_KEY_LLM).name())
