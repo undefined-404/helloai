@@ -267,6 +267,18 @@ run_static_guard "OpenSandbox 集成契约守卫（契约齐全 / 诚实五边�
 run_static_guard "git ref 命名契约守卫（规则唯一 / 字面量零扩散 / 语料 7+19 / 规格等价 / 校验器自检）" \
   "$SCRIPT_DIR/../shell/verify-git-ref-naming.sh"
 
+# 启动类装配守卫（2026-11-29 建，与 `SharedAssemblyConfig` 抽取同批交付）：
+# A1 共享装配（@MapperScan / @EnableConfigurationProperties / @EnableAsync）唯一来源
+# A2 生产启动类零装配、只留必须差异化的 @EnableScheduling
+# A3 测试启动类只留 excludeFilters + CglibCachePolicy.apply()，不再持第二份清单
+# A4 cglib.cache.classes 字面量只在 CglibCachePolicy
+# ★建这条的直接原因：2026-11-04 新增 ContextWindowProperties 时只注册到生产主类，
+#   测试类漏改 ⇒ 40 个 *IT 全 ERROR、CI 门禁 5 红。当时的处置是在类注释里写
+#   「新增此类时必须同时改两处」——靠注释约束等于没有约束（判据 1）。
+# 守卫自带判别力反证（往启动类塞 @EnableAsync 必须 FAIL=2），见脚本 A5。
+run_static_guard "启动类装配守卫（共享装配唯一来源 / 启动类零装配 / cglib 字面量单点 / 判别力反证）" \
+  "$SCRIPT_DIR/../shell/verify-bootstrap-assembly.sh"
+
 # ---------------------------------------------------------------------------
 # 门禁 4：前端类型检查 + 构建
 # ---------------------------------------------------------------------------
