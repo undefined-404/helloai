@@ -66,6 +66,8 @@ class AgentMcpServerServiceImplTest {
             "internal_load_tool",
             "internal_report_blocked",
             "internal_run_in_sandbox",
+            // GT-4②：执行中途阶段提交（最终提交仍由平台完成）。
+            "internal_commit_stage",
             "internal_run_skill",
             "internal_read_artifact",
             "internal_export_artifact",

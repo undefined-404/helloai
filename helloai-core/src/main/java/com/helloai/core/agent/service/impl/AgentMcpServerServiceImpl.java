@@ -161,6 +161,8 @@ public class AgentMcpServerServiceImpl extends ServiceImpl<AgentMcpServerMapper,
             "internal_load_tool",
             "internal_report_blocked",
             "internal_run_in_sandbox",
+            // GT-4②：执行中途阶段提交——保存进度并登记 codeCommits；最终提交仍由平台完成。
+            "internal_commit_stage",
             // SKX-8：技能执行面。可用性由 SkillExecutionToolContributor 声明
             // （沙箱未启用 / 无入库技能包 ⇒ 从模型可见列表摘除），此处只做「授权面」登记。
             "internal_run_skill",
