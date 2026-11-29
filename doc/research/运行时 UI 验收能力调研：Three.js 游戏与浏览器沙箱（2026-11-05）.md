@@ -37,8 +37,11 @@
 | 内部 LLM 工具 | 有 `internal_run_in_sandbox`、`internal_read_attachment`、技能加载、产物导出等；**没有浏览器 / 截图 / 录屏工具** | [InternalLlmExecutorTools.java:389](file:///Users/shihang/IdeaProjects/helloai/helloai-core/src/main/java/com/helloai/core/agent/runtime/tool/InternalLlmExecutorTools.java#L389)（沙箱工具）及同类 `@Tool` 定义 |
 | 沙箱能力 | 命令级执行（OpenSandbox），不是渲染环境 | [SandboxExecutionToolContributor.java:39](file:///Users/shihang/IdeaProjects/helloai/helloai-core/src/main/java/com/helloai/core/agent/runtime/sandbox/SandboxExecutionToolContributor.java#L39) |
 | 核验证据 | 执行产出 + 物化附件 + 验证信号 + 自审信号；**媒体附件只给提示，无法看图 / 看视频** | [ReviewEvidenceAssembler.java:414](file:///Users/shihang/IdeaProjects/helloai/helloai-core/src/main/java/com/helloai/core/review/support/ReviewEvidenceAssembler.java#L414) |
-| 浏览器会话 | `browser_session` 只有登记 / 展示语义，不持有浏览器实例 | [BrowserSessionServiceImpl.java:22](file:///Users/shihang/IdeaProjects/helloai/helloai-core/src/main/java/com/helloai/core/agent/service/impl/BrowserSessionServiceImpl.java#L22) |
-| WEB_BROWSER | 接入类型存在但已禁用；其原语义是网页版 AI 的 Playwright 桥接，不是平台托管浏览器 | [RemoteAgentEnvironment.java:10](file:///Users/shihang/IdeaProjects/helloai/helloai-core/src/main/java/com/helloai/core/agent/runtime/RemoteAgentEnvironment.java#L10) |
+| 浏览器会话 | ~~`browser_session` 只有登记 / 展示语义，不持有浏览器实例~~（`V159` 已删表） | ~~[BrowserSessionServiceImpl.java:22](...)~~ |
+| WEB_BROWSER | ~~接入类型存在但已禁用；其原语义是网页版 AI 的 Playwright 桥接，不是平台托管浏览器~~（`V159` 已整体退役） | ~~[RemoteAgentEnvironment.java:10](...)~~ |
+
+> **口径订正（`V159` + 用户裁定，2026-11-26）**：上两行描述的对象**已全部删除**——`WEB_BROWSER` 接入类型退役（连带 `BrowserAgentExecutor` / 两个网关 / `browser_session` 表 / 前端「Browser 会话」页），平台现只有内部 `API_KEY_LLM` + 外部 `CLI_CLIENT` 两类。原文的**判读结论仍然成立且更重要**：平台从来没有一个「已托管、可观测」的浏览器，那条桥接链路也从来不是（它推给外部自持 Playwright 的服务）。
+> **★但本调研的落地建议已被否决（2026-11-26 用户裁定）**：原文主张的「平台自持浏览器」路线——即 `VU-4` 沙箱内自装 Chromium——**已裁定排除，平台不做内置浏览器**。故本调研的**诉求（需要可观测的界面证据）成立，但拟定的解法作废**。现口径：由**外部 CLI Agent 自带浏览器能力**截图 → `uploadArtifact` → reviewer 带图核验承担。本调研中关于 Chromium/WebGL 可行性、Playwright 选型、浏览器沙箱安全边界的三项待核（`RUI-4`/`RUI-5`/`RUI-6`）随之**失去消费方，不必再核**。原文保留仅作调研留痕。
 | 技能目录 | `eng-code-review / eng-doc-standard / eng-verification / eng-web-research` + `archify / biz-process-lifecycle`；无浏览器验证 / 游戏 QA | [PromptTemplateServiceImpl.java:37](file:///Users/shihang/IdeaProjects/helloai/helloai-core/src/main/java/com/helloai/core/system/service/impl/PromptTemplateServiceImpl.java#L37) |
 | 既有 review 升级 | RV-1~7、SR-1~5 已覆盖判定校验 / 三态 / 覆盖批评 / 抽检 / 自审 / 编码检测 / 驳回冻结；但全是**文本与元数据**证据 | 见 `plan/HelloAI 核验双域改造实施计划（2026-11-04）.md` §3 |
 
@@ -286,8 +289,8 @@
 - 内部工具：[InternalLlmExecutorTools.java:389](file:///Users/shihang/IdeaProjects/helloai/helloai-core/src/main/java/com/helloai/core/agent/runtime/tool/InternalLlmExecutorTools.java#L389)
 - 沙箱工具：[SandboxExecutionToolContributor.java:39](file:///Users/shihang/IdeaProjects/helloai/helloai-core/src/main/java/com/helloai/core/agent/runtime/sandbox/SandboxExecutionToolContributor.java#L39)
 - 媒体不可见提示：[ReviewEvidenceAssembler.java:414](file:///Users/shihang/IdeaProjects/helloai/helloai-core/src/main/java/com/helloai/core/review/support/ReviewEvidenceAssembler.java#L414)
-- 浏览器会话登记：[BrowserSessionServiceImpl.java:22](file:///Users/shihang/IdeaProjects/helloai/helloai-core/src/main/java/com/helloai/core/agent/service/impl/BrowserSessionServiceImpl.java#L22)
-- WEB_BROWSER 桥接语义：[RemoteAgentEnvironment.java:10](file:///Users/shihang/IdeaProjects/helloai/helloai-core/src/main/java/com/helloai/core/agent/runtime/RemoteAgentEnvironment.java#L10)
+- ~~浏览器会话登记：`BrowserSessionServiceImpl.java:22`~~（`V159` 已删文件）
+- ~~WEB_BROWSER 桥接语义：`RemoteAgentEnvironment.java:10`~~（`V159` 已退役该分支，`supports()` 现只认 `CLI_CLIENT`）
 - 技能清单：[PromptTemplateServiceImpl.java:37](file:///Users/shihang/IdeaProjects/helloai/helloai-core/src/main/java/com/helloai/core/system/service/impl/PromptTemplateServiceImpl.java#L37)
 - 核验证据视图：[ReviewEvidenceView.java](file:///Users/shihang/IdeaProjects/helloai/helloai-core/src/main/java/com/helloai/core/review/support/ReviewEvidenceView.java)
 - 证据装配与冻结：[ReviewEvidenceAssembler.java:151](file:///Users/shihang/IdeaProjects/helloai/helloai-core/src/main/java/com/helloai/core/review/support/ReviewEvidenceAssembler.java#L151)

@@ -439,11 +439,15 @@ SkillPackageStore（全局共享包：DB 行 + 磁盘内容 + copy_policy）
 ### 5.1 helloai 现状（已核实）
 
 ```
-AgentAccessType.WEB_BROWSER
+（已退役）AgentAccessType.WEB_BROWSER
    └─ BrowserAgentExecutor.execute()  ──►  BrowserAgentGateway.push(agent, task)  ──►  外部 Browser Agent 服务
                                           （HttpBrowserAgentGateway，同步等待 output 文本）
 ```
 （`agent/executor/BrowserAgentExecutor.java`、`agent/browser/gateway/BrowserAgentGateway.java`）
+
+> **口径订正（`V159`，2026-11-26）**：以上整条链路**已整体删除**——`WEB_BROWSER` 接入类型退役，`BrowserAgentExecutor`、两个网关、`browser_session` 登记表与前端「Browser 会话」页一并移除。平台现只有内部 `API_KEY_LLM` 与外部 `CLI_CLIENT` 两类。
+> 本节的分析结论**仍然成立**：正因为「形态 A 桥接」缺下面三件事，平台才**需要**一个可观测、可接管的浏览器能力；而桥接路线现在连「可选项」都不是了——它已不存在。
+> **但落点已变（2026-11-26 用户裁定）**：~~平台自持浏览器（§5.3 方案 B，即 `VU-4` 沙箱内自装 Chromium）~~ **已裁定排除，平台不做自持浏览器**。现口径是**换人管**而非不管：由**外部 CLI Agent 自带的浏览器能力**截图 → `uploadArtifact`（`mimeType` 支持 `image/png`）→ reviewer 带图核验（`VU-2` 已交付并真机验证）。本节对 Octop 三模式连接器的比较价值不受影响，但「平台自建方案 B」这条**结论作废**。原代码块保留在此仅作调研留痕。
 
 这是 **「形态 A 桥接」**：平台把子任务推给外部自持 Playwright 的服务，同步等结果。**这条路线本身没错**（省去平台级浏览器运维），但它天然缺三件事：
 1. **不可观测** —— 平台看不到浏览器里发生了什么；

@@ -42,7 +42,7 @@ LocalProcess
 
 - **Provider 实现**：`OpenSandboxProvider` 已按 `SandboxProvider` 契约落地（声明式 spec、诚实五边界策略、探针、部署拓扑）；`S-1`~`S-9` 全部完成，实施记录归档于 `doc/archive/implemented/HelloAI OpenSandbox 沙箱集成计划.md`。
 - **执行链消费**：`RuntimeTurnExecutor` 通过 `SandboxProvider.resolve` 使用沙箱；`SKX-9` 真机实测模型在工具循环中自主触发 `internal_run_skill`，于开沙箱容器内执行（`G-005` 条件②命中）。
-- **未实现**：`S-10` 危险命令守卫（登记不启动）；`G-005` 条件①「平台增加碰宿主工具」、条件③「平台自持浏览器」仍未命中。
+- **未实现**：`S-10` 危险命令守卫（登记不启动）；`G-005` 条件①「平台增加碰宿主工具」、条件③「平台自行拉起并持有浏览器进程」仍未命中（③ 于 2026-11-26 订正口径，不再指向已退役的 `WEB_BROWSER` 接入链路；见 `doc/HelloAI 目标架构.md` §7 触发条件块）。
 - **诚实边界**：Provider 可用 ≠ `G-005` 目标达成；五边界中的网络 / 资源 / 凭证策略与生产化排期仍以差距表 `G-005` 的剩余动作与后续专项计划为准。
 
 ## 任务级沙箱与证据引用（`G-032`）

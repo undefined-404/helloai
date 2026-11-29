@@ -83,7 +83,9 @@ getSubTaskDetail / checkIn / checkOut
 
 即：`CLI_CLIENT` = **pull**（执行器主动拉），`API_KEY_LLM` = **push**（平台建命令主动驱动）。**A2A 必须走 push**。
 
-`[实测]` `helloai-common/src/main/java/com/helloai/common/constant/AgentAccessType.java`：现有 3 类 `CLI_CLIENT` / `API_KEY_LLM` / `WEB_BROWSER`，带 4 个自述方法 `usesConsumerTokenAuth()` / `usesCredentialVault()` / `requiresRuntimeLiveness()` / `defaultCapabilities()`，全部是 `this == X` 或 `switch` 形式。
+`[实测]` `helloai-common/src/main/java/com/helloai/common/constant/AgentAccessType.java`：~~现有 3 类 `CLI_CLIENT` / `API_KEY_LLM` / `WEB_BROWSER`~~ 带 4 个自述方法 `usesConsumerTokenAuth()` / `usesCredentialVault()` / `requiresRuntimeLiveness()` / `defaultCapabilities()`，全部是 `this == X` 或 `switch` 形式。
+
+> **口径订正（`V159`）**：`WEB_BROWSER` 已整体退役，现为 **2 类** `CLI_CLIENT` / `API_KEY_LLM`；4 个自述方法的形态描述仍成立。本节「加 A2A 执行者要加一个 `AgentAccessType`」的推论不受影响，但枚举基数应以 2 为起点。
 
 > **推论**：加 A2A 执行者不是「写个 adapter」，而是「加一个 `AgentAccessType` + 扩 push 分支 + 一个 command 消费者 + 一个远端 taskId 对账循环」。
 

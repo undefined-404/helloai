@@ -214,6 +214,7 @@
 
 → 结论：clone 必须在**平台侧 JGit** 完成再挂进沙箱（与计划形态一致）；`GT-3` 的 `internal_git_status/diff` 也应是**平台侧工具**（读挂载目录），而不是沙箱内命令。计划里「执行侧工具」的表述需按此收窄。
 → 运维前置：新仓库根目录必须进沙箱服务器 `[storage].allowed_host_paths`（`opensandbox-config.toml` 末行），改配置后需 `--force-recreate`；当前白名单只有 `E:/yhzx/1027/unip-review-workspace`。
+→ **口径订正（2026-11-27）**：`opensandbox-config.toml` 已删除（试点夹具），配置内联在 compose，白名单取 `${SANDBOX_VOLUME_WORKSPACE_ROOT}`。**要登记的是平台自建的「工作区根」，不是仓库根、不是项目目录**——把项目目录写进白名单会让任务产出落进别人的源码树。
 → **前缀语义已核（2026-11-24 官方文档）**：该字段是「host path **prefixes** allowlist，只有其下的路径才能挂载」，即登记 root 一次即可覆盖 `{root}/{taskId}/...` 子目录，不必逐任务登记。
 → **版本陷阱**：官方 latest 文档写「空列表 = 全部放行」，而本仓钉住的 release-1.1.0 实测是「空列表 = 全拒」（server breaking change #750/#751）。以部署版本实测为准，不要照 latest 文档把白名单清空。
 
