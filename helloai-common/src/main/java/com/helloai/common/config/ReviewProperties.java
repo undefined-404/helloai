@@ -30,6 +30,16 @@ public class ReviewProperties {
     /** 是否启用 HIGH 任务双审。默认 true；关闭后与开启前行为一致（单审）。 */
     private boolean dualReviewEnabled = true;
 
+    /**
+     * 是否启用 reviewer 侧确定性复验（`GT-6②`）。默认 true。
+     *
+     * <p>只对声明了 {@code sub_task.context.acceptanceCommand} 的子任务生效：reviewer 判通过前，
+     * 平台在同一沙箱通道复跑该命令。命令未声明 / 环境不可用 ⇒ 不阻断（沿用验收机的
+     * {@code NOT_APPLICABLE} / {@code ENVIRONMENT_UNAVAILABLE} 语义）；命令失败而 reviewer 通过
+     * ⇒ 落 {@code INCONCLUSIVE} 转人工，不自动返工。</p>
+     */
+    private boolean verificationEnabled = true;
+
     /** 双审共识策略。默认 REQUIRE_BOTH。 */
     private DualReviewConsensusPolicy dualReviewConsensusPolicy = DualReviewConsensusPolicy.REQUIRE_BOTH;
 

@@ -29,6 +29,24 @@ public final class ManualInterventionReasons {
      */
     public static final String EXECUTOR_REPORTED_BLOCKED = "executor_reported_blocked";
 
+    /**
+     * reviewer 判定通过，但平台对同一提交复跑验收命令失败（`GT-6②`）。
+     *
+     * <p>语义 = 「模型结论与确定性证据冲突」：不自动返工（避免用一条失败命令消耗返工预算），
+     * 停 REVIEW 转人工裁决。与 {@code reviewer_score_inconsistent} 同族，区别是冲突源是
+     * 平台实测而非评分区间。</p>
+     */
+    public static final String REVIEW_VERIFICATION_FAILED = "review_verification_failed";
+
+    /**
+     * reviewer 判定通过，但平台规范命中检查发现提交含敏感文件或构建产物（`GT-6②` 第三问）。
+     *
+     * <p>与 {@link #REVIEW_VERIFICATION_FAILED} 分开：前者是「验收命令跑失败」（代码行为问题），
+     * 后者是「提交内容越过规范禁区」（交付卫生问题）。处置同为停 REVIEW 转人工，但原因不同、
+     * 可独立统计——合成一个码会让「该补测试」与「该删密钥」混成一类。</p>
+     */
+    public static final String REVIEW_SPEC_VIOLATION = "review_spec_violation";
+
     // ══════════════════════════════════════════════════════════════
     //  阻塞来源（`sub_task.context.blockedSource`，`GT-5`）
     // ══════════════════════════════════════════════════════════════

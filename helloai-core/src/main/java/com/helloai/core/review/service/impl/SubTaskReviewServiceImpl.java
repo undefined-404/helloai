@@ -28,6 +28,7 @@ import com.helloai.core.review.support.ReviewExecutionEngine;
 import com.helloai.core.agent.quality.gate.GateDecision;
 import com.helloai.core.review.support.VerdictParser;
 import com.helloai.core.review.support.ReviewVerdictValidator;
+import com.helloai.core.review.support.ReviewSpecGuard;
 import com.helloai.core.shared.event.SubTaskSubmittedForReviewEvent;
 import com.helloai.core.shared.util.VerificationFence;
 import com.helloai.core.task.port.SubTaskView;
@@ -35,6 +36,8 @@ import com.helloai.core.task.port.TaskView;
 import com.helloai.core.task.policy.TaskAgentPolicy;
 import com.helloai.core.review.quality.RepeatedFailureGate;
 import com.helloai.core.review.service.ReviewService;
+import com.helloai.core.review.service.ReviewVerificationService;
+import com.helloai.common.constant.ManualInterventionReasons;
 import com.helloai.core.task.service.SubTaskDispatchService;
 import com.helloai.core.task.service.SubTaskService;
 import com.helloai.core.task.service.TaskService;
@@ -171,6 +174,12 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
     /** `GT-8`/`GT-12B`：审核通过后的合并 + 发布唯一出口（失败挂人工标记，不阻断审核结论）。 */
     private final GitBoundarySyncService gitBoundarySyncService;
 
+    /** `GT-6②`：reviewer 通过前的确定性复验（声明了 acceptanceCommand 才执行）。 */
+    private final ReviewVerificationService reviewVerificationService;
+
+    /** `GT-6②` 第三问：提交 diff 的路径级规范命中检查（敏感文件 / 构建产物）。 */
+    private final ReviewSpecGuard reviewSpecGuard;
+
     /**
      * `GT-6`：审计基线（{@code task.context.gitAuditBase}）的写回通道。
      *
@@ -204,6 +213,8 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
                                     AgentEventRecorder agentEventRecorder,
                                     RepeatedFailureGate repeatedFailureGate,
                                 GitBoundarySyncService gitBoundarySyncService,
+                                ReviewVerificationService reviewVerificationService,
+                                ReviewSpecGuard reviewSpecGuard,
                                 TaskService taskService) {
         this.subTaskService = subTaskService;
         this.agentService = agentService;
@@ -224,6 +235,8 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
         this.agentEventRecorder = agentEventRecorder;
         this.repeatedFailureGate = repeatedFailureGate;
         this.gitBoundarySyncService = gitBoundarySyncService;
+        this.reviewVerificationService = reviewVerificationService;
+        this.reviewSpecGuard = reviewSpecGuard;
         this.taskService = taskService;
     }
 
@@ -523,6 +536,21 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
         }
 
         if (Boolean.TRUE.equals(verdict.getPass())) {
+            // `GT-6②`：模型判通过后，用同一提交复跑声明的验收命令。命令失败 ⇒ 结论与确定性
+            // 证据冲突，落 INCONCLUSIVE 转人工；未声明 / 环境不可用 ⇒ 不阻断（沿用验收机语义）。
+            ReviewVerificationService.Outcome verification = reviewVerificationService == null
+                    ? null : reviewVerificationService.verify(subTask);
+            if (verification != null && verification.blocksPass()) {
+                markVerificationInconclusive(subTask, reviewer, channel, verdict, verification);
+                return;
+            }
+            // `GT-6②` 第三问：路径级规范命中（敏感文件 / 构建产物）。未声明 gitDispatch /
+            // 工作区缺失 / diff 截断一律降级不阻断；只有命中禁区才拦。
+            ReviewSpecGuard.Outcome spec = reviewSpecGuard == null ? null : reviewSpecGuard.verify(subTask);
+            if (spec != null && spec.violated()) {
+                markSpecViolation(subTask, reviewer, channel, verdict, spec);
+                return;
+            }
             clearReviewSideMark(subTask);
             subTaskService.complete(subTaskId);
             // ★GT-8 + GT-12B 的唯一闸门：DONE 已落库，此刻才允许把执行者分支合进任务分支并发布。
@@ -694,6 +722,76 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
                 TimelineEventCode.SUBTASK_REVIEW_INCONCLUSIVE.code());
         log.warn("核验判定不可采信，落 INCONCLUSIVE 转人工: subTaskId={}, reviewerAgentId={}, reason={}, blocks={}",
                 subTaskId, reviewerAgentId, reason, items.size());
+    }
+
+    /**
+     * `GT-6②`：reviewer 通过但平台复验失败 ⇒ 落 INCONCLUSIVE 转人工。
+     *
+     * <p>不复用 {@link #markInconclusive}：那条的参数是 {@code ExecutionOutcome}（含 BLOCK findings），
+     * 复验冲突没有 findings，硬造一个会让「不可采信原因」映射表出现伪来源。处置动作相同
+     * （清评审标记 → 人工标记 → INCONCLUSIVE 记录 → 对话流），但原因码独立、可单独统计。</p>
+     */
+    private void markVerificationInconclusive(SubTaskView subTask, AgentProfileSnapshot reviewer,
+                                              ReviewChannel channel, ReviewVerdict verdict,
+                                              ReviewVerificationService.Outcome verification) {
+        Long subTaskId = subTask.id();
+        Map<String, Object> extra = new HashMap<>();
+        extra.put("channel", channel != null ? channel.name() : "");
+        extra.put("reviewerAgentId", reviewer.id());
+        extra.put("score", verdict.getScore());
+        extra.put("command", verification.command());
+        extra.put("exitCode", verification.exitCode());
+        extra.put("message", verification.message());
+        clearReviewSideMark(subTask);
+        subTaskService.markManualIntervention(subTaskId,
+                ManualInterventionReasons.REVIEW_VERIFICATION_FAILED, extra);
+        recordAutoReviewQuietly(subTask, reviewer.id(), ReviewResult.INCONCLUSIVE, verdict);
+        taskTimelineService.recordEvent(subTask.taskId(), subTaskId,
+                TimelineEventCode.SUB_TASK_AUTO_REVIEW_INCONCLUSIVE.code(), AgentRole.REVIEWER, reviewer.id(),
+                VerdictParser.safeMap("reason", ManualInterventionReasons.REVIEW_VERIFICATION_FAILED,
+                        "channel", channel != null ? channel.name() : null,
+                        "score", verdict.getScore(),
+                        "command", verification.command(),
+                        "exitCode", verification.exitCode(),
+                        "message", verification.message()));
+        recordReviewSkipConversation(subTaskId, reviewer.id(),
+                "平台复验未通过（" + verification.message() + "），与 reviewer 通过结论冲突；"
+                        + "已落 INCONCLUSIVE，子任务停留 REVIEW 等待人工裁决。未触发返工。",
+                TimelineEventCode.SUBTASK_REVIEW_INCONCLUSIVE.code());
+        log.warn("reviewer 通过但平台复验失败，落 INCONCLUSIVE 转人工: subTaskId={}, reviewerAgentId={}, cmd={}, exitCode={}",
+                subTaskId, reviewer.id(), verification.command(), verification.exitCode());
+    }
+
+    /**
+     * `GT-6②` 第三问：reviewer 通过但提交命中规范禁区（敏感文件 / 构建产物）⇒ 落 INCONCLUSIVE 转人工。
+     */
+    private void markSpecViolation(SubTaskView subTask, AgentProfileSnapshot reviewer,
+                                   ReviewChannel channel, ReviewVerdict verdict,
+                                   ReviewSpecGuard.Outcome spec) {
+        Long subTaskId = subTask.id();
+        Map<String, Object> extra = new HashMap<>();
+        extra.put("channel", channel != null ? channel.name() : "");
+        extra.put("reviewerAgentId", reviewer.id());
+        extra.put("score", verdict.getScore());
+        extra.put("violations", spec.violations());
+        extra.put("message", spec.message());
+        clearReviewSideMark(subTask);
+        subTaskService.markManualIntervention(subTaskId,
+                ManualInterventionReasons.REVIEW_SPEC_VIOLATION, extra);
+        recordAutoReviewQuietly(subTask, reviewer.id(), ReviewResult.INCONCLUSIVE, verdict);
+        taskTimelineService.recordEvent(subTask.taskId(), subTaskId,
+                TimelineEventCode.SUB_TASK_AUTO_REVIEW_INCONCLUSIVE.code(), AgentRole.REVIEWER, reviewer.id(),
+                VerdictParser.safeMap("reason", ManualInterventionReasons.REVIEW_SPEC_VIOLATION,
+                        "channel", channel != null ? channel.name() : null,
+                        "score", verdict.getScore(),
+                        "violations", spec.violations(),
+                        "message", spec.message()));
+        recordReviewSkipConversation(subTaskId, reviewer.id(),
+                "平台规范命中检查未通过（" + spec.message() + "），与 reviewer 通过结论冲突；"
+                        + "已落 INCONCLUSIVE，子任务停留 REVIEW 等待人工裁决。未触发返工。",
+                TimelineEventCode.SUBTASK_REVIEW_INCONCLUSIVE.code());
+        log.warn("reviewer 通过但提交命中规范禁区，落 INCONCLUSIVE 转人工: subTaskId={}, reviewerAgentId={}, violations={}",
+                subTaskId, reviewer.id(), spec.violations());
     }
 
     /**

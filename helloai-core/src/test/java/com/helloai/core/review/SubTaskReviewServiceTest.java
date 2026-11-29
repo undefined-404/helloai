@@ -147,6 +147,14 @@ class SubTaskReviewServiceTest {
     @Mock
     private GitBoundarySyncService gitBoundarySyncService;
 
+    /** `GT-6②`：声明验收命令的子任务在 reviewer 通过前复验；默认返回 null（不阻断）。 */
+    @Mock
+    private com.helloai.core.review.service.ReviewVerificationService reviewVerificationService;
+
+    /** `GT-6②` 第三问：diff 路径级规范命中；默认返回 null（不阻断）。 */
+    @Mock
+    private com.helloai.core.review.support.ReviewSpecGuard reviewSpecGuard;
+
     /**
      * `GT-6`：前进成功后把新 HEAD 写 {@code task.context.gitAuditBase}
      * （走 {@code updateContextInNewTx}，审计写点专用）。
@@ -205,7 +213,7 @@ class SubTaskReviewServiceTest {
                 new VerdictParser(new ObjectMapper()),
                 reviewerPicker, reviewProperties, agentQualityProfileService, executor, agentEventRecorder,
                 new RepeatedFailureGate(dispatchProperties),
-                gitBoundarySyncService, taskService);
+                gitBoundarySyncService, reviewVerificationService, reviewSpecGuard, taskService);
     }
 
     private SubTaskView reviewSubTask() {
@@ -348,6 +356,25 @@ class SubTaskReviewServiceTest {
         verify(taskTimelineService).recordEvent(
                 eq(TASK_ID), eq(SUB_TASK_ID), eq("sub_task_auto_review_passed"),
                 eq(AgentRole.REVIEWER), eq(9L), anyMap());
+    }
+
+    @Test
+    @DisplayName("GT-6②: reviewer 通过但平台复验失败 → INCONCLUSIVE 转人工、不 complete、不返工")
+    void shouldMarkInconclusiveWhenVerificationFails() {
+        when(subTaskService.getView(SUB_TASK_ID)).thenReturn(reviewSubTask());
+        when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class)))
+                .thenReturn(AgentResult.success("{\"pass\": true, \"score\": 5, \"issues\": \"\", \"comment\": \"ok\"}", "stop", "llm", 100));
+        when(reviewVerificationService.verify(any())).thenReturn(
+                new com.helloai.core.review.service.ReviewVerificationService.Outcome(
+                        com.helloai.core.agent.runtime.git.AcceptanceVerifier.Status.FAILED,
+                        "验收命令退出码 1", "mvn test", 1));
+
+        reviewService.reviewSubTask(SUB_TASK_ID, EXECUTOR_ID);
+
+        verify(subTaskService, never()).complete(anyLong());
+        verify(subTaskService, never()).rework(anyLong(), any());
+        verify(subTaskService).markManualIntervention(
+                eq(SUB_TASK_ID), eq("review_verification_failed"), anyMap());
     }
 
     @Test
