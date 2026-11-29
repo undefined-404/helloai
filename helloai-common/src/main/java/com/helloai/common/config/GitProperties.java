@@ -55,6 +55,16 @@ public class GitProperties {
     private int cloneDepth = 1;
 
     /**
+     * 下发给外部 CLI agent 的 Git 凭证有效期（分钟，`GT-7③`）。默认 15。
+     *
+     * <p><b>它约束的是「平台授权的展示时窗」，不是远端令牌本身的有效期</b>：Gitee 等托管方没有
+     * 通用的短时令牌签发 API，平台无法让一个长期令牌「15 分钟后在远端失效」。此值用于：
+     * ① 响应里告诉 agent 何时应丢弃该凭证；② 平台按它记审计。真正吊销只能靠系统设置页
+     * 轮换 / 清除令牌——这一点必须在接入文档里写明，不能让人误以为 TTL 等于远端吊销。</p>
+     */
+    private int credentialTtlMinutes = 15;
+
+    /**
      * 平台代 commit 使用的作者名（`GT-4`）。
      *
      * <p><b>它<b>不</b>表示「谁改的代码」</b>：执行者身份写在 commit trailer {@code Agent-Id} 里
@@ -133,25 +143,35 @@ public class GitProperties {
      * @return 是否命中白名单；白名单为空恒 false（fail-close）
      */
     public boolean isAllowed(String repoUrl) {
-        String candidate = normalize(repoUrl);
-        if (candidate.isEmpty() || allowedRepositories == null || allowedRepositories.isEmpty()) {
+        if (allowedRepositories == null || allowedRepositories.isEmpty()) {
             return false;
         }
         for (String entry : allowedRepositories) {
-            if (entry == null || entry.isBlank()) {
-                continue;
-            }
-            String normalized = normalize(entry);
-            if (normalized.isEmpty()) {
-                continue;
-            }
-            // 「是否前缀条目」这个信息在 normalize 里被吃掉了，故从原串取
-            boolean prefixEntry = entry.trim().endsWith("/");
-            if (matches(candidate, normalized, prefixEntry)) {
+            if (entryMatches(repoUrl, entry)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * 单条白名单条目是否命中仓库地址（<b>规则唯一实现</b>）。
+     *
+     * <p>yml 白名单与系统设置页白名单（{@code sys_config}）共用这一条判据：两处各写一套
+     * 会出现「设置页放行了、yml 不认」或反过来的分叉，且这类分叉只在特定条目形态
+     * （前缀 vs 精确）下暴露。</p>
+     */
+    public static boolean entryMatches(String repoUrl, String entry) {
+        if (repoUrl == null || entry == null || entry.isBlank()) {
+            return false;
+        }
+        String candidate = normalize(repoUrl);
+        String normalized = normalize(entry);
+        if (candidate.isEmpty() || normalized.isEmpty()) {
+            return false;
+        }
+        // 「是否前缀条目」这个信息在 normalize 里被吃掉了，故从原串取
+        return matches(candidate, normalized, entry.trim().endsWith("/"));
     }
 
     /**

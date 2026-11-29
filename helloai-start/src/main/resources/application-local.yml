@@ -163,42 +163,23 @@ helloai:
   # 能不能真挂上卷由 sandbox.volume 决定。缺任何一条，git 任务都在派发阶段 fail-close。
   git:
     enabled: ${HELLOAI_GIT_ENABLED:true}
-    # 精确匹配（末尾**不带** /）= 只放行这一个仓库；
-    # 要覆盖整个组织就写成 https://gitee.com/undefined_404/ （末尾**带** /，前缀匹配）。
-    # ★空表 = 全拒（fail-close，GitProperties 里写死的口径），不是「不限制」。
-    allowed-repositories:
-      - https://gitee.com/undefined_404/secmis
-      # 测试期的对照仓：留注释而非直接留条目，避免误把任务派到它上面
-      # - https://gitee.com/undefined_404/helloai
-    # ──────────────────────────────────────────────────────────────
-    # 远端凭证（GT-7 / GT-12B 真机联调必需）
-    # ──────────────────────────────────────────────────────────────
-    # ★为什么必须配：本仓**匿名可读但不可写**。实测（2026-11-28，JGit 7.8.1）：
-    #     clone  → OK（匿名）
-    #     push   → TransportException: Authentication is required
-    #              but no CredentialsProvider has been registered
-    #   而 `git push --dry-run` 从 CLI 走是**成功**的——因为 git CLI 用
-    #   credential.helper=manager（Windows 凭据管理器），**JGit 完全不读它**。
-    #   故「CLI 能推、平台不能推」不是权限差异，是两套凭证体系。
-    # ★空表 = 匿名访问（不是全拒）：公开仓库照常可用，与 allowed-repositories
-    #   的「空表全拒」语义相反——那是授权判据，这只是认证素材。
+    # ★白名单与远端凭证不再写本文件（2026-11-29 配置治理）。
+    #   两者都是「本机 / 本环境事实」：地址随 git 提交会把私仓固化成产品默认值，
+    #   令牌进任何配置文件都会被复制到 fork、日志与打包产物。
+    #   改由系统设置页写 sys_config：令牌 enc: + AES-GCM，解密只用
+    #   HELLOAI_CREDENTIAL_AES_KEY_BASE64 一个启动参数（与 dev 库 credential_vault 同源）。
     #
-    # secretRef 填的是**环境变量名**，不是 token 本身（密钥绝不进本文件）。
-    # 变量值支持两种写法：
-    #   纯 token                     → 用户名取下面的 username
-    #   username:token（含冒号）     → 用户名从变量值里取，覆盖 username
-    # ★username 默认值 oauth2 是 GitHub/GitLab 口径，**Gitee 必须显式配真实用户名**；
-    #   填错（或留 oauth2）的症状是「token 有效却认证失败」，且报错不会提用户名。
-    # ★Gitee 最小权限建议：仓库级私人令牌，只勾 projects，范围只选 helloai。
+    #   写入 / 查看（管理员）：
+    #     PUT /api/admin/config/gitCredential
+    #       {"token":"<粘贴令牌>","username":"<Gitee 真实用户名>","host":"gitee.com",
+    #        "allowedRepositories":"https://gitee.com/<org>/<repo>"}
+    #     GET /api/admin/config/gitCredential      → {configured, masked, username, host, allowedRepositories}
     #
-    # IDEA 直跑时在 Run Configuration 的环境变量里设：
-    #   HELLOAI_GIT_TOKEN=<粘贴令牌>
-    # 或写成 HELLOAI_GIT_TOKEN=undefined_404:<粘贴令牌>（效果相同）
-    # ★改完必须重启后端——环境变量在启动时固化。
-    credentials:
-      - url-prefix: https://gitee.com/undefined_404/secmis
-        secret-ref: HELLOAI_GIT_TOKEN
-        username: undefined_404
+    #   口径：设置页白名单非空 ⇒ 只认设置页；为空 ⇒ 回落本文件（yml 兜底仅给老环境）。
+    #   两处都空 = 全拒（fail-close）；凭证只发给白名单内且 host 匹配的仓库。
+    #   ★不再需要 HELLOAI_GIT_TOKEN / HELLOAI_GIT_ALLOWEDREPOSITORIES 启动参数。
+    allowed-repositories: []
+    credentials: []
   # G-026 额度抓取开关：本地开发默认开（本地已配好外部 key）
   quota:
     enabled: ${QUOTA_ENABLED:true}

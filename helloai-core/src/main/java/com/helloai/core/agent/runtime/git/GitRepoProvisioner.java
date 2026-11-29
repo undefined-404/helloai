@@ -57,12 +57,22 @@ public class GitRepoProvisioner {
     private final GitProperties gitProperties;
     private final GitWorkspaceLocator locator;
     private final GitCredentialsProvider credentialsProvider;
+    private final GitRepoConfigStore gitRepoConfigStore;
 
+    /** 测试 / 无设置页场景：白名单只走 yml。生产容器只注入下面的 public 构造器。 */
+    GitRepoProvisioner(GitProperties gitProperties, GitWorkspaceLocator locator,
+                       GitCredentialsProvider credentialsProvider) {
+        this(gitProperties, locator, credentialsProvider, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
     public GitRepoProvisioner(GitProperties gitProperties, GitWorkspaceLocator locator,
-                             GitCredentialsProvider credentialsProvider) {
+                             GitCredentialsProvider credentialsProvider,
+                             GitRepoConfigStore gitRepoConfigStore) {
         this.gitProperties = gitProperties;
         this.locator = locator;
         this.credentialsProvider = credentialsProvider;
+        this.gitRepoConfigStore = gitRepoConfigStore;
     }
 
     /**
@@ -274,9 +284,12 @@ public class GitRepoProvisioner {
             return new Result(Status.REJECTED, repoDir, null, "任务未声明仓库地址（context.repoUrl）");
         }
         // 白名单在落盘之前判：拒绝动作不得留下可写副作用
-        if (!gitProperties.isAllowed(repoUrl)) {
+        boolean allowed = gitRepoConfigStore == null
+                ? gitProperties.isAllowed(repoUrl) : gitRepoConfigStore.isAllowed(repoUrl);
+        if (!allowed) {
             return new Result(Status.REJECTED, repoDir, null,
-                    "仓库地址不在白名单（helloai.git.allowed-repositories）: " + repoUrl);
+                    "仓库地址不在白名单（系统设置页 git.allowed.repositories / "
+                            + "helloai.git.allowed-repositories，空表 = 全拒）: " + repoUrl);
         }
         if (isRepository(repoDir)) {
             String head = headSha(repoDir);

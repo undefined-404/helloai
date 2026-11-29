@@ -3,6 +3,7 @@ package com.helloai.api.controller;
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.helloai.api.dto.admin.ConfigBatchRequest;
 import com.helloai.common.base.R;
+import com.helloai.core.agent.runtime.git.GitRepoConfigStore;
 import com.helloai.core.planner.search.WebSearchCredentialKeyStore;
 import com.helloai.core.planner.service.WebSearchService;
 import com.helloai.core.system.entity.SysConfig;
@@ -28,6 +29,7 @@ public class AdminConfigController {
     private final SysConfigService sysConfigService;
     private final WebSearchCredentialKeyStore webSearchCredentialKeyStore;
     private final WebSearchService webSearchService;
+    private final GitRepoConfigStore gitRepoConfigStore;
 
     /**
      * 获取所有配置
@@ -35,7 +37,10 @@ public class AdminConfigController {
     @SaCheckPermission("config:view")
     @GetMapping
     public R<Map<String, String>> getAll() {
-        return R.ok(sysConfigService.getAllAsMap());
+        Map<String, String> all = new java.util.HashMap<>(sysConfigService.getAllAsMap());
+        all.computeIfPresent(GitRepoConfigStore.KEY_TOKEN,
+                (key, value) -> value == null || value.isBlank() ? value : SENSITIVE_MASKED);
+        return R.ok(all);
     }
 
     /**
@@ -45,10 +50,15 @@ public class AdminConfigController {
     @GetMapping("/getByKey/{key}")
     public R<Map<String, String>> getByKey(@PathVariable("key") String key) {
         String value = sysConfigService.getValue(key);
-        if (key.endsWith(SENSITIVE_KEY_SUFFIX) && value != null && !value.isBlank()) {
+        if (isSensitiveKey(key) && value != null && !value.isBlank()) {
             value = SENSITIVE_MASKED;
         }
         return R.ok(Map.of(key, value != null ? value : ""));
+    }
+
+    private static boolean isSensitiveKey(String key) {
+        return key != null && (key.endsWith(SENSITIVE_KEY_SUFFIX)
+                || GitRepoConfigStore.KEY_TOKEN.equals(key));
     }
 
     /**
@@ -77,6 +87,41 @@ public class AdminConfigController {
     @PutMapping("/webSearchApiKey")
     public R<Void> saveWebSearchApiKey(@RequestBody Map<String, String> body) {
         webSearchCredentialKeyStore.saveBochaApiKey(body.get("value"));
+        return R.ok();
+    }
+
+    /**
+     * Git 仓库白名单与平台凭证的配置状态（脱敏回显，不含令牌明文）。
+     *
+     * <p>白名单 / 用户名 / host 非机密，明文回显；令牌经 {@code SecretMask} 脱敏
+     * （前 4 + … + 后 4），与 LLM Provider 区块同形。</p>
+     */
+    @SaCheckPermission("config:view")
+    @GetMapping("/gitCredential")
+    public R<Map<String, Object>> getGitCredential() {
+        String masked = gitRepoConfigStore.maskedToken();
+        return R.ok(Map.of(
+                "configured", masked != null,
+                "masked", masked != null ? masked : "",
+                "username", gitRepoConfigStore.username() != null ? gitRepoConfigStore.username() : "",
+                "host", gitRepoConfigStore.host() != null ? gitRepoConfigStore.host() : "",
+                "allowedRepositories", String.join("\n", gitRepoConfigStore.allowedRepositories())
+        ));
+    }
+
+    /**
+     * 保存 Git 仓库白名单与平台凭证（系统设置页）。
+     *
+     * <p>令牌明文仅入参态存在，落库前 AES-GCM 加密写 {@code sys_config}；空白令牌视为清除。
+     * 白名单与凭证明文绝不进 application*.yml——那是随 git 提交、会被复制到 fork 的文件。</p>
+     */
+    @SaCheckPermission("config:edit")
+    @PutMapping("/gitCredential")
+    public R<Void> saveGitCredential(@RequestBody Map<String, String> body) {
+        gitRepoConfigStore.saveCredential(body.get("token"), body.get("username"), body.get("host"));
+        if (body.containsKey("allowedRepositories")) {
+            gitRepoConfigStore.saveAllowedRepositories(body.get("allowedRepositories"));
+        }
         return R.ok();
     }
 

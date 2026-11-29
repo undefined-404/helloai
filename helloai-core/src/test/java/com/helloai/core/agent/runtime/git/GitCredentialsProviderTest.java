@@ -1,6 +1,8 @@
 package com.helloai.core.agent.runtime.git;
 
 import com.helloai.common.config.GitProperties;
+import com.helloai.common.crypto.CredentialCryptoService;
+import com.helloai.core.system.service.SysConfigService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -9,6 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 
 /**
  * 远端凭证解析单测（`GT-7`）。
@@ -44,6 +47,12 @@ class GitCredentialsProviderTest {
         return credential;
     }
 
+    /** 本组用例只验 yml / 环境变量通道；设置页通道由 GitRepoConfigStoreTest 覆盖。 */
+    private static GitCredentialsProvider provider(GitProperties properties) {
+        return new GitCredentialsProvider(properties, new GitRepoConfigStore(
+                mock(SysConfigService.class), mock(CredentialCryptoService.class), properties));
+    }
+
     @Nested
     @DisplayName("没配凭证 ⇒ 匿名（正常情形，不是错误）")
     class Anonymous {
@@ -51,7 +60,7 @@ class GitCredentialsProviderTest {
         @Test
         @DisplayName("空表 ⇒ 匿名，且描述里点明原因")
         void emptyTableIsAnonymous() {
-            GitCredentialsProvider provider = new GitCredentialsProvider(propertiesWith(List.of()));
+            GitCredentialsProvider provider = provider(propertiesWith(List.of()));
 
             GitCredentialsProvider.Resolved resolved = provider.resolve("https://gitee.com/acme/repo");
 
@@ -63,7 +72,7 @@ class GitCredentialsProviderTest {
         @Test
         @DisplayName("配了别的地址 ⇒ 本地址仍匿名（不得误用别的凭证）")
         void nonMatchingUrlIsAnonymous() {
-            GitCredentialsProvider provider = new GitCredentialsProvider(
+            GitCredentialsProvider provider = provider(
                     propertiesWith(List.of(credential("https://gitee.com/other/", "GIT_TOKEN_A"))));
 
             assertThat(provider.resolve("https://gitee.com/acme/repo").anonymous()).isTrue();
@@ -72,7 +81,7 @@ class GitCredentialsProviderTest {
         @Test
         @DisplayName("条目缺 secretRef ⇒ 匿名，不 NPE")
         void missingSecretRefIsAnonymous() {
-            GitCredentialsProvider provider = new GitCredentialsProvider(
+            GitCredentialsProvider provider = provider(
                     propertiesWith(List.of(credential("https://gitee.com/acme/repo", null))));
 
             assertThat(provider.resolve("https://gitee.com/acme/repo").anonymous()).isTrue();
@@ -81,7 +90,7 @@ class GitCredentialsProviderTest {
         @Test
         @DisplayName("环境变量不存在 ⇒ 匿名（不抛异常，私有仓库的失败由远端暴露）")
         void absentEnvVarIsAnonymousNotThrow() {
-            GitCredentialsProvider provider = new GitCredentialsProvider(
+            GitCredentialsProvider provider = provider(
                     propertiesWith(List.of(credential("https://gitee.com/acme/repo",
                             "HELLOAI_TEST_DEFINITELY_ABSENT_VAR_7F3A"))));
 
@@ -179,7 +188,7 @@ class GitCredentialsProviderTest {
         @DisplayName("描述串只含变量名与用户名，绝不含密钥本身")
         void descriptionNeverContainsSecret() {
             // 环境变量必然取不到 ⇒ 走匿名分支，但描述里仍应带变量名
-            GitCredentialsProvider provider = new GitCredentialsProvider(
+            GitCredentialsProvider provider = provider(
                     propertiesWith(List.of(credential("https://gitee.com/acme/", "GT7_ABSENT_TOKEN"))));
 
             String description = provider.resolve("https://gitee.com/acme/repo").description();

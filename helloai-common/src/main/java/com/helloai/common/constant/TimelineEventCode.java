@@ -56,6 +56,7 @@ public enum TimelineEventCode {
     GIT_WORKSPACE_ADVANCE_FAILED("git_workspace_advance_failed", "工作区前进失败", "核验前把平台工作区前进到远端任务分支未成功（payload 含 reason / outcome）；此时 reviewer 基于的可能是旧基线，结论里「没看到改动」不等于「没做」"),
     GIT_REMOTE_BRANCH_PREPARED("git_remote_branch_prepared", "远端任务分支已建立", "confirmPlan 后由异步 job 在远端建好 helloai/t{taskId}（payload 含 branch / sha / status；纯外部 agent 任务必须先有它，否则它会自建一条分叉分支且两边都报成功）"),
     GIT_REMOTE_BRANCH_PREPARE_FAILED("git_remote_branch_prepare_failed", "远端任务分支建立失败", "异步建分支 job 未成功（payload 含 status / reason / failures）；连续达到阈值后外部执行者派发会被阻塞并带此原因，故 reason 必须可读"),
+    GIT_CREDENTIAL_ISSUED("git_credential_issued", "Git 凭证已签发", "外部 CLI Agent 通过平台换取 Git 凭证（GT-7③）。payload 含 agentId / subTaskId / repoUrl / branchName / expiresAt；不含令牌与用户名，令牌不落库。TTL 是平台授权的展示时窗，不是远端令牌的吊销时间"),
     SUB_TASK_CONTRACT_BACKFILLED("sub_task_contract_backfilled", "契约内容回填", "完成时回填子任务契约内容（原 content 为空，从产出补齐）"),
     SUB_TASK_DEAD_LETTER("sub_task_dead_letter", "进入死信", "多次失败，子任务进入死信池"),
     SUB_TASK_DEAD_LETTER_MANUAL_ASSIGN("sub_task_dead_letter_manual_assign", "死信重派", "人工把死信子任务重新指派给 Agent"),

@@ -44,8 +44,18 @@ public class GitCredentialsProvider {
 
     private final GitProperties gitProperties;
 
-    public GitCredentialsProvider(GitProperties gitProperties) {
+    /** 系统设置页写入的平台凭证（{@code sys_config} + AES）；yml / 环境变量仍作兜底。 */
+    private final GitRepoConfigStore gitRepoConfigStore;
+
+    /** 测试 / 无设置页场景：只走 yml + 环境变量。生产容器只注入下面的 public 构造器。 */
+    GitCredentialsProvider(GitProperties gitProperties) {
+        this(gitProperties, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public GitCredentialsProvider(GitProperties gitProperties, GitRepoConfigStore gitRepoConfigStore) {
         this.gitProperties = gitProperties;
+        this.gitRepoConfigStore = gitRepoConfigStore;
     }
 
     /**
@@ -66,6 +76,15 @@ public class GitCredentialsProvider {
      *         {@link #applyTo} 里降级为「匿名 + 响亮告警」，见该方法注释）
      */
     public Resolved resolve(String remoteUrl) {
+        // 设置页凭证优先：DB 非空即视为运维显式配置，不再回退 yml / 环境变量。
+        // 白名单与 host 匹配在 store 内判定 —— 不在这一层重复，否则两处规则会分叉。
+        GitRepoConfigStore.Credential platform = gitRepoConfigStore == null
+                ? null : gitRepoConfigStore.resolveCredential(remoteUrl);
+        if (platform != null) {
+            return new Resolved(
+                    new UsernamePasswordCredentialsProvider(platform.username(), platform.token()),
+                    false, "使用系统设置页 Git 凭证, username=" + platform.username());
+        }
         GitProperties.Credential credential = gitProperties.findCredential(remoteUrl);
         if (credential == null) {
             return new Resolved(null, true, "未配置凭证，按匿名访问: " + remoteUrl);
