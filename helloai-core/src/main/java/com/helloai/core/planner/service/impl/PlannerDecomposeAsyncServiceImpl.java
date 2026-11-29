@@ -35,6 +35,7 @@ import com.helloai.common.util.AcceptanceCommand;
 import com.helloai.common.util.DraftGateChecker;
 import com.helloai.common.util.ExecutionEnv;
 import com.helloai.core.planner.support.DraftCode;
+import com.helloai.core.planner.support.DecomposeLeaseRenewer;
 import com.helloai.core.planner.support.PlanNodeId;
 import com.helloai.core.planner.policy.AcceptanceSatisfiabilityChecker;
 import com.helloai.core.planner.policy.PlannerGranularity;
@@ -152,6 +153,9 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
      * 主流程有它自己的回退与时间线，比 attempt 记录重要得多。</p>
      */
     private final PlanAttemptService planAttemptService;
+
+    /** `G-053` L4：拆解期间的租约心跳（默认关；开关 helloai.planner.decompose.lease-renew-enabled）。 */
+    private final DecomposeLeaseRenewer decomposeLeaseRenewer;
 
     /**
      * 本次尝试的租约时长（分钟）。**必须小于 {@code planning-timeout-minutes}（默认 10）**——
@@ -781,7 +785,13 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
                 AgentRole.PLANNER, planner.id(),
                 Map.of("agentId", planner.id(), "agentName", planner.name()));
         long startMs = System.currentTimeMillis();
-        AgentResult result = platformAgentExecutionService.executeSync(planner.id(), agentTask);
+        AgentResult result;
+        // `G-053` L4：LLM 调用期间心跳续租两套租约。开关关闭 / attempt 为空时是 NOOP，
+        // 行为与未接入前一致；续租失败只停心跳，由 fencing / 巡检兜底。
+        try (DecomposeLeaseRenewer.Handle ignored =
+                     decomposeLeaseRenewer.start(taskId, attemptId, attempt)) {
+            result = platformAgentExecutionService.executeSync(planner.id(), agentTask);
+        }
         long costMs = System.currentTimeMillis() - startMs;
         recordLlmCallEnd(taskId, planner, result, costMs);
         if (!result.isSuccess()) {

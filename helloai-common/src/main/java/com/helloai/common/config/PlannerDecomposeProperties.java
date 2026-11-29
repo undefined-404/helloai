@@ -37,6 +37,18 @@ public class PlannerDecomposeProperties {
     private int planningTimeoutMinutes = 10;
 
     /**
+     * 拆解租约续期开关（`G-053` L4）。默认关。
+     *
+     * <p>开启后，执行体在 LLM 调用期间按 {@link #leaseRenewIntervalSeconds} 心跳续租
+     * 任务级与尝试级两套租约；续租失败只停止心跳，由巡检/派发器兜底（正确性由 fencing 保证）。
+     * 默认关的理由：先让 fencing 在真实负载下稳定，再逐环境开启，避免「续租掩盖了悬挂」。
+     */
+    private boolean leaseRenewEnabled = false;
+
+    /** 续租间隔（秒）。默认 120；运行时钳制到「租约时长 - 30s」以内，避免续租来不及。 */
+    private int leaseRenewIntervalSeconds = 120;
+
+    /**
      * 展开深度上限（设计 §7「深度限制按 `task_archetype` 分档，用户已拍板」）。
      *
      * <p><b>为什么分档而不写死一个数</b>：工程任务天然多层（模块 → 接口 → 实现），文档细到

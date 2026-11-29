@@ -599,6 +599,21 @@ public class TaskServiceImpl extends ServiceImpl<TaskMapper, Task> implements Ta
     }
 
     @Override
+    public boolean renewDecomposeLease(Long taskId, String attemptId, OffsetDateTime leaseUntil) {
+        if (taskId == null || attemptId == null || attemptId.isBlank() || leaseUntil == null) {
+            return false;
+        }
+        // 与 beginDecompose 同一组归属条件：状态 + attemptId 同时命中才续，避免把
+        // 新一轮的 PLANNING 租约续给旧代（那会让旧代继续跑、新代被巡检误判）。
+        return lambdaUpdate()
+                .eq(Task::getId, taskId)
+                .eq(Task::getStatus, TaskStatus.PLANNING)
+                .eq(Task::getDecomposeAttemptId, attemptId)
+                .set(Task::getDecomposeLeaseUntil, leaseUntil)
+                .update();
+    }
+
+    @Override
     public boolean casStatusForAttempt(Long taskId, TaskStatus expect, TaskStatus target,
                                        String attemptId) {
         if (taskId == null || attemptId == null) {

@@ -190,7 +190,9 @@ class PlannerDecomposeAsyncServiceImplTest {
                         plannerDecomposeProperties),
                 platformAgentExecutionService, taskTimelineService,
                 agentService, agentSkillSpecService, contextSnapshotRenderer, new ObjectMapper(),
-                transactionManager, planAttemptService, planDraftRoundService, planDraftMapper,
+                transactionManager, planAttemptService,
+                org.mockito.Mockito.mock(com.helloai.core.planner.support.DecomposeLeaseRenewer.class),
+                planDraftRoundService, planDraftMapper,
                 planDraftService, new PlanDraftFindingsStore(planDraftMapper), constraintDocCatalog);
 
         // 暂存区 findings 存储用真实实现（写/清同源是被测语义）；mapper 用最小内存桩承接读改写

@@ -353,6 +353,18 @@ public interface TaskService extends IService<Task> {
     String currentDecomposeAttempt(Long taskId);
 
     /**
+     * 续租当前拆解（`G-053` L4）：仅当任务仍 {@code PLANNING} 且 attemptId 未被新一轮取代时，
+     * 推后 {@code decompose_lease_until}。
+     *
+     * <p><b>它降低的是「活着的长拆解被判死」的概率，不承担正确性</b>：正确性由
+     * {@link #casStatusForAttempt} 与 {@code task_plan_attempt.attempt_no} 的 fencing 保证。
+     * 因此续租失败只让心跳停止、由巡检/派发器兜底，不阻断主流程。</p>
+     *
+     * @return {@code false} = 任务已离开 PLANNING 或已被新一轮取代（调用方停止续租）
+     */
+    boolean renewDecomposeLease(Long taskId, String attemptId, OffsetDateTime leaseUntil);
+
+    /**
      * 带<b>拆解归属校验</b>的状态 CAS：{@code WHERE id=? AND status=? AND decompose_attempt_id=?}。
      *
      * <p><b>为什么必须连 attemptId 一起比</b>：只比状态挡不住「跨 attempt 的迟到写入」——
