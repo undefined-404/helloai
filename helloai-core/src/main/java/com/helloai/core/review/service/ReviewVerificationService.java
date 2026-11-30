@@ -9,6 +9,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.util.Set;
+
 /**
  * reviewer 侧确定性复验（`GT-6②`）。
  *
@@ -29,6 +31,10 @@ import org.springframework.stereotype.Service;
 @Service
 @RequiredArgsConstructor
 public class ReviewVerificationService {
+
+    /** 平台默认工作目录：声明这两个之一时按执行者 workDir 复验（规划器常写 `/workspace`）。 */
+    private static final Set<String> PLATFORM_DEFAULT_CWDS =
+            Set.of(AcceptanceCommand.DEFAULT_CWD, "/workspace");
 
     private final AcceptanceVerifier acceptanceVerifier;
     private final ReviewProperties reviewProperties;
@@ -73,13 +79,16 @@ public class ReviewVerificationService {
     }
 
     /**
-     * 复验工作目录：只覆盖「默认 cwd」，显式声明原样尊重。
+     * 复验工作目录：平台默认目录（{@code /workspace/repo}、{@code /workspace}）覆盖为执行者
+     * {@code workDir}；自定义子目录原样尊重。
      *
-     * <p>平台仓在审核通过前不含执行者改动，按 `/workspace/repo` 跑会把「文件确实写了」判成失败；
-     * 执行者实际落点是 {@code gitDispatch.workDir}（`exec/s{sid}/repo`）。</p>
+     * <p><b>为什么把 {@code /workspace} 也算默认</b>：规划器生成 `acceptanceCommand` 时常把
+     * cwd 写成 {@code /workspace}（不是协议默认 {@code /workspace/repo}），但执行者实际落点是
+     * {@code exec/s{sid}/repo}；不覆盖就会「文件确实写了、复验却找不到」。自定义子目录
+     * （如 {@code /workspace/exec/s22/repo/sub}）仍保留声明值，避免误改有意的路径。</p>
      */
     private static AcceptanceCommand withExecutorWorkDir(AcceptanceCommand command, SubTaskView subTask) {
-        if (!AcceptanceCommand.DEFAULT_CWD.equals(command.cwd())) {
+        if (!PLATFORM_DEFAULT_CWDS.contains(command.cwd())) {
             return command;
         }
         GitDispatchPayload dispatch = GitDispatchPayload.from(subTask.context() == null

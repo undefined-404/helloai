@@ -141,6 +141,31 @@ class ReviewVerificationServiceTest {
         assertThat(captor.getValue().cwd()).isEqualTo(workDir);
     }
 
+    @Test
+    @DisplayName("cwd 声明平台默认 /workspace ⇒ 同样回落到执行者 workDir（规划器常见写法）")
+    void platformWorkspaceCwdFallsBackToExecutorWorkDir() {
+        String workDir = "/workspace/exec/s22/repo";
+        Map<String, Object> ctx = new HashMap<>();
+        ctx.put(SubTaskContextKeys.ACCEPTANCE_COMMAND, Map.of(
+                "cmd", "test -f gt4-probe.txt", "cwd", "/workspace"));
+        ctx.put("gitDispatch", Map.of(
+                "repoUrl", "https://gitee.com/acme/repo",
+                "baseSha", "abc123",
+                "branchName", "helloai/t10-s22-a1",
+                "startFrom", "fresh",
+                "workDir", workDir));
+        SubTaskView subTask = new SubTaskView(22L, 10L, SubTaskStatus.REVIEW, null, 0,
+                "写接口文档", "整理 REST 接口清单", "接口文档", "覆盖全部端点", null, ctx, List.of());
+        ArgumentCaptor<AcceptanceCommand> captor = ArgumentCaptor.forClass(AcceptanceCommand.class);
+        when(acceptanceVerifier.verify(eq(10L), eq(22L), captor.capture()))
+                .thenReturn(new AcceptanceVerifier.Result(
+                        AcceptanceVerifier.Status.PASSED, "ok", 0, "test -f gt4-probe.txt", "ok"));
+
+        service.verify(subTask);
+
+        assertThat(captor.getValue().cwd()).isEqualTo(workDir);
+    }
+
     private static SubTaskView subTaskWithCommand() {
         return subTask(Map.of(SubTaskContextKeys.ACCEPTANCE_COMMAND,
                 Map.of("cmd", "mvn -B test -DskipTests=false", "spec", "maven",
