@@ -94,7 +94,7 @@ public class GitAuditTools {
         }
         // 一律用绑定的 taskId，不采信入参：入口的 taskId 形参只是注入落点（schema 门控），
         // 若拿模型给的值去定位工作区，等于允许它读任意任务的仓库。
-        Path repoDir = resolveRepoDir(ids.taskId());
+        Path repoDir = resolveAuditRepoDir(ids);
         if (repoDir == null) {
             return repoDirUnavailable(ids.taskId());
         }
@@ -146,7 +146,7 @@ public class GitAuditTools {
         if (ids == null) {
             return "拒绝：缺少执行链上下文（本工具只能由内部执行链调用）。";
         }
-        Path repoDir = resolveRepoDir(ids.taskId());
+        Path repoDir = resolveAuditRepoDir(ids);
         if (repoDir == null) {
             return repoDirUnavailable(ids.taskId());
         }
@@ -242,6 +242,41 @@ public class GitAuditTools {
                 || status == SubTaskStatus.CANCELLED
                 // 死信：熔断停放、执行已停，工作区不会被继续写（但可被重派 ⇒ 不是状态机终态）
                 || status == SubTaskStatus.DEAD_LETTER;
+    }
+
+    /**
+     * 审计读哪个仓库：载荷带 {@code workDir} 时读执行方独立 clone，否则读平台仓。
+     *
+     * <p><b>为什么不能只读平台仓</b>（`GT-8` 丙形态）：内部 LLM 在 {@code exec/s{sid}/repo}
+     * 里写文件，平台仓是干净的。只读平台仓会得到「工作区与基线一致」，而执行者明明写了文件——
+     * 与代提交那条「在平台仓算得到空提交」是同一个错误的两面。判据与
+     * {@code ExecutorCommitCoordinator} / {@code GitBoundarySyncService} 同源：看载荷的
+     * {@code workDir}，而不是猜目录是否存在。</p>
+     */
+    Path resolveAuditRepoDir(ToolInvocationContext.Ids ids) {
+        if (ids == null || ids.taskId() == null) {
+            return null;
+        }
+        if (ids.subTaskId() != null) {
+            try {
+                SubTaskSnapshot subTask = subTaskQueryPort.findById(ids.subTaskId());
+                if (subTask != null) {
+                    GitDispatchPayload payload = GitDispatchPayload.from(
+                            subTask.context() == null ? null : subTask.context().get(GitDispatchPayload.KEY));
+                    if (payload != null && payload.workDir() != null) {
+                        Path exec = workspaceLocator.execRepoDir(ids.taskId(), ids.subTaskId());
+                        if (exec != null) {
+                            return exec;
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                // 读不到载荷按平台仓处理：审计精度下降，但不该让工具整个不可用
+                log.debug("读取子任务 gitDispatch 失败，回落平台仓: subTaskId={}, err={}",
+                        ids.subTaskId(), e.toString());
+            }
+        }
+        return workspaceLocator.repoDir(ids.taskId());
     }
 
     /**

@@ -68,6 +68,9 @@ class AgentMcpServerServiceImplTest {
             "internal_run_in_sandbox",
             // GT-4②：执行中途阶段提交（最终提交仍由平台完成）。
             "internal_commit_stage",
+            // GT-3：git 审计工具（可见性另由 GitAuditToolContributor 按配置收窄）。
+            "internal_git_status",
+            "internal_git_diff",
             "internal_run_skill",
             "internal_read_artifact",
             "internal_export_artifact",
