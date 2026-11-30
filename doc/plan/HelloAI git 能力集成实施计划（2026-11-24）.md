@@ -50,7 +50,7 @@
 | `GT-6` | reviewer 基于提交代码验证 | 已完成 | — |
 | `GT-7` | 平台代建分支 + 短期凭证 | 部分完成 | 凭证下发真机（如未覆盖）；上层编排归 `GT-9③` |
 | `GT-8` | 独立 clone + 合并队列 | 部分完成 | 规划输出守卫 + 自动链同轮串联；容器形态 |
-| `GT-9` | 分支集成测试 | 部分完成 | G-027 V1~V5 回填；上层编排真机（需外部 agent） |
+| `GT-9` | 分支集成测试 | 部分完成 | 外部链上层编排已真机通过；剩 G-027 V1/V3/V4/V5 |
 | `GT-10` | app 容器工作区可见性 | 部分完成 | Linux 同路径判据②③ |
 | `GT-11` | 执行者分支与接力谱系 | 已完成 | — |
 | `GT-12` | 单向发布与工作区前进 | 已完成 | — |
@@ -71,9 +71,9 @@
 
 ## 2.3 需外部 agent 在线
 
-- `GT-9③`：外部 agent 子任务「过审 → `onSubTaskApproved` → 取回 → 合并 → 发布」完整编排真机；依赖外部 CLI agent 在线。
-- `GT-9①`：G-027 五项前置验证逐项回填（无头运行 / 凭证闭环 / 验收机计时 / touchedPaths 可用率 / worker 中断接续）。
-- 已知风险：RV-3 覆盖批评可能把「通过」判成 `INCONCLUSIVE`，外部 agent 闭环时需同步确认 reviewer 模型输出稳定。
+- `GT-9③`：Trae 的 claim / start / submit / rework、凭证签发、执行者分支 push 已真机；剩「review 前取回执行者分支 + 边界收口」时序修复与完整复跑。
+- `GT-9①`：G-027 中**凭证闭环**已真机（7 次签发）；剩 V1 无头运行 / V3 验收机计时 / V4 touchedPaths 可用率 / V5 worker 中断接续。
+- 已知风险：①RV-3 覆盖批评可能把「通过」判成 `INCONCLUSIVE`；②外部分支可能在 review 启动后才 push，取回到 base 导致复验失败（本轮已实测，需 review 前置分支就绪门）。
 
 ## 2.4 口径 / 文档
 
@@ -234,7 +234,13 @@
   - 「远端没这条分支」= `NOTHING_TO_SYNC`（不是失败）；取回失败才挂人工；
   - 分支形态判据必须早于取回，防止在任务分支位置造本地 ref；
   - 沙箱内不执行 git，取回由平台侧 JGit 完成。
-- **剩余**：G-027 五项前置回填；上层编排（过审 → 取回 → 合并 → 发布）真机；需外部 agent 在线。
+- **2026-11-30 真机发现（外部 agent）**：Trae claim / start / submit / rework 全通；凭证签发事件 7 条；执行者分支远端确有提交 `22a946e1…`。但 ① 复验在 fetch 前执行 `acceptanceCommand` ⇒ exit 1；② 边界收口仍从 `exec` clone 取分支（得到 base `ce02f81e`）⇒ 合并无改动、验收失败、未发布。`git_boundary_synced` 结果 `ACCEPTANCE_FAILED` 并挂人工标记。⇒ 外部链需要「review 前把远端执行者分支取回并更新 exec 工作区」（或在外部链跳过确定性复验），边界收口复用同一取回结果。
+- **方案 A 已实现**：`GitRemoteGateway#fetchBranchForReview` + `GitBoundarySyncService#syncExecutorBranchForReview` + reviewer prompt 注入 `workDir`；84 例单测全绿。
+- **2026-11-30 第四轮真机**：取回与 `workDir` 注入均生效（`status=FETCHED`，reviewer Prompt 含 exec 路径），但 review 在 Trae push 前启动，取回到 base `ce02f81e`；远端分支随后才到 `6fbc63ea` ⇒ 复验 `exitCode=1`，仍 `INCONCLUSIVE`。⇒ 需在 review 前校验远端执行者分支 sha 存在且 ≠ base，未就绪则延后 review（或强制外部 agent push 后再 submitResult）。
+- **两者都做已实现（待重启真机复跑）**：`McpAgentReportServiceImpl#submitResult` 对带 `acceptanceCommand` 的外部 git 任务校验「远端执行者分支存在且 HEAD ≠ base」，未推进则拒绝提交（`executor_branch_not_ready`）；`prepareExternalExecutorBranchForReview` 增加 20s 等待窗口；`submitResult` 门也增加最多 30s 等待；门控仅对 `AcceptanceCommand#verifiesCode()` 的命令启用（纯 git/勘察命令不误拦）。相关 169 例单测全绿。
+- **2026-11-30 第五轮真机**：提交门按预期拒绝 3 次「分支仍为 base」的提交；Trae 的 push 在最后一次拒绝后才到达（远端 `1e0ebe32`），随后它 reportBlocked。⇒ 已把提交门改为最多 30s 等待窗口，避免「晚几秒的 push」被误判；待重启复跑。
+- **2026-11-30 第六轮真机**：平台提交门在 30s 窗口内反复取到 base 并拒绝 4 次；Trae 直到最后一次拒绝后才把远端分支推到 `e31745ad`，随后自行 `reportBlocked`。⇒ 平台门控行为正确，卡点是 **Trae 未按「先 push 再 submitResult」执行**；需让 Trae 重新下载/加载最新 SKILL.md（§1.2.bis），或切换遵守该契约的 Qoder agent。
+- **剩余**：外部 agent 遵守 push-before-submit 后复跑；G-027 V1/V3/V4/V5；上层编排完整闭环。
 
 ## 第 5 步：单向发布（`GT-12`，已完成）
 

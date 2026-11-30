@@ -254,6 +254,26 @@ Content-Type: application/json
   平台按 trailer 聚合、按分支计算 diff；缺 `Agent-Id` 会被拒。
 - 不要重命名 / 删除分支；失败不要 `force push`。
 
+#### 提交顺序（硬顺序，平台会校验）
+
+必须严格按以下顺序，**不能先 submitResult 再慢慢 push**：
+
+1. `POST /api/agent/git-credential` 获取 `repoUrl / branchName / token`；
+   1.5 **`claimSubTask` 成功后立即调用 `startSubTask`**（claim 只到 `ASSIGNED`，start 才到 `IN_PROGRESS`）；
+2. `git clone <repoUrl>`，`git checkout <branchName>`；
+3. 在仓库内完成代码/文件改动；
+4. `git add` + `git commit`（commit message 必须带上面两个 trailer）；
+5. `git push origin HEAD:refs/heads/<branchName>`；
+6. 用 `git ls-remote --heads <repoUrl> <branchName>` 核对远端 tip 等于本地 `git rev-parse HEAD`（至少必须不是 base）；
+7. 确认远端分支已推进后，才调用 `submitResult`。
+
+平台在 `submitResult` 时会校验远端执行者分支：**未推进即返回 `accepted=false, reason=executor_branch_not_ready`**。收到该原因时：
+
+- 先重新 `git push` 并用 `git ls-remote` 确认；
+- 可做有限重试（例如 3 次、间隔递增）；
+- **不要直接 `reportBlocked`**——这通常只是 push 还没到达，不是任务无法完成；
+- 只有 `ls-remote` 明确显示分支不存在或权限不可恢复时，才用 `reportBlocked` 并附原始错误。
+
 #### 凭证使用
 
 - `username` / `token` 只用于本次 clone / push；用 HTTPS 临时凭证，**不要写入仓库 `.git/config`、脚本或日志**。
