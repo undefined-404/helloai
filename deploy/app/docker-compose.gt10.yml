@@ -1,0 +1,63 @@
+# ============================================================================
+# GT-10 container-form probe override (TEST ONLY, Linux host).
+#
+# NOT part of the default stack. Load it explicitly, together with the base file.
+# It exists to prove the app CONTAINER sees the SAME host workspace path that
+# OpenSandbox mounts, without touching the production compose defaults.
+#
+# Usage (from deploy/app; stop the IDEA backend first -- port 6565 conflicts):
+#
+#   GT10_WORKSPACE_ROOT=/data/helloai-workspace \
+#   docker compose -f docker-compose.yml -f docker-compose.gt10.yml up -d --no-deps app
+#
+#   docker exec helloai-app sh -lc 'test -d "$SANDBOX_VOLUME_WORKSPACE_ROOT" && echo VISIBLE'
+#
+# Preconditions (all required):
+#   1. deploy/app/helloai-start-1.0.0-SNAPSHOT.jar exists (base file mounts it).
+#   2. Host middleware is already running with mapped ports:
+#      15432 postgres / 26379 redis / 25672 rabbitmq / 29000 minio / 8090 sandbox.
+#      This file deliberately uses host.docker.internal instead of the compose
+#      service names: the middleware is started by the ROOT compose, not by this
+#      compose project, so service-name DNS does not resolve here.
+#   3. OpenSandbox server's [storage].allowed_host_paths includes
+#      GT10_WORKSPACE_ROOT (recreate the server after changing it).
+#   4. GT10_WORKSPACE_ROOT is an ABSOLUTE Linux path. It is mounted at the SAME
+#      path inside the app container because the app hands host absolute paths
+#      to OpenSandbox. Windows hosts are not supported by this override.
+#   5. LLM / AES credentials come from the existing .env or environment
+#      (HELLOAI_CREDENTIAL_AES_KEY_BASE64 etc.); this file does not add any.
+#
+# Why --no-deps: app's base depends_on would pull the compose-internal postgres /
+# redis / rabbitmq / minio services, which conflict with the already-running
+# containers. The probe only needs the app container on the host network path.
+# ============================================================================
+services:
+  app:
+    extra_hosts:
+      # Linux: make the host reachable as host.docker.internal.
+      - "host.docker.internal:host-gateway"
+    environment:
+      # Use local profile and override every connection point to the host ports.
+      SPRING_PROFILES_ACTIVE: local
+      SPRING_DATASOURCE_URL: "jdbc:postgresql://host.docker.internal:15432/helloai?currentSchema=public&reWriteBatchedInserts=true"
+      SPRING_DATASOURCE_USERNAME: "${DATASOURCE_USERNAME:-postgres}"
+      SPRING_DATASOURCE_PASSWORD: "${DATASOURCE_PASSWORD:-postgres}"
+      SPRING_DATA_REDIS_HOST: host.docker.internal
+      SPRING_DATA_REDIS_PORT: "26379"
+      SPRING_DATA_REDIS_PASSWORD: "${REDIS_PASSWORD:-}"
+      RABBITMQ_HOST: host.docker.internal
+      RABBITMQ_PORT: "25672"
+      RABBITMQ_USERNAME: "${RABBITMQ_USERNAME:-guest}"
+      RABBITMQ_PASSWORD: "${RABBITMQ_PASSWORD:-guest}"
+      RABBITMQ_VHOST: "${RABBITMQ_VHOST:-/}"
+      MINIO_ENDPOINT: "http://host.docker.internal:29000"
+      MINIO_ACCESS_KEY: "${MINIO_ACCESS_KEY:-minioadmin}"
+      MINIO_SECRET_KEY: "${MINIO_SECRET_KEY:-minioadmin123}"
+      MINIO_BUCKET: "${MINIO_BUCKET:-helloai-artifacts}"
+      SANDBOX_URL: "http://host.docker.internal:8090"
+      # GT-10 subject under test: container sees the same host path as sandboxes.
+      SANDBOX_VOLUME_ENABLED: "true"
+      SANDBOX_VOLUME_WORKSPACE_ROOT: "${GT10_WORKSPACE_ROOT:?set GT10_WORKSPACE_ROOT to the host workspace dir}"
+    volumes:
+      # Same path on both sides, by design (host absolute path is passed to sandboxes).
+      - "${GT10_WORKSPACE_ROOT:?set GT10_WORKSPACE_ROOT to the host workspace dir}:${GT10_WORKSPACE_ROOT:?set GT10_WORKSPACE_ROOT to the host workspace dir}"
