@@ -850,6 +850,11 @@ public class SubTaskDispatchServiceImpl implements SubTaskDispatchService {
      * </ul>
      */
     private void prepareGitDispatch(SubTask subTask, Task task, com.helloai.core.agent.entity.Agent executor) {
+        // 外部执行者按载荷自行 clone，远端任务分支是硬前提；内部 LLM 不跑 git，不必需。
+        // 这个声明必须传给前置：失败计数耗尽时，只有必需方会被判 BLOCKED（precheck），
+        // 非必需方仍按 PREPARED 放行——否则「远端不可达」会把内部任务一起挡住。
+        boolean remoteBranchRequired = executor != null
+                && executor.getAccessType() == AgentAccessType.CLI_CLIENT;
         GitDispatchPreparer.Result prep = gitDispatchPreparer.prepare(
                 subTask.getTaskId(),
                 subTask.getId(),
@@ -860,7 +865,8 @@ public class SubTaskDispatchServiceImpl implements SubTaskDispatchService {
                 subTask.getContext(),
                 readGitDispatch(subTask),
                 // 无显式覆盖：起点一律按 sub_task.context.startFrom 读（读不出即未声明）
-                null);
+                null,
+                remoteBranchRequired);
         if (prep.status() == GitDispatchPreparer.Status.NOT_GIT_TASK) {
             return;
         }
@@ -870,8 +876,7 @@ public class SubTaskDispatchServiceImpl implements SubTaskDispatchService {
         //   内部 LLM 在沙箱里不跑 git（GT-3 收窄），产出由平台代 commit 到执行者分支，
         //   远端任务分支对它完全不必需 ⇒ 拿这条去拦内部任务等于把两件无关的事绑在一起。
         if (prep.ok() && !prep.remoteBranchReady()
-                && executor != null
-                && executor.getAccessType() == AgentAccessType.CLI_CLIENT) {
+                && remoteBranchRequired) {
             // 缓一轮（不是永久失败）：意图还在，job 下一轮可能就建好了。
             // 直接抛异常会让兜底巡检每轮撞同一条；置 BLOCKED 又把瞬态当成了配置类。
             throw new BizException(400, "远端任务分支尚未就绪，暂不派发外部执行者（等异步建分支 job）: "
@@ -908,15 +913,20 @@ public class SubTaskDispatchServiceImpl implements SubTaskDispatchService {
     /**
      * 该前置失败是否属「等人工」（配置 / 声明不改就永不会成功）。
      *
-     * <p>只挑两种：{@link GitDispatchPreparer.Status#ENV_UNSUPPORTED}（沙箱配置禁忌）与
-     * {@link GitDispatchPreparer.Status#START_POINT_UNDECIDED}（未声明起点）。
+     * <p>只挑三种：{@link GitDispatchPreparer.Status#ENV_UNSUPPORTED}（沙箱配置禁忌）、
+     * {@link GitDispatchPreparer.Status#START_POINT_UNDECIDED}（未声明起点）与
+     * {@link GitDispatchPreparer.Status#REMOTE_BRANCH_UNAVAILABLE}（远端任务分支连试达阈值）。
      * {@code REJECTED}（地址不在白名单）虽然也是配置问题，但它可经「改任务声明白名单」修复，
      * 而改声明就是重派时会重新读的东西——先按可重试处理，避免把人逼到改库。
      * {@code FAILED}（网络 / 序号）明确可重试。</p>
+     *
+     * <p><b>可测性</b>：包内可见而非 private——这条判据决定「落 BLOCKED 还是留 PENDING」，
+     * 是 GT-7 真机暴露过的缺口（耗尽后仍反复重派），值得一个不依赖整条派发链的单测。</p>
      */
-    private static boolean isPrecheckFailure(GitDispatchPreparer.Status status) {
+    static boolean isPrecheckFailure(GitDispatchPreparer.Status status) {
         return status == GitDispatchPreparer.Status.ENV_UNSUPPORTED
-                || status == GitDispatchPreparer.Status.START_POINT_UNDECIDED;
+                || status == GitDispatchPreparer.Status.START_POINT_UNDECIDED
+                || status == GitDispatchPreparer.Status.REMOTE_BRANCH_UNAVAILABLE;
     }
 
     /** 读该子任务上一次派发写下的载荷；没有 / 结构不符 ⇒ {@code null}。 */

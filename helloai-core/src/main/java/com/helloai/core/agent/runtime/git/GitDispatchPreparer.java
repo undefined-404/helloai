@@ -118,17 +118,22 @@ public class GitDispatchPreparer {
          */
         ENV_UNSUPPORTED,
         /**
-         * 远端任务分支尚未就绪（`GT-7`）：<b>只对外部执行者成立</b>。
+         * 远端任务分支连试多次仍未建成（`GT-7`）：<b>配置类不可自愈</b>。
          *
-         * <p>纯外部 agent 按载荷里的 {@code repoUrl} / {@code branchName} 自行 clone，
-         * 远端没有那条分支时它<b>只能自建</b>——落在别的起点上，于是分叉，而派发与执行
-         * 都会「成功」。故对外部执行者必须等（缓一轮，不是永久失败），对内部 LLM 不适用
-         * （它在沙箱里不跑 git，产出由平台代 commit 到执行者分支）。</p>
+         * <p>判据是 {@link GitRemoteBranchIntent#exhausted}（连续失败达阈值），此时
+         * 远端不可达 / 凭证无效 / 基线 sha 不存在这类原因重派一万次结果恒定。必须落
+         * {@code BLOCKED}（precheck）等人工，否则孤儿巡检每轮撞同一条错，且外部 agent
+         * 会按载荷自建一条落在别的起点的分支——派发与执行都会「成功」，缺陷只体现在分叉上。</p>
          *
-         * <p><b>是否算「等人工」由失败计数决定</b>：见 {@link GitRemoteBranchIntent#exhausted}。
-         * 缓一轮与永久阻塞的处置完全不同，不能合成一个状态。</p>
+         * <p><b>与「尚未就绪」的区别</b>：未达阈值只缓一轮（{@code PREPARED} +
+         * {@code remoteBranchReady=false}），不到阈值不能判死；已耗尽才进本状态。
+         * 两者处置相反，不能合成一个状态。</p>
+         *
+         * <p><b>只对远端分支必需方成立</b>：是否要求远端分支由调用方通过
+         * {@code remoteBranchRequired} 声明。内部 LLM 在沙箱里不跑 git，产出由平台代
+         * commit 到执行者分支，不必因远端建分支失败被一并挡住。</p>
          */
-        REMOTE_BRANCH_NOT_READY,
+        REMOTE_BRANCH_UNAVAILABLE,
         /** 真试了但失败（能力未启用 / 仓库拉不下来 / 序号算不出 / 建分支失败）。 */
         FAILED
     }
@@ -173,6 +178,26 @@ public class GitDispatchPreparer {
     public Result prepare(Long taskId, Long subTaskId, Map<String, Object> taskContext,
                           Map<String, Object> subTaskContext,
                           GitDispatchPayload previousPayload, StartFrom explicitStart) {
+        return prepare(taskId, subTaskId, taskContext, subTaskContext,
+                previousPayload, explicitStart, false);
+    }
+
+    /**
+     * 同 {@link #prepare(Long, Long, Map, Map, GitDispatchPayload, StartFrom)}，
+     * 额外声明<b>本次派发是否必需远端任务分支</b>。
+     *
+     * <p>外部 agent 按载荷自行 clone，远端没有任务分支时只能自建（分叉），故必需；
+     * 内部 LLM 在沙箱里不跑 git，不必需。只有必需方才会在失败计数耗尽时拿到
+     * {@link Status#REMOTE_BRANCH_UNAVAILABLE}，非必需方仍按 {@code PREPARED} 放行
+     * ——两件事的处置不同，不能由本类替调用方猜。</p>
+     *
+     * @param remoteBranchRequired 是否必需远端任务分支（见方法说明）
+     * @return 结论（不抛异常：失败也是结论，由调用方决定阻塞还是继续）
+     */
+    public Result prepare(Long taskId, Long subTaskId, Map<String, Object> taskContext,
+                          Map<String, Object> subTaskContext,
+                          GitDispatchPayload previousPayload, StartFrom explicitStart,
+                          boolean remoteBranchRequired) {
         if (taskId == null || subTaskId == null) {
             return Result.of(Status.FAILED, "缺少 taskId / subTaskId，无法定位任务仓库（taskId="
                     + taskId + ", subTaskId=" + subTaskId + "）");
@@ -210,8 +235,14 @@ public class GitDispatchPreparer {
         //   由 GitRemoteBranchPrepareTask 异步完成；这里只回答「记账上就绪了吗」。
         //   未就绪**不阻断全部分支**：内部 LLM 在沙箱里不跑 git，它对远端分支完全不必需；
         //   阻断它会让「远端不可达」把内部任务一起挡住，那是两件无关的事。是否阻断由调用方
-        //   按执行者类型决定（见 Result#remoteBranchReady）。
+        //   按执行者类型决定（见 Result#remoteBranchReady 与 remoteBranchRequired）。
         RemoteBranchCheck remote = checkRemoteTaskBranch(taskContext);
+        if (remoteBranchRequired && remote.exhausted()) {
+            // 已耗尽（远端不可达 / 凭证无效 / 基线 sha 不存在）⇒ 重派一万次结果恒定。
+            // 提前返回专有状态，由调用方落 BLOCKED（precheck），不再按「缓一轮」处理——
+            // 否则外部 agent 会被反复派出去自建分叉，派发与执行都「成功」。
+            return Result.of(Status.REMOTE_BRANCH_UNAVAILABLE, remote.message());
+        }
 
         Optional<Result> reused = reuseIfUntouched(repoDir, decl, previousPayload, remote);
         if (reused.isPresent()) {
@@ -280,7 +311,7 @@ public class GitDispatchPreparer {
     private RemoteBranchCheck checkRemoteTaskBranch(Map<String, Object> taskContext) {
         String readySha = GitRemoteBranchIntent.readySha(taskContext);
         if (readySha != null) {
-            return new RemoteBranchCheck(true, "远端任务分支已就绪@" + readySha);
+            return new RemoteBranchCheck(true, "远端任务分支已就绪@" + readySha, false);
         }
         if (GitRemoteBranchIntent.exhausted(taskContext)) {
             // ★配置类不可自愈：重试一万次也还是同一个结果（远端不可达 / 凭证无效 /
@@ -290,19 +321,21 @@ public class GitDispatchPreparer {
                     "远端任务分支连试 " + GitRemoteBranchIntent.failures(taskContext)
                             + " 次仍未建成（远端不可达 / 凭证无效 / 基线 sha 不存在），"
                             + "外部执行不会成功——请查看时间线 " + TimelineEventCode.GIT_REMOTE_BRANCH_PREPARE_FAILED.code()
-                            + " 的 reason 字段");
+                            + " 的 reason 字段",
+                    true);
         }
         return new RemoteBranchCheck(false,
-                "远端任务分支尚未就绪（异步建分支 job 未完成或未排入），本轮不派发外部执行者");
+                "远端任务分支尚未就绪（异步建分支 job 未完成或未排入），本轮不派发外部执行者", false);
     }
 
     /**
      * 远端任务分支就绪判据的结论。
      *
-     * @param ready  是否已就绪（记账值存在）
-     * @param message 人可读说明（进日志 / 阻塞原因）
+     * @param ready     是否已就绪（记账值存在）
+     * @param message   人可读说明（进日志 / 阻塞原因）
+     * @param exhausted 连续失败是否已达阈值（{@code false} ⇒ 只缓一轮，{@code true} ⇒ 等人工）
      */
-    private record RemoteBranchCheck(boolean ready, String message) {
+    private record RemoteBranchCheck(boolean ready, String message, boolean exhausted) {
     }
 
     /**

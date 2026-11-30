@@ -135,8 +135,12 @@ public class GitRemoteBranchPreparer {
         GitRemoteGateway.CreateBranchResult result =
                 boundarySyncService.ensureRemoteTaskBranch(taskId, baseSha);
         Map<String, Object> patch = new HashMap<>();
-        if (result.ok()) {
-            patch.put(GitRemoteBranchIntent.KEY_READY, result.sha());
+        // ★「成功」必须同时有 sha：KEY_READY 的值就是派发前置的解密后判据，写进空值等于
+        //   把「已就绪」记成 null——下一轮仍判未就绪，但本轮会误清意图（不再重扫），
+        //   任务从此静默卡死。缺 sha 一律走失败路径，让计数继续累加、意图保留。
+        String sha = result.sha();
+        if (result.ok() && sha != null && !sha.isBlank()) {
+            patch.put(GitRemoteBranchIntent.KEY_READY, sha);
             // ★清意图必须显式置 null：留着一个时间戳会让 job 每轮重扫同一任务，
             //   而 createRemoteBranch 的幂等命中会把它记成「本轮又建成了」——
             //   统计数字越来越好看，实际什么也没做（这类自我美化最难发现）。
@@ -145,10 +149,10 @@ public class GitRemoteBranchPreparer {
             applyPatch(taskId, patch);
             recordEvent(taskId, TimelineEventCode.GIT_REMOTE_BRANCH_PREPARED, Map.of(
                     "branch", BranchNaming.task(taskId),
-                    "sha", result.sha() == null ? "" : result.sha(),
+                    "sha", sha,
                     "status", result.status().name()));
             log.info("远端任务分支已建立: taskId={}, status={}, sha={}",
-                    taskId, result.status(), result.sha());
+                    taskId, result.status(), sha);
             return true;
         }
 
@@ -157,7 +161,9 @@ public class GitRemoteBranchPreparer {
         // 意图**保留**：瞬时失败要靠下一轮重试自愈；配置类失败也保留，让计数继续累加，
         // 派发前置据 exhausted() 转阻塞（而不是在这里把任务判死）
         applyPatch(taskId, patch);
-        String reason = reasonOf(result);
+        String reason = result.ok()
+                ? "远端返回成功但未给出分支 sha（记账无法成立，按失败重试）"
+                : reasonOf(result);
         recordEvent(taskId, TimelineEventCode.GIT_REMOTE_BRANCH_PREPARE_FAILED, Map.of(
                 "branch", BranchNaming.task(taskId),
                 "status", result.status().name(),

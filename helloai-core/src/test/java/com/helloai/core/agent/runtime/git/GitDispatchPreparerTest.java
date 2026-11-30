@@ -611,8 +611,8 @@ class GitDispatchPreparerTest {
     }
 
     @Test
-    @DisplayName("GT-7：失败计数达阈值 ⇒ remoteBranchReady=false（调用方转阻塞），且不抛异常")
-    void exhaustedFailuresKeepNotReady() throws Exception {
+    @DisplayName("GT-7：失败耗尽但远端分支非必需 ⇒ 仍 PREPARED（内部 LLM 不被远端拖住）")
+    void exhaustedFailuresKeepNotReadyWhenNotRequired() throws Exception {
         Path remote = tempDir.resolve("remote3.git");
         Path seed = tempDir.resolve("seed3");
         Git.init().setBare(true).setDirectory(remote.toFile()).call().close();
@@ -625,11 +625,62 @@ class GitDispatchPreparerTest {
         taskContext.put(GitRemoteBranchIntent.KEY_FAILURES,
                 GitRemoteBranchIntent.CONFIG_FAILURE_THRESHOLD);
 
+        // 默认重载 = 非必需（内部 LLM 路径）
         GitDispatchPreparer.Result result = f.preparer.prepare(TASK_ID, SUB_TASK_ID,
                 taskContext, null, null, null);
 
         // 前置本身仍成功：分支建不出来是「远端分支」这件事的状态，不是派发前置的失败。
-        // 拦不拦由调用方按「执行者是不是外部 agent」决定 —— 内部 LLM 完全不需要远端分支。
+        // 内部 LLM 在沙箱里不跑 git，完全不需要远端分支 —— 不能把两件事绑在一起。
+        assertThat(result.status()).isEqualTo(GitDispatchPreparer.Status.PREPARED);
+        assertThat(result.remoteBranchReady()).isFalse();
+    }
+
+    @Test
+    @DisplayName("★GT-7：失败耗尽 + 远端分支必需 ⇒ REMOTE_BRANCH_UNAVAILABLE（落 BLOCKED/precheck）")
+    void exhaustedAndRequiredIsUnavailable() throws Exception {
+        Path remote = tempDir.resolve("remote4.git");
+        Path seed = tempDir.resolve("seed4");
+        Git.init().setBare(true).setDirectory(remote.toFile()).call().close();
+        String base = seedRepo(seed, remote);
+        Fixture f = new Fixture(gitProperties(true, seed, remote));
+
+        Map<String, Object> taskContext = new java.util.HashMap<>();
+        taskContext.put("repoUrl", uri(seed));
+        taskContext.put("baseSha", base);
+        taskContext.put(GitRemoteBranchIntent.KEY_FAILURES,
+                GitRemoteBranchIntent.CONFIG_FAILURE_THRESHOLD);
+
+        GitDispatchPreparer.Result result = f.preparer.prepare(TASK_ID, SUB_TASK_ID,
+                taskContext, null, null, null, true);
+
+        // 真机缺口（2026-11-30）：耗尽后仍返回 PREPARED 会让调用方按「缓一轮」处理，
+        // 外部 agent 每轮被派一次却永远建不出远端分支 —— 必须升级为专有状态。
+        assertThat(result.status()).isEqualTo(GitDispatchPreparer.Status.REMOTE_BRANCH_UNAVAILABLE);
+        assertThat(result.ok()).isFalse();
+        assertThat(result.message()).contains("3 次");
+        // 专有状态必须可辨认出是哪条时间线线索，否则处置人只能猜
+        assertThat(result.message()).contains("git_remote_branch_prepare_failed");
+    }
+
+    @Test
+    @DisplayName("GT-7：未耗尽 + 远端分支必需 ⇒ PREPARED 但 not ready（缓一轮，不判死）")
+    void notExhaustedAndRequiredStaysPrepared() throws Exception {
+        Path remote = tempDir.resolve("remote5.git");
+        Path seed = tempDir.resolve("seed5");
+        Git.init().setBare(true).setDirectory(remote.toFile()).call().close();
+        String base = seedRepo(seed, remote);
+        Fixture f = new Fixture(gitProperties(true, seed, remote));
+
+        Map<String, Object> taskContext = new java.util.HashMap<>();
+        taskContext.put("repoUrl", uri(seed));
+        taskContext.put("baseSha", base);
+        taskContext.put(GitRemoteBranchIntent.KEY_FAILURES,
+                GitRemoteBranchIntent.CONFIG_FAILURE_THRESHOLD - 1);
+
+        GitDispatchPreparer.Result result = f.preparer.prepare(TASK_ID, SUB_TASK_ID,
+                taskContext, null, null, null, true);
+
+        // 未达阈值 ⇒ 仍可能是瞬时抖动，只缓一轮；判 BLOCKED 会把瞬态当配置类。
         assertThat(result.status()).isEqualTo(GitDispatchPreparer.Status.PREPARED);
         assertThat(result.remoteBranchReady()).isFalse();
     }
