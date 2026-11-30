@@ -102,6 +102,20 @@ class GitTaskContextPortAdapterTest {
         assertThat(f.context).doesNotContainKey("injected");
     }
 
+    @Test
+    @DisplayName("★findContext 容忍 JSONB null 值（Map.copyOf 会在这里 NPE）")
+    void findContextToleratesNullValues() {
+        Fixture f = new Fixture();
+        f.context.put("gitRemoteBranchIntent", null);
+        f.context.put("repoUrl", "https://gitee.com/org/repo");
+
+        Map<String, Object> got = f.adapter.findContext(TASK_ID);
+
+        assertThat(got).containsEntry("repoUrl", "https://gitee.com/org/repo");
+        assertThat(got).containsKey("gitRemoteBranchIntent");
+        assertThat(got.get("gitRemoteBranchIntent")).isNull();
+    }
+
     // ---------------------------------------------------------------- 写侧：薄委托
 
     @Test

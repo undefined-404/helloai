@@ -7,6 +7,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -57,8 +59,10 @@ public class GitTaskContextPortAdapter implements GitTaskContextPort {
             return null;
         }
         Map<String, Object> context = view.context();
-        // 返回副本：调用方（job）要在快照上做多键判断，不该被后续写库就地改掉
-        return context == null ? Map.of() : Map.copyOf(context);
+        // 返回副本：调用方（job）要在快照上做多键判断，不该被后续写库就地改掉。
+        // 不能用 Map.copyOf：JSONB 里的 null 值（如 gitRemoteBranchIntent: null）会让它抛 NPE。
+        return context == null ? Map.of()
+                : Collections.unmodifiableMap(new HashMap<>(context));
     }
 
     @Override

@@ -65,7 +65,7 @@ HelloAI Executor 支持两种执行模式，**推荐在当前对话中被动响�
 > 🔴🔴 **铁律（2026-10-03 实测踩坑，最高优先级）**：收到 `sub_task.assigned` 通知后，**开工前必须先调 `claimSubTask` 认领**。
 > 「收到通知」≠「任务是你的」——平台有「ASSIGNED 超时未领取回收」机制，**约 10 分钟内不 claim 就会把任务收回改派给别的 Agent**，
 > 你直接闷头执行的产出将全部作废。正确顺序恒为：**`claimSubTask`（抢到才继续）→ 执行 → `submitResult` → `ack`**。
-> `claimSubTask` 返回 `claimed=false` 时，看 `reason`（`dependency_not_ready`=前置没做完先别动；`not_task_owner`/`already_claimed_by_other`=任务已被别人抢走；`invalid_status:<状态>`=当前状态不可认领；**`not_in_executor_whitelist`=你不在本任务的执行者白名单内**；**`skill_not_matched`=你缺少本任务要求的必需技能**——后两者属准入限制，重试无意义，请改领其他任务），不要强行开工。
+> `claimSubTask` 返回 `claimed=false` 时，看 `reason`（`dependency_not_ready`=前置没做完先别动；`not_task_owner`/`already_claimed_by_other`=任务已被别人抢走；`invalid_status:<状态>`=当前状态不可认领；**`not_in_executor_whitelist`=你不在本任务的执行者白名单内**；**`skill_not_matched`=你缺少本任务要求的必需技能**——后两者属准入限制，重试无意义，请改领其他任务；**`git_dispatch_not_ready`=git 任务的执行分支尚未派发就绪，等 1~2 分钟重新 claim，不要开工**），不要强行开工。
 > 详见 §1.5.1.bis 收件箱消息类型表。
 
 > 全平台**三通道工具面已对齐为 14 个执行工具**（A0-3 起 REST 直通补齐 `checkIn`/`checkOut`/`getAgentStatus`，
@@ -188,7 +188,7 @@ HelloAI Executor 支持两种执行模式，**推荐在当前对话中被动响�
 | `getAgentStatus` | 启动后查询自身状态，确认鉴权与在线状态后再接活 |
 | `pullTasks` | 查询分配给自己的待处理收件箱（建议每 30 秒轮询一次；唯一的任务感知通道，门铃已搁置）；`includeRead=true` 可附带最近已读消息，每条消息带 `read` 状态位与 `summary` 摘要（`sub_task.rejected`/`sub_task.approved` 携带最近 review 评分/评语） |
 | `ack` | 每条收件箱消息处理完毕后确认（把 `read` 置为 true；未 ack 的消息下次 pull 仍会出现） |
-| `claimSubTask` | 🔴 **开工前必须调**：主动原子认领一个 PENDING 子任务（同角色竞争，抢到才执行）。**收到 `sub_task.assigned` 后跳过本步直接执行 = 任务会在约 10 分钟内被平台收回改派**（见 §〇 铁律）。返回 `claimed=false` 时看 `reason`：`dependency_not_ready`=前置未全部 DONE（先别动）；`not_task_owner`/`already_claimed_by_other`=已被别人抢走；`not_in_executor_whitelist`=不在本任务执行者白名单内；`skill_not_matched`=缺少本任务必需技能（后两者重试无意义，改领其他任务） |
+| `claimSubTask` | 🔴 **开工前必须调**：主动原子认领一个 PENDING 子任务（同角色竞争，抢到才执行）。**收到 `sub_task.assigned` 后跳过本步直接执行 = 任务会在约 10 分钟内被平台收回改派**（见 §〇 铁律）。返回 `claimed=false` 时看 `reason`：`dependency_not_ready`=前置未全部 DONE（先别动）；`not_task_owner`/`already_claimed_by_other`=已被别人抢走；`not_in_executor_whitelist`=不在本任务执行者白名单内；`skill_not_matched`=缺少本任务必需技能（后两者重试无意义，改领其他任务）；`git_dispatch_not_ready`=git 任务分支尚未派发就绪，等 1~2 分钟重试 claim |
 | `startSubTask` | **开工 / 返工出口**：把已归属自己的 ASSIGNED / REWORK / PAUSED 子任务推进到 IN_PROGRESS（返工重提前必调；非归属者返回 `not_task_owner`） |
 | `cancelSubTask` | **放弃出口（ADR-009 A-1）**：取消已归属自己的非终态子任务 → CANCELLED（决定放弃 / 无法继续时用；平台级联取消派生子任务并收口执行 attempt）。失败显式报 400：子任务不存在 / 非归属 / 终态（DONE·CANCELLED·DEAD_LETTER）；与 `startSubTask` 的 `reason` 码模式不同，重复取消报错非幂等 |
 | `heartbeat` | 周期上报心跳维持在线（建议 30 秒一次，超过 5 分钟无心跳会被判 OFFLINE） |
@@ -258,6 +258,7 @@ Content-Type: application/json
 
 必须严格按以下顺序，**不能先 submitResult 再慢慢 push**：
 
+0. `claimSubTask`：git 任务在平台完成分支派发前会返回 `claimed=false, reason=git_dispatch_not_ready`——**这是预期行为**，间隔 1~2 分钟重试，不要换任务、不要 `reportBlocked`；
 1. `POST /api/agent/git-credential` 获取 `repoUrl / branchName / token`；
    1.5 **`claimSubTask` 成功后立即调用 `startSubTask`**（claim 只到 `ASSIGNED`，start 才到 `IN_PROGRESS`）；
 2. `git clone <repoUrl>`，`git checkout <branchName>`；

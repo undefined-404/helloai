@@ -20,6 +20,7 @@ import com.helloai.core.agent.port.AttachmentRef;
 import com.helloai.core.agent.port.SubTaskClaimConstraint;
 import com.helloai.core.agent.port.SubTaskCommandPort;
 import com.helloai.core.agent.port.SubTaskQueryPort;
+import com.helloai.core.agent.port.GitTaskContextPort;
 import com.helloai.core.agent.port.SubTaskSnapshot;
 import com.helloai.core.agent.port.TaskRunningSpecPort;
 import com.helloai.core.agent.port.TaskTimelinePort;
@@ -99,6 +100,7 @@ class McpToolServiceTest {
     @Mock private GitBoundarySyncService gitBoundarySyncService;
     @Mock private AgentMcpServerService agentMcpServerService;
     @Mock private SubTaskQueryPort subTaskQueryPort;
+    @Mock private GitTaskContextPort gitTaskContextPort;
     @Mock private SubTaskCommandPort subTaskCommandPort;
     @Mock private HeartbeatService heartbeatService;
     @Mock private AttachmentPort attachmentPort;
@@ -144,7 +146,7 @@ class McpToolServiceTest {
                 gitBoundarySyncService);
         McpTaskClaimService taskClaimService = new McpTaskClaimServiceImpl(
                 agentService, agentInboxService, agentMcpServerService, subTaskQueryPort,
-                subTaskCommandPort, heartbeatService, agentEventRecorder, taskTimelinePort,
+                subTaskCommandPort, gitTaskContextPort, heartbeatService, agentEventRecorder, taskTimelinePort,
                 readModelService, agentExecutionRecordService);
         mcpToolService = new McpToolServiceImpl(
                 agentService, agentMcpServerService, heartbeatService, agentDutyLeaseService,
@@ -983,6 +985,28 @@ class McpToolServiceTest {
                 eq(TASK_ID), eq(SUB_TASK_ID), eq(1), eq(0),
                 eq(AgentEventType.AGENT_STARTED), eq(AGENT_ID),
                 eq(Map.of("scenario", "claim")));
+    }
+
+    @Test
+    @DisplayName("git 任务 gitDispatch 未写入：拒绝 claim，避免绕过派发前置")
+    void gitTaskWithoutDispatchCannotBeClaimed() {
+        when(agentMcpServerService.isToolEnabled(eq(AGENT_ID), eq("claimSubTask"))).thenReturn(true);
+        SubTaskSnapshot pending = SubTaskSnapshot.builder()
+                .id(SUB_TASK_ID)
+                .taskId(TASK_ID)
+                .status(SubTaskStatus.PENDING)
+                .context(Map.of())
+                .build();
+        when(subTaskQueryPort.findById(SUB_TASK_ID)).thenReturn(pending);
+        when(subTaskQueryPort.isReady(SUB_TASK_ID)).thenReturn(true);
+        when(gitTaskContextPort.findContextText(TASK_ID, "repoUrl"))
+                .thenReturn("https://gitee.com/acme/repo");
+
+        McpToolService.ClaimSubTaskResult result = mcpToolService.claimSubTask(AGENT_ID, SUB_TASK_ID);
+
+        assertThat(result.isClaimed()).isFalse();
+        assertThat(result.getReason()).isEqualTo("git_dispatch_not_ready");
+        verify(subTaskCommandPort, never()).claimAtomic(SUB_TASK_ID, AGENT_ID);
     }
 
     @Test

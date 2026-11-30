@@ -6,6 +6,7 @@ import com.helloai.core.task.projection.ActiveAgentLoadRow;
 import com.helloai.core.task.projection.OwnedTaskOverviewRow;
 import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
@@ -15,6 +16,18 @@ import java.util.List;
 
 @Mapper
 public interface SubTaskMapper extends BaseMapper<SubTask> {
+
+    /**
+     * 清掉当前会话的 L1 缓存，使随后 {@code selectById} 一定回源。
+     *
+     * <p>{@code context} 有多个事务写方（{@code gitDispatch} / {@code lastExecution} /
+     * {@code reviewHistory}），状态流转若拿着同一会话缓存过的旧快照整行回写，会静默清掉这些键。
+     * 这里只做一个最便宜的语句触发刷新，读取仍走标准 {@code selectById}，保留自动结果映射与
+     * JSONB typeHandler。</p>
+     */
+    @Select("SELECT 1")
+    @Options(flushCache = Options.FlushCachePolicy.TRUE)
+    Integer flushSessionCache();
 
     /**
      * 原子认领子任务：仅当 status='PENDING' 且 (assigned_agent IS NULL OR assigned_agent = agentId) 时才更新。

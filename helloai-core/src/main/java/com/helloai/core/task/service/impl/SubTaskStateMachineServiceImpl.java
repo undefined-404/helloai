@@ -133,6 +133,9 @@ public class SubTaskStateMachineServiceImpl implements SubTaskStateMachineServic
      */
     private void changeStatus(Long subTaskId, SubTaskStatus newStatus, Long agentId,
                               Map<String, Object> contextPatch, TaskMemberJoinSource joinSource) {
+        // 回源读：状态流转会整行回写 context，若拿到本会话缓存的旧快照，
+        // 会静默清掉其它事务刚写入的 gitDispatch / lastExecution / reviewHistory。
+        subTaskMapper.flushSessionCache();
         SubTask subTask = subTaskMapper.selectById(subTaskId);
         if (subTask == null) {
             throw new BizException("子任务不存在: " + subTaskId);

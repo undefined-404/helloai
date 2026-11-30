@@ -1,11 +1,14 @@
 package com.helloai.core.planner.service.impl;
 
 import com.helloai.core.planner.service.PlannerAnalysisService.PlanDraftItem;
+import com.helloai.core.task.port.TaskView;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -59,5 +62,37 @@ class PlannerExternalDraftFilterTest {
                 .isEqualTo("在 workDir 新增 gt8-probe.txt，并执行 test -f gt8-probe.txt。");
         assertThat(PlannerDecomposeAsyncServiceImpl.rewritePlatformRepoPath(negative, "workDir"))
                 .isEqualTo(negative);
+    }
+
+    @Test
+    @DisplayName("GT-9 验收命令：git 任务的 /workspace/repo 绝对路径改为相对 cwd，平台 cwd 移除")
+    void sanitizesAcceptanceCommandForGitTask() {
+        TaskView gitTask = task(Map.of("repoUrl", "https://gitee.com/org/repo"));
+        Map<String, Object> command = new LinkedHashMap<>();
+        command.put("cmd", "test -f /workspace/repo/gt9-probe.txt && grep -q ok /workspace/repo/gt9-probe.txt");
+        command.put("cwd", "/workspace/repo");
+
+        Map<String, Object> out = PlannerDecomposeAsyncServiceImpl.sanitizeAcceptanceCommand(gitTask, command);
+
+        assertThat(out.get("cmd")).isEqualTo("test -f ./gt9-probe.txt && grep -q ok ./gt9-probe.txt");
+        assertThat(out).doesNotContainKey("cwd");
+    }
+
+    @Test
+    @DisplayName("GT-9 验收命令：非 git 任务保持原命令与 cwd")
+    void keepsAcceptanceCommandForNonGitTask() {
+        Map<String, Object> command = new LinkedHashMap<>();
+        command.put("cmd", "test -f /workspace/repo/gt9-probe.txt");
+        command.put("cwd", "/workspace/repo");
+
+        Map<String, Object> out = PlannerDecomposeAsyncServiceImpl.sanitizeAcceptanceCommand(
+                task(Map.of()), command);
+
+        assertThat(out).isSameAs(command);
+    }
+
+    private static TaskView task(Map<String, Object> context) {
+        return new TaskView(1L, "t", "d", null, null, null, null, Map.of(),
+                null, null, null, context, null, null, null, null, null, null);
     }
 }

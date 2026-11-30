@@ -112,7 +112,9 @@
                  写成 COALESCE(#{et.roundBase}, round_base) 后，未赋值即不动；
                  陈旧实体由下方 version 乐观锁拦下，不会静默覆盖。 -->
             round_base = COALESCE(#{et.roundBase,jdbcType=INTEGER}, round_base),
-            depends_on = #{et.dependsOn,typeHandler=com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler}::jsonb,
+            <!-- depends_on 是 NOT NULL 列：实体未携带（按投影加载/新建实体回写）时保留库内原值，
+                 清空依赖由调用方显式写空数组或走 updateDependsOn，不能靠整行回写写 NULL。 -->
+            depends_on = COALESCE(#{et.dependsOn,typeHandler=com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler}::jsonb, depends_on),
             owner = #{et.owner},
             lease_until = #{et.leaseUntil},
             is_contract = COALESCE(#{et.isContract}, 0),

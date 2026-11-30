@@ -121,6 +121,28 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
 
     private static final String PROMPT_TEMPLATE_PATH = "prompts/planner-decompose.md";
 
+    /**
+     * `GT-9`：执行者全为外部 CLI 时追加的契约。外部 Agent 在自己的 clone 里完成提交与 push，
+     * 平台不代提交；规划器默认面向内部 LLM，会写出「提交由平台统一完成」这类反向指令。
+     */
+    private static final String EXTERNAL_EXECUTOR_CONTRACT = """
+
+            ## 外部执行者契约（本任务强制）
+
+            本任务的执行者是外部 CLI Agent（如 Trae/Qoder），不在平台沙箱内，也没有 `internal_*` 工具：
+            - **每个代码子任务必须自包含**：写文件 → `git add` / `git commit` → `git push` 在同一条子任务内完成。
+              禁止把 commit/push 拆到后续子任务，禁止生成「只写不提交」「只提交push」「自检/汇总」这类拆分子任务；
+              一处改动通常就是一条子任务（存在前后依赖时才拆）。
+            - 每个代码子任务的 content / constraints 必须明确「执行者自行 git add / commit，并 push 到平台下发的执行者分支」；
+              禁止写「提交由平台统一完成」「不要执行 git 命令」「平台会代提交」等表述。
+            - 不要安排依赖 `internal_*` 工具、平台工作区 `/workspace/repo` 或平台沙箱勘察的子任务。
+            - `acceptanceCommand` 只用相对仓库根的路径（如 `./foo` 或 `foo`），不要写 `/workspace/repo` 绝对路径；
+              **禁止任何 git 命令**（`git ls-files` / `git status` / `git branch -r` 等）：验收机沙箱镜像不提供 git，
+              出现 git 会被判「环境不可用」而卡住发布。命令只断言**文件存在与内容**；
+              「已提交 / 已跟踪 / 已推送到执行者分支」由平台按执行者分支自行校验，不要写进命令。
+            - 平台会在 review 前校验远端执行者分支已推进；未 push 的提交会被拒绝（`executor_branch_not_ready`）。
+            """;
+
     /** `TD-9` regenerate：单条草案同粒度重写专用模板。 */
     private static final String REGENERATE_PROMPT_TEMPLATE_PATH = "prompts/planner-regenerate.md";
 
@@ -772,8 +794,12 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
         // `G-042`：附件清单与 prompt 必须同一次产出。清单写进 prompt 后 Planner 要跑十几分钟，
         // 若回来再查一次库把序号解析成附件，这期间用户新传的图会插到倒序结果头部，
         // 同一个序号就指向了另一份文件（判据 32：作用域与产出一次算完）。
+        // GT-9：执行者全为外部 CLI 时，提示词必须提前告知「提交/push 由执行者自己做」，
+        // 否则规划器按内部 LLM 口径写出「提交由平台统一完成」的反向约束。
+        boolean externalOnly = externalExecutorOnly(task);
         RenderedDecomposePrompt renderedPrompt = renderPrompt(task, decision);
-        String prompt = renderedPrompt.prompt();
+        String prompt = externalOnly ? renderedPrompt.prompt() + EXTERNAL_EXECUTOR_CONTRACT
+                : renderedPrompt.prompt();
 
         AgentTask agentTask = AgentTask.builder()
                 .systemPrompt("")
@@ -803,7 +829,6 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
         List<PlanDraftItem> items = parseDraftItems(taskId, planner, result.getOutput());
         // GT-9：外部执行者没有 internal_* 工具，也不需要平台侧「勘察」子任务。
         // 规划器不感知执行者类型时会把这两类子任务混进来，导致外部链卡在无工具/证据不匹配。
-        boolean externalOnly = externalExecutorOnly(task);
         items = filterExternalExecutorDrafts(items, externalOnly);
         // GT-8：规划器常把内部执行者引到 `/workspace/repo`（平台仓）——执行者照做会污染平台仓，
         // 合并时被「工作区脏」拒绝。这里把正向写入指令改写到执行者实际工作目录。
@@ -1366,6 +1391,28 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
                 || text.contains("严禁") || text.contains("只读") || text.contains("不可写");
     }
 
+    /**
+     * `GT-8`：验收命令里的 `/workspace/repo` 在 exec clone 上不存在，改成相对 cwd 的路径；
+     * 显式 cwd 为平台默认目录时移除，交给 `ReviewVerificationService` 回落到执行者 workDir。
+     */
+    static Map<String, Object> sanitizeAcceptanceCommand(TaskView task, Map<String, Object> command) {
+        if (task == null || command == null
+                || !RepoDeclaration.fromContext(task.context()).hasRepoUrl()) {
+            return command;
+        }
+        Object rawCmd = command.get("cmd");
+        if (!(rawCmd instanceof String cmd) || !cmd.contains("/workspace/repo")) {
+            return command;
+        }
+        Map<String, Object> out = new LinkedHashMap<>(command);
+        out.put("cmd", cmd.replace("/workspace/repo/", "./").replace("/workspace/repo", "."));
+        Object cwd = out.get("cwd");
+        if (cwd instanceof String c && ("/workspace/repo".equals(c) || "/workspace".equals(c))) {
+            out.remove("cwd");
+        }
+        return out;
+    }
+
     /** G-010：按任务执行者画像 + 难度定位拆解粒度；白名单内 accessType 一次批量查询，避免 N+1。 */
     private PlannerGranularityResolver.GranularityDecision granularityDecision(TaskView task) {
         List<Long> executorIds = TaskAgentPolicy.executorAgentIds(task.agentPolicy());
@@ -1618,6 +1665,8 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
             // 这是该键唯一的写入方之一（另一处是任务域人工编辑），结构由 toMap() 保证与读侧同源。
             Map<String, Object> acceptanceCommand = resolveAcceptanceCommand(taskId, idx, item);
             if (acceptanceCommand != null) {
+                // GT-8：验收命令里的绝对平台仓路径在 exec clone 上必然找不到，改为相对执行者 cwd。
+                acceptanceCommand = sanitizeAcceptanceCommand(task, acceptanceCommand);
                 context.put(SubTaskContextKeys.ACCEPTANCE_COMMAND, acceptanceCommand);
             }
             // TD-11：验收契约可满足性标注（**只标注，不改任何既有字段、不阻断落库**）。

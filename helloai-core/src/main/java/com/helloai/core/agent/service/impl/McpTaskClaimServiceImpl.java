@@ -10,11 +10,14 @@ import com.helloai.core.agent.entity.AgentInbox;
 import com.helloai.core.agent.event.AgentEventContextResolver;
 import com.helloai.core.agent.event.AgentEventRecorder;
 import com.helloai.core.agent.executor.AgentSelector;
+import com.helloai.core.agent.port.GitTaskContextPort;
 import com.helloai.core.agent.port.SubTaskClaimConstraint;
 import com.helloai.core.agent.port.SubTaskCommandPort;
 import com.helloai.core.agent.port.SubTaskQueryPort;
 import com.helloai.core.agent.port.SubTaskSnapshot;
 import com.helloai.core.agent.port.TaskTimelinePort;
+import com.helloai.core.agent.runtime.git.GitDispatchPayload;
+import com.helloai.core.agent.runtime.git.RepoDeclaration;
 import com.helloai.core.agent.service.AgentInboxService;
 import com.helloai.core.agent.service.AgentExecutionRecordService;
 import com.helloai.core.agent.service.AgentMcpServerService;
@@ -58,6 +61,8 @@ public class McpTaskClaimServiceImpl implements McpTaskClaimService {
     private final AgentMcpServerService agentMcpServerService;
     private final SubTaskQueryPort subTaskQueryPort;
     private final SubTaskCommandPort subTaskCommandPort;
+    /** `GT-9`：git 任务必须在派发前置写入 gitDispatch 后才允许 claim（否则绕过分支/凭证/提交门）。 */
+    private final GitTaskContextPort gitTaskContextPort;
     private final HeartbeatService heartbeatService;
     /** G-006 C2：外部轨迹可观测——认领成功埋点 AGENT_STARTED（事件 write-only，失败仅告警不阻断）。 */
     private final AgentEventRecorder agentEventRecorder;
@@ -271,6 +276,24 @@ public class McpTaskClaimServiceImpl implements McpTaskClaimService {
             result.setOk(true);
             result.setClaimed(false);
             result.setReason("dependency_not_ready");
+            return result;
+        }
+
+        // GT-9：git 任务的 gitDispatch 是派发前置产物（仓库、执行者分支、起点）。
+        // 异步建远端分支未完成时自动派发会保持 PENDING；若此时允许直接 claim，
+        // 会绕过凭证、提交门与远端取回，review 也拿不到真实分支。
+        String repoUrl = gitTaskContextPort.findContextText(subTask.taskId(), RepoDeclaration.KEY_REPO_URL);
+        GitDispatchPayload dispatch = subTask.context() == null ? null
+                : GitDispatchPayload.from(subTask.context().get(GitDispatchPayload.KEY));
+        if (repoUrl != null && !repoUrl.isBlank()
+                && (dispatch == null || !dispatch.complete())) {
+            String reason = "git_dispatch_not_ready";
+            recordClaimRejected(subTask.taskId(), subTaskId, agentId, reason);
+            ClaimSubTaskResult result = new ClaimSubTaskResult();
+            result.setOk(true);
+            result.setClaimed(false);
+            result.setReason(reason);
+            log.warn("MCP 认领被拒（git 派发前置未完成）: subTaskId={}, agentId={}", subTaskId, agentId);
             return result;
         }
 

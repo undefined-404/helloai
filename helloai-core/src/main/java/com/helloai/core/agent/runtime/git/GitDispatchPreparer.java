@@ -134,6 +134,15 @@ public class GitDispatchPreparer {
          * commit 到执行者分支，不必因远端建分支失败被一并挡住。</p>
          */
         REMOTE_BRANCH_UNAVAILABLE,
+        /**
+         * 远端任务分支尚未建成、但未达失败阈值（`GT-9` 真机发现）：
+         * <b>本轮不创建执行者分支</b>，子任务保持 PENDING 等下一轮。
+         *
+         * <p>若沿用「PREPARED + remoteBranchReady=false」，载荷会被调用方丢弃，但 a1 分支
+         * 已经建出来了；下一轮重派时 {@code previousPayload=null} 且已有 a1，序号变 a2，
+         * 平台要求声明起点 ⇒ {@code START_POINT_UNDECIDED}，外部链从此卡死。</p>
+         */
+        REMOTE_BRANCH_NOT_READY,
         /** 真试了但失败（能力未启用 / 仓库拉不下来 / 序号算不出 / 建分支失败）。 */
         FAILED
     }
@@ -242,6 +251,12 @@ public class GitDispatchPreparer {
             // 提前返回专有状态，由调用方落 BLOCKED（precheck），不再按「缓一轮」处理——
             // 否则外部 agent 会被反复派出去自建分叉，派发与执行都「成功」。
             return Result.of(Status.REMOTE_BRANCH_UNAVAILABLE, remote.message());
+        }
+        // 未就绪时不得先建执行者分支：分支一旦落盘，下一轮重派会被当成 a2 并要求声明起点。
+        if (remoteBranchRequired && !remote.ready()) {
+            return Result.of(Status.REMOTE_BRANCH_NOT_READY,
+                    "远端任务分支尚未就绪，本轮不创建执行者分支，保持 PENDING 等异步建分支 job: "
+                            + remote.message());
         }
 
         Optional<Result> reused = reuseIfUntouched(repoDir, decl, previousPayload, remote);

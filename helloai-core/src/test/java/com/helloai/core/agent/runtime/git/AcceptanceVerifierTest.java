@@ -204,6 +204,29 @@ class AcceptanceVerifierTest {
         }
 
         @Test
+        @DisplayName("★命令带 git 调用 ⇒ 环境不可用且不跑通道：沙箱镜像无 git，127 不能记成代码不通过")
+        void gitInvocationIsEnvironmentAndSkipsChannel() {
+            AcceptanceVerifier.Result r = verifier().verify(TASK_ID, SUB_TASK_ID,
+                    new AcceptanceCommand("test -f a.txt && git ls-files --error-unmatch a.txt",
+                            null, null, null, null));
+            assertThat(r.status()).isEqualTo(AcceptanceVerifier.Status.ENVIRONMENT_UNAVAILABLE);
+            assertThat(r.codeFailure()).isFalse();
+            assertThat(r.exitCode()).isNull();
+            assertThat(r.message()).contains("no-git").contains("★这不是验收不通过");
+            assertThat(sandbox.calls.get()).isZero();
+        }
+
+        @Test
+        @DisplayName("git 仅作为词片段（digit / gitlab）不算调用，命令照常执行")
+        void gitAsWordFragmentRunsNormally() {
+            sandbox.response = new ExecuteResponse("ok", 0, false);
+            AcceptanceVerifier.Result r = verifier().verify(TASK_ID, SUB_TASK_ID,
+                    new AcceptanceCommand("python -c \"print('digit gitlab')\"", null, null, null, null));
+            assertThat(r.status()).isEqualTo(AcceptanceVerifier.Status.PASSED);
+            assertThat(sandbox.calls.get()).isEqualTo(1);
+        }
+
+        @Test
         @DisplayName("★cwd 不存在（125）⇒ 环境不可用，不能与「测试没过」同形")
         void cwdMissingIsEnvironment() {
             sandbox.response = new ExecuteResponse("", AcceptanceVerifier.EXIT_CODE_CWD_MISSING, false);

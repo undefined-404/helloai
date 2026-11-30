@@ -25,6 +25,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -38,6 +39,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -94,6 +96,19 @@ class SubTaskStateMachineBlockedSourceTest {
                 applicationEventPublisher, agentExecutionRecordServiceProvider,
                 taskAgentMemberService);
         when(subTaskMapper.updateById(any(SubTask.class))).thenReturn(1);
+    }
+
+    @Test
+    @DisplayName("★状态流转回源读：先清会话 L1 缓存再 selectById，否则旧快照整行回写会静默清掉 gitDispatch")
+    void shouldFlushSessionCacheBeforeReadingForStatusChange() {
+        when(subTaskMapper.selectById(SUB_TASK_ID))
+                .thenReturn(subTask(SubTaskStatus.IN_PROGRESS));
+
+        service.block(SUB_TASK_ID, "回源读校验", null);
+
+        InOrder inOrder = inOrder(subTaskMapper);
+        inOrder.verify(subTaskMapper).flushSessionCache();
+        inOrder.verify(subTaskMapper).selectById(SUB_TASK_ID);
     }
 
     @Test

@@ -663,8 +663,8 @@ class GitDispatchPreparerTest {
     }
 
     @Test
-    @DisplayName("GT-7：未耗尽 + 远端分支必需 ⇒ PREPARED 但 not ready（缓一轮，不判死）")
-    void notExhaustedAndRequiredStaysPrepared() throws Exception {
+    @DisplayName("GT-9：未耗尽 + 远端分支必需 ⇒ REMOTE_BRANCH_NOT_READY，且不先建执行者分支")
+    void notExhaustedAndRequiredWaitsWithoutCreatingBranch() throws Exception {
         Path remote = tempDir.resolve("remote5.git");
         Path seed = tempDir.resolve("seed5");
         Git.init().setBare(true).setDirectory(remote.toFile()).call().close();
@@ -680,8 +680,9 @@ class GitDispatchPreparerTest {
         GitDispatchPreparer.Result result = f.preparer.prepare(TASK_ID, SUB_TASK_ID,
                 taskContext, null, null, null, true);
 
-        // 未达阈值 ⇒ 仍可能是瞬时抖动，只缓一轮；判 BLOCKED 会把瞬态当配置类。
-        assertThat(result.status()).isEqualTo(GitDispatchPreparer.Status.PREPARED);
+        // 未达阈值 ⇒ 仍可能是瞬时抖动，不判死；但也不能先建分支，否则下一轮序号变 a2 卡起点。
+        assertThat(result.status()).isEqualTo(GitDispatchPreparer.Status.REMOTE_BRANCH_NOT_READY);
+        assertThat(result.ok()).isFalse();
         assertThat(result.remoteBranchReady()).isFalse();
     }
 
