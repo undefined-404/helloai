@@ -204,6 +204,43 @@ public class GitRemoteGateway {
      * @return 结论；{@code ok()=false} 时调用方<b>不得</b>继续合并（否则又变成「未提交」的错误归因）
      */
     public BranchFetchResult fetchBranch(Path repoDir, String branchName) {
+        return fetchBranch(repoDir, branchName, false);
+    }
+
+    /**
+     * review 前取回外部执行者分支：<b>允许覆盖本地同名 ref</b> 并更新工作区。
+     *
+     * <p><b>为什么不能复用 {@link #fetchBranch}</b>：外部 agent 的 exec clone 在派发时
+     * 已有一条落在 base 的本地执行者分支；默认 fetch 看到本地已有就直接返回
+     * {@code ALREADY_LOCAL}，永远取不到远端提交。这不是「平台自己写过的提交」，
+     * 而是平台为执行者准备的占位 ref，review 副本覆盖它是安全的。</p>
+     *
+     * <p>仍只用于 <b>exec clone 的 review 副本</b>；任务分支 / 平台仓不得走本方法。</p>
+     */
+    public BranchFetchResult fetchBranchForReview(Path repoDir, String branchName) {
+        return fetchBranch(repoDir, branchName, true, null);
+    }
+
+    /**
+     * review 前从<b>显式远端 URL</b> 取回外部执行者分支。
+     *
+     * <p><b>为什么不能用 exec clone 的 origin</b>：外部任务的 exec clone 是从平台本地镜像
+     * clone 的，origin 指向 `{root}/task-{T}/repo`，那里永远只有 base；外部 agent 的提交
+     * 只在 `gitDispatch.repoUrl` 指向的真实远端。必须按载荷里的 repoUrl fetch。</p>
+     */
+    public BranchFetchResult fetchBranchForReviewFromRemote(Path repoDir, String remoteUrl, String branchName) {
+        if (remoteUrl == null || remoteUrl.isBlank()) {
+            return BranchFetchResult.fail(BranchFetchStatus.FAILED, "远端地址为空，无法取回执行者分支");
+        }
+        return fetchBranch(repoDir, branchName, true, remoteUrl);
+    }
+
+    private BranchFetchResult fetchBranch(Path repoDir, String branchName, boolean overwriteLocal) {
+        return fetchBranch(repoDir, branchName, overwriteLocal, null);
+    }
+
+    private BranchFetchResult fetchBranch(Path repoDir, String branchName, boolean overwriteLocal,
+                                          String remoteUrlOverride) {
         if (repoDir == null) {
             return BranchFetchResult.fail(BranchFetchStatus.FAILED, "仓库目录为空");
         }
@@ -212,20 +249,23 @@ public class GitRemoteGateway {
         }
         try (Git git = Git.open(repoDir.toFile())) {
             Repository repository = git.getRepository();
-            String remoteUrl = remoteUrlOf(repository);
+            String remoteUrl = remoteUrlOverride != null && !remoteUrlOverride.isBlank()
+                    ? remoteUrlOverride
+                    : remoteUrlOf(repository);
             if (remoteUrl == null) {
                 return BranchFetchResult.fail(BranchFetchStatus.FAILED,
                         "本地仓库没有配置远端 origin，无法取回分支");
             }
-            // 本地已有 ⇒ 平台自己写过，不许覆盖
+            // 本地已有 ⇒ 平台自己写过，不许覆盖（review 副本显式允许覆盖）
             Ref local = repository.exactRef(Constants.R_HEADS + branchName);
-            if (local != null && local.getObjectId() != null) {
+            if (!overwriteLocal && local != null && local.getObjectId() != null) {
                 return BranchFetchResult.alreadyLocal(local.getObjectId().getName());
             }
             String trackingRef = Constants.R_REMOTES + REMOTE + "/" + branchName;
             credentialsProvider.applyTo(
                             git.fetch()
-                                    .setRemote(REMOTE)
+                                    .setRemote(remoteUrlOverride != null && !remoteUrlOverride.isBlank()
+                                            ? remoteUrlOverride : REMOTE)
                                     .setRefSpecs(new RefSpec("+" + Constants.R_HEADS + branchName
                                             + ":" + trackingRef))
                                     .setTimeout(NETWORK_TIMEOUT_SECONDS),
@@ -239,9 +279,11 @@ public class GitRemoteGateway {
             }
             RefUpdate update = repository.updateRef(Constants.R_HEADS + branchName);
             update.setNewObjectId(tracking.getObjectId());
+            update.setForceUpdate(overwriteLocal);
             update.setRefLogMessage("fetch " + branchName + " from " + REMOTE, false);
             RefUpdate.Result result = update.update();
             if (result != RefUpdate.Result.NEW && result != RefUpdate.Result.FORCED
+                    && result != RefUpdate.Result.FAST_FORWARD
                     && result != RefUpdate.Result.NO_CHANGE) {
                 // 不判 result 就把「没建成」当成功，会让后续 merge 报 SOURCE_MISSING
                 // （判据 40 同类：状态码类结果必须逐条判，不能只 catch 异常）

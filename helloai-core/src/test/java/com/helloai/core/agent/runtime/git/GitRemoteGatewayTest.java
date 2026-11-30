@@ -423,6 +423,62 @@ class GitRemoteGatewayTest {
         }
 
         @Test
+        @DisplayName("★fetchBranchForReviewFromRemote 从载荷 repoUrl 取，不依赖 exec 本地镜像 origin")
+        void fetchBranchForReviewFromExplicitRemote() throws Exception {
+            // 本地镜像（模拟 exec clone 的 origin：只有 base）
+            Path mirror = tempDir.resolve("mirror.git");
+            try (Git ignored = Git.init().setBare(true).setDirectory(mirror.toFile()).call()) {
+                // init
+            }
+            try (Git git = Git.open(platformRepo.toFile())) {
+                git.push().setRemote(mirror.toUri().toString())
+                        .setRefSpecs(new org.eclipse.jgit.transport.RefSpec(
+                                "refs/heads/master:refs/heads/master")).call();
+            }
+            Path execLike = tempDir.resolve("execLike");
+            try (Git ignored = Git.cloneRepository()
+                    .setURI(mirror.toUri().toString())
+                    .setDirectory(execLike.toFile()).call()) {
+                // clone from mirror
+            }
+            pushNewBranchToRemote("helloai/t12-s1-a1", "agent.txt", "agent\n");
+
+            GitRemoteGateway.BranchFetchResult result = gateway.fetchBranchForReviewFromRemote(
+                    execLike, remoteBare.toUri().toString(), "helloai/t12-s1-a1");
+
+            assertThat(result.ok()).as("取回失败原因: %s", result.message()).isTrue();
+            assertThat(result.status()).isEqualTo(GitRemoteGateway.BranchFetchStatus.FETCHED);
+            try (Git git = Git.open(execLike.toFile())) {
+                assertThat(git.getRepository().exactRef("refs/heads/helloai/t12-s1-a1")
+                        .getObjectId().getName())
+                        .as("必须从显式远端取，不能停在本地镜像的 base")
+                        .isEqualTo(result.sha());
+            }
+        }
+
+        @Test
+        @DisplayName("★fetchBranchForReview 覆盖本地占位分支（外部 agent review 副本）")
+        void fetchBranchForReviewOverwritesLocalPlaceholder() throws Exception {
+            Path prodRepo = cloneLikeProduction(tempDir.resolve("prod9"), "master");
+            // 派发时平台在 exec clone 里落的占位分支（base），不是执行方提交
+            commitOn(prodRepo, "helloai/t11-s1-a1", "placeholder.txt", "p\n", "placeholder");
+            // 远端才是外部 agent push 的真实提交
+            pushNewBranchToRemote("helloai/t11-s1-a1", "agent.txt", "agent\n");
+
+            GitRemoteGateway.BranchFetchResult result =
+                    gateway.fetchBranchForReview(prodRepo, "helloai/t11-s1-a1");
+
+            assertThat(result.ok()).as("取回失败原因: %s", result.message()).isTrue();
+            assertThat(result.status()).isEqualTo(GitRemoteGateway.BranchFetchStatus.FETCHED);
+            try (Git git = Git.open(prodRepo.toFile())) {
+                assertThat(git.getRepository().exactRef("refs/heads/helloai/t11-s1-a1")
+                        .getObjectId().getName())
+                        .as("review 副本必须指向远端提交，不能停在占位 base")
+                        .isEqualTo(result.sha());
+            }
+        }
+
+        @Test
         @DisplayName("fetchBranch：远端确实没有该分支 ⇒ REMOTE_ABSENT（不猜别的分支、不误记为合并出错）")
         void fetchBranchReportsAbsentBranch() throws Exception {
             Path prodRepo = cloneLikeProduction(tempDir.resolve("prod4"), "master");

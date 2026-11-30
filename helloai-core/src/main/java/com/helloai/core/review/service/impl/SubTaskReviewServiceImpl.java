@@ -6,8 +6,10 @@ import com.helloai.common.constant.AgentAccessType;
 import com.helloai.common.constant.AgentEventType;
 import com.helloai.common.constant.AgentRole;
 import com.helloai.common.constant.ReviewResult;
+import com.helloai.common.constant.SubTaskContextKeys;
 import com.helloai.common.constant.SubTaskStatus;
 import com.helloai.common.constant.TimelineEventCode;
+import com.helloai.common.util.AcceptanceCommand;
 import com.helloai.core.agent.event.AgentEventContextResolver;
 import com.helloai.core.agent.event.AgentEventRecorder;
 import com.helloai.core.agent.quality.service.AgentQualityProfileService;
@@ -15,6 +17,7 @@ import com.helloai.core.agent.service.ExecutionCommandService;
 import com.helloai.core.agent.port.AgentProfileSnapshot;
 import com.helloai.core.agent.runtime.git.GitBoundarySyncService;
 import com.helloai.core.agent.runtime.git.GitDispatchPayload;
+import com.helloai.core.agent.runtime.git.GitRemoteGateway;
 import com.helloai.core.agent.service.AgentService;
 import com.helloai.core.agent.service.ConversationService;
 import com.helloai.core.review.picker.ReviewerPicker;
@@ -452,6 +455,15 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
                     AgentEventType.REVIEW_STARTED, subTaskId, e.getMessage());
         }
 
+        // GT-9：reviewer 执行前先把外部分支取回到 exec 副本；否则 reviewer 只看 /workspace/repo。
+        if (!prepareExternalExecutorBranchForReview(subTask, submitterId)) {
+            taskTimelineService.recordEvent(subTask.taskId(), subTaskId,
+                    TimelineEventCode.GIT_WORKSPACE_ADVANCE_FAILED.code(), AgentRole.SYSTEM, submitterId,
+                    Map.of("reason", "external_executor_branch_not_ready",
+                            "message", "外部执行者分支在 review 等待窗口内仍未推进，本轮 review 延后"));
+            return;
+        }
+
         // §6.142 双审入口：difficulty=HIGH 且未指定 reviewerAgentId 时优先双审；
         // 候选不足 2 个降级单审（timeline 观测降级），关闭开关走既有单审链路
         if (reviewProperties.isDualReviewEnabled()
@@ -539,7 +551,11 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
         if (Boolean.TRUE.equals(verdict.getPass())) {
             // `GT-6②`：模型判通过后，用同一提交复跑声明的验收命令。命令失败 ⇒ 结论与确定性
             // 证据冲突，落 INCONCLUSIVE 转人工；未声明 / 环境不可用 ⇒ 不阻断（沿用验收机语义）。
-            ReviewVerificationService.Outcome verification = reviewVerificationService == null
+            // GT-9：外部 agent 的提交只在远端；复验/规范守卫前先把它取回 exec 副本并更新工作区。
+            // 取回失败 → 跳过确定性检查（避免把「文件还没取回」判成代码不合格）。
+            boolean deterministicChecksReady =
+                    prepareExternalExecutorBranchForReview(subTask, executorAgentId);
+            ReviewVerificationService.Outcome verification = !deterministicChecksReady || reviewVerificationService == null
                     ? null : reviewVerificationService.verify(subTask);
             if (verification != null && verification.blocksPass()) {
                 markVerificationInconclusive(subTask, reviewer, channel, verdict, verification);
@@ -547,7 +563,8 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
             }
             // `GT-6②` 第三问：路径级规范命中（敏感文件 / 构建产物）。未声明 gitDispatch /
             // 工作区缺失 / diff 截断一律降级不阻断；只有命中禁区才拦。
-            ReviewSpecGuard.Outcome spec = reviewSpecGuard == null ? null : reviewSpecGuard.verify(subTask);
+            ReviewSpecGuard.Outcome spec = !deterministicChecksReady || reviewSpecGuard == null
+                    ? null : reviewSpecGuard.verify(subTask);
             if (spec != null && spec.violated()) {
                 markSpecViolation(subTask, reviewer, channel, verdict, spec);
                 return;
@@ -596,6 +613,69 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
      * 写回走 {@code updateContextInNewTx}（该入口的注释写明「审计写点专用」）：
      * 基线是审计数据，不该随核验事务回滚。</p>
      */
+    /**
+     * `GT-9`：外部 CLI agent 的提交只在远端，review 前取回到 exec 副本。
+     *
+     * @return true = 可以跑确定性检查（内部执行者 / 非 git / 取回成功）；
+     *         false = 外部分支取回失败，跳过复验与规范守卫，避免把「没取回来」判成代码错
+     */
+    private boolean prepareExternalExecutorBranchForReview(SubTaskView subTask, Long executorAgentId) {
+        if (subTask == null || subTask.id() == null || executorAgentId == null || subTask.context() == null) {
+            return true;
+        }
+        // 勘察类子任务没有 acceptanceCommand，不会跑确定性复验；不为它等待分支推进。
+        AcceptanceCommand command = AcceptanceCommand.parse(
+                subTask.context().get(SubTaskContextKeys.ACCEPTANCE_COMMAND));
+        // 勘察类 acceptanceCommand（如 git rev-parse）不验证代码，不为它等待分支推进。
+        if (command == null || !command.verifiesCode()) {
+            return true;
+        }
+        GitDispatchPayload payload = GitDispatchPayload.from(
+                subTask.context().get(GitDispatchPayload.KEY));
+        if (payload == null || payload.branchName() == null) {
+            return true;
+        }
+        try {
+            AgentProfileSnapshot executor = agentService.getProfileById(executorAgentId);
+            if (executor == null || executor.accessType() != AgentAccessType.CLI_CLIENT) {
+                return true;
+            }
+            String base = payload.baseSha();
+            // 外部 agent 可能在 submitResult 后才真正 push；给一个短等待窗口，避免在 base 上复验。
+            for (int attempt = 0; attempt < 10; attempt++) {
+                GitRemoteGateway.BranchFetchResult fetched =
+                        gitBoundarySyncService.syncExecutorBranchForReview(subTask.id());
+                boolean advanced = fetched.ok() && fetched.sha() != null
+                        && (base == null || base.isBlank() || !base.equals(fetched.sha()));
+                if (advanced) {
+                    log.info("review 前已取回外部执行者分支: subTaskId={}, status={}, sha={}",
+                            subTask.id(), fetched.status(), fetched.sha());
+                    return true;
+                }
+                if (fetched.status() == GitRemoteGateway.BranchFetchStatus.FAILED) {
+                    log.warn("review 前取回外部执行者分支失败: subTaskId={}, msg={}",
+                            subTask.id(), fetched.message());
+                    return false;
+                }
+                if (attempt < 9) {
+                    try {
+                        Thread.sleep(2000L);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return false;
+                    }
+                }
+            }
+            log.warn("外部执行者分支在等待窗口内仍未推进，本轮 review 延后: subTaskId={}, branch={}, base={}",
+                    subTask.id(), payload.branchName(), base);
+            return false;
+        } catch (Exception e) {
+            log.warn("review 前取回外部执行者分支异常: subTaskId={}, err={}",
+                    subTask.id(), e.toString());
+            return false;
+        }
+    }
+
     private void advanceWorkspaceQuietly(Long taskId, Long subTaskId, Long submitterAgentId) {
         try {
             GitBoundarySyncService.Result advanced = gitBoundarySyncService.fastForwardWorkspace(taskId);

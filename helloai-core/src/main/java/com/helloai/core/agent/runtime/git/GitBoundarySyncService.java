@@ -8,6 +8,8 @@ import com.helloai.core.agent.port.SubTaskCommandPort;
 import com.helloai.core.agent.port.SubTaskQueryPort;
 import com.helloai.core.agent.port.SubTaskSnapshot;
 import com.helloai.core.agent.port.TaskTimelinePort;
+import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.api.ResetCommand.ResetType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -179,6 +181,71 @@ public class GitBoundarySyncService {
      * @param subTaskId 子任务 ID
      * @return 结论（不抛异常：失败已记入人工标记与时间线）
      */
+    /**
+     * review 前把外部执行者分支取回到 exec clone 并更新工作区（`GT-9`）。
+     *
+     * <p><b>为什么必须在 review 前做</b>：外部 agent 的提交只在远端；平台 exec clone 里
+     * 只有派发时落在 base 的占位分支。不复验前取回，{@code acceptanceCommand} 会在
+     * 一份没有执行者改动的目录里失败，而代码本身可能是合格的。</p>
+     *
+     * <p><b>为什么覆盖本地 ref 是安全的</b>：这里只操作 {@code exec/s{sid}/repo} 这份
+     * review 副本；外部 agent 从不在平台侧写它。任务分支与平台仓不走本方法。</p>
+     *
+     * @param subTaskId 子任务 ID
+     * @return 取回结论；失败时调用方按「环境不可用」处理，不把缺文件判成代码不合格
+     */
+    public GitRemoteGateway.BranchFetchResult syncExecutorBranchForReview(Long subTaskId) {
+        if (subTaskId == null) {
+            return GitRemoteGateway.BranchFetchResult.fail(
+                    GitRemoteGateway.BranchFetchStatus.FAILED, "subTaskId 为空");
+        }
+        if (!gitProperties.isEnabled()) {
+            return GitRemoteGateway.BranchFetchResult.fail(
+                    GitRemoteGateway.BranchFetchStatus.FAILED, "git 能力未启用");
+        }
+        SubTaskSnapshot subTask = subTaskQueryPort.findById(subTaskId);
+        if (subTask == null) {
+            return GitRemoteGateway.BranchFetchResult.fail(
+                    GitRemoteGateway.BranchFetchStatus.FAILED, "子任务不存在: " + subTaskId);
+        }
+        GitDispatchPayload payload = GitDispatchPayload.from(
+                subTask.context() == null ? null : subTask.context().get(GitDispatchPayload.KEY));
+        if (payload == null || payload.branchName() == null || payload.branchName().isBlank()) {
+            return GitRemoteGateway.BranchFetchResult.fail(
+                    GitRemoteGateway.BranchFetchStatus.FAILED, "子任务没有 git 派发载荷");
+        }
+        if (!GitPublishPolicy.isExecutorBranch(payload.branchName())) {
+            return GitRemoteGateway.BranchFetchResult.fail(
+                    GitRemoteGateway.BranchFetchStatus.FAILED,
+                    "源分支不是执行者分支，拒绝取回: " + payload.branchName());
+        }
+        Path execRepo = workspaceLocator.execRepoDir(subTask.taskId(), subTaskId);
+        if (execRepo == null) {
+            return GitRemoteGateway.BranchFetchResult.fail(
+                    GitRemoteGateway.BranchFetchStatus.FAILED,
+                    "定位不到执行方 review 副本: exec/s" + subTaskId);
+        }
+        GitRemoteGateway.BranchFetchResult fetched =
+                remoteGateway.fetchBranchForReviewFromRemote(execRepo, payload.repoUrl(), payload.branchName());
+        if (!fetched.ok()) {
+            log.warn("review 前取回外部执行者分支失败: subTaskId={}, branch={}, status={}, msg={}",
+                    subTaskId, payload.branchName(), fetched.status(), fetched.message());
+            return fetched;
+        }
+        try (Git git = Git.open(execRepo.toFile())) {
+            // fetch 只更新 ref；工作区必须同步到该提交，否则复验/规范守卫看到的仍是 base。
+            git.reset().setMode(ResetType.HARD)
+                    .setRef("refs/heads/" + payload.branchName()).call();
+        } catch (Exception e) {
+            return GitRemoteGateway.BranchFetchResult.fail(
+                    GitRemoteGateway.BranchFetchStatus.FAILED,
+                    "取回后更新 review 工作区失败: " + e.getMessage());
+        }
+        log.info("review 前已取回外部执行者分支: subTaskId={}, branch={}, sha={}",
+                subTaskId, payload.branchName(), fetched.sha());
+        return fetched;
+    }
+
     public Result onSubTaskApproved(Long subTaskId) {
         if (subTaskId == null) {
             return new Result(Outcome.NOT_GIT_TASK, "subTaskId 为空，跳过 git 收口", null, false);

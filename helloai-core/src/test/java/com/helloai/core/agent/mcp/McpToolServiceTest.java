@@ -31,6 +31,7 @@ import com.helloai.core.agent.service.McpAgentReportService;
 import com.helloai.core.agent.service.McpReadModelService;
 import com.helloai.core.agent.service.McpTaskClaimService;
 import com.helloai.core.agent.service.impl.McpAgentReportServiceImpl;
+import com.helloai.core.agent.runtime.git.GitBoundarySyncService;
 import com.helloai.core.agent.service.impl.SubmissionActivityRecorder;
 import com.helloai.core.agent.service.impl.McpReadModelServiceImpl;
 import com.helloai.core.agent.service.impl.McpTaskClaimServiceImpl;
@@ -95,6 +96,7 @@ class McpToolServiceTest {
 
     @Mock private AgentService agentService;
     @Mock private AgentInboxService agentInboxService;
+    @Mock private GitBoundarySyncService gitBoundarySyncService;
     @Mock private AgentMcpServerService agentMcpServerService;
     @Mock private SubTaskQueryPort subTaskQueryPort;
     @Mock private SubTaskCommandPort subTaskCommandPort;
@@ -138,7 +140,8 @@ class McpToolServiceTest {
                 executionResultHandler, activityLogService, submissionActivityRecorder,
                 subTaskQueryPort, subTaskCommandPort, agentExecutionRecordService,
                 conversationService,
-                skillPackageCatalog, llmProviderModelQueryService, agentInboxService);
+                skillPackageCatalog, llmProviderModelQueryService, agentInboxService,
+                gitBoundarySyncService);
         McpTaskClaimService taskClaimService = new McpTaskClaimServiceImpl(
                 agentService, agentInboxService, agentMcpServerService, subTaskQueryPort,
                 subTaskCommandPort, heartbeatService, agentEventRecorder, taskTimelinePort,

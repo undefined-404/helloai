@@ -64,6 +64,33 @@ public record AcceptanceCommand(String cmd, String cwd, String spec,
     }
 
     /**
+     * 这条验收命令是否在验证代码/工作区产物（而不是纯 git / 勘察命令）。
+     *
+     * <p><b>为什么需要</b>：外部 git 任务的「提交前必须 push」「review 前必须取回」只对
+     * 会写代码的子任务成立。规划器会给勘察类子任务也生成 `git rev-parse ...` 这类
+     * AUTOMATED 命令；若只看「有 acceptanceCommand」就拦，勘察子任务永远交不了。</p>
+     *
+     * <p>判据取「文件/构建断言」正向信号，且排除以 {@code git } 开头的纯 git 命令；
+     * 这是启发式而非语义判定——真正的语义应由规划侧「本子任务是否改码」字段表达。</p>
+     */
+    public boolean verifiesCode() {
+        if (cmd == null || cmd.isBlank()) {
+            return false;
+        }
+        String c = cmd.stripLeading();
+        if (c.startsWith("git ")) {
+            return false;
+        }
+        for (String signal : new String[]{"test -f", "cat ", "cmp ", "grep ", "mvn ", "npm ",
+                "pytest", "javac", "python "}) {
+            if (c.contains(signal)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * 防御式解析 {@code sub_task.context.acceptanceCommand}。
      *
      * <p>非 Map / 空 Map / {@code cmd} 空白 ⇒ {@code null}（= 未声明，<b>不是失败</b>）。

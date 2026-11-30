@@ -8,6 +8,7 @@ import com.helloai.core.agent.domain.AgentResult;
 import com.helloai.core.agent.domain.AgentTask;
 import com.helloai.core.agent.port.AgentProfileSnapshot;
 import com.helloai.core.agent.port.MediaRef;
+import com.helloai.core.agent.runtime.git.GitDispatchPayload;
 import com.helloai.core.agent.service.ConversationService;
 import com.helloai.core.agent.service.PlatformAgentExecutionService;
 import com.helloai.core.agent.support.ImageInputCapabilityPolicy;
@@ -588,6 +589,7 @@ public class ReviewExecutionEngine {
                 .replace("{{SELF_REVIEW_SIGNAL}}", evidence.selfReviewSignal())
                 .replace("{{EXECUTION_OUTPUT}}", evidence.executionOutput())
                 .replace("{{CODE_COMMITS}}", renderCodeCommits(subTask))
+                .replace("{{EXECUTOR_WORK_DIR}}", renderExecutorWorkDir(subTask))
                 .replace("{{ATTACHMENT_LIST}}", evidence.attachmentList())
                 .replace("{{ATTACHMENT_CONTENT}}", evidence.attachmentContent())
                 .replace("{{MECHANICAL_CHECK}}", blankToPlaceholder(evidence.mechanicalCheck(),
@@ -603,6 +605,21 @@ public class ReviewExecutionEngine {
                 // （留空会让模型把「本段为空」当成「平台忘了说」，与 `VU-2` I-4 同一个坑）
                 .replace("{{TEST_DIMENSION_SIGNAL}}", blankToPlaceholder(evidence.testDimensionSignal(),
                         "（本次交付物非前端 / 界面类，测试维度按常规处理）"));
+    }
+
+    /**
+     * `GT-9`：把执行者工作目录告诉 reviewer。
+     *
+     * <p>外部 agent 的提交只在远端，平台已在 review 前取回到 exec 克隆；不注入路径时，
+     * reviewer 只会看平台仓 `/workspace/repo`，把「没合并」误判成「没改」并驳回。</p>
+     */
+    private static String renderExecutorWorkDir(SubTaskView subTask) {
+        GitDispatchPayload payload = GitDispatchPayload.from(subTask.context() == null
+                ? null : subTask.context().get(GitDispatchPayload.KEY));
+        if (payload == null || payload.workDir() == null || payload.workDir().isBlank()) {
+            return "（本子任务未声明 gitDispatch.workDir；按 `/workspace/repo` 只读挂载核对）";
+        }
+        return "`" + payload.workDir() + "`（执行者 clone；外部 agent 分支已取回到此目录）";
     }
 
     /**

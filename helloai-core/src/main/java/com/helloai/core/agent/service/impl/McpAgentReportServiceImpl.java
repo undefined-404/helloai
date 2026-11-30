@@ -5,6 +5,7 @@ import com.helloai.common.constant.AgentAccessType;
 import com.helloai.common.constant.AgentOnlineStatus;
 import com.helloai.common.constant.ExecutionStatus;
 import com.helloai.common.constant.SubTaskStatus;
+import com.helloai.common.constant.SubTaskContextKeys;
 import com.helloai.common.constant.TimelineEventCode;
 import com.helloai.common.constant.WorkMode;
 import com.helloai.core.agent.AgentSkillDeriver;
@@ -19,7 +20,11 @@ import com.helloai.core.agent.entity.AgentInbox;
 import com.helloai.core.agent.port.AttachmentPort;
 import com.helloai.core.agent.port.SubTaskCommandPort;
 import com.helloai.core.agent.port.SubTaskQueryPort;
+import com.helloai.common.util.AcceptanceCommand;
 import com.helloai.core.agent.port.SubTaskSnapshot;
+import com.helloai.core.agent.runtime.git.GitBoundarySyncService;
+import com.helloai.core.agent.runtime.git.GitDispatchPayload;
+import com.helloai.core.agent.runtime.git.GitRemoteGateway;
 import com.helloai.core.agent.service.AgentDutyLeaseService;
 import com.helloai.core.agent.service.AgentExecutionRecordService;
 import com.helloai.core.agent.service.AgentInboxService;
@@ -106,6 +111,9 @@ public class McpAgentReportServiceImpl implements McpAgentReportService {
      * 让外部 Agent 轮询时无需自行猜测该干什么而白跑一轮。
      */
     private final AgentInboxService agentInboxService;
+
+    /** `GT-9`：外部 git 任务提交前的执行者分支就绪校验（远端已 push 且 HEAD ≠ base）。 */
+    private final GitBoundarySyncService gitBoundarySyncService;
 
     /**
      * 心跳上报。刷新 Agent 的 last_seen_time，维持在线状态。
@@ -258,6 +266,15 @@ public class McpAgentReportServiceImpl implements McpAgentReportService {
             return r;
         }
 
+        // GT-9：外部 git 代码任务必须先 push 执行者分支再 submitResult。
+        // 否则 review 会在 base 上跑 acceptanceCommand，把「还没 push」判成「代码不合格」。
+        if (Boolean.TRUE.equals(success)) {
+            SubmitResultResult branchGate = rejectUnlessExternalBranchAdvanced(subTask);
+            if (branchGate != null) {
+                return branchGate;
+            }
+        }
+
         ExecutionResultReport report = new ExecutionResultReport();
         report.setSubTaskId(subTaskId);
         report.setAgentId(agentId);
@@ -299,6 +316,56 @@ public class McpAgentReportServiceImpl implements McpAgentReportService {
         r.setStatus(applyResult != null ? applyResult.getStatus() : "unknown");
         r.setSubTaskId(subTaskId);
         r.setResultId(resultId);
+        return r;
+    }
+
+    /**
+     * `GT-9`：外部 git 代码任务的提交契约——远端执行者分支必须已存在且 HEAD ≠ base。
+     *
+     * <p>返回非 null 表示拒绝提交（调用方直接返回给 Agent，不推进状态，可先 push 再重试）。
+     * 只对外部 MCP 上报生效；非 git / 无 acceptanceCommand（勘察类）不拦。</p>
+     */
+    private SubmitResultResult rejectUnlessExternalBranchAdvanced(SubTaskSnapshot subTask) {
+        if (subTask.context() == null) {
+            return null;
+        }
+        GitDispatchPayload payload = GitDispatchPayload.from(
+                subTask.context().get(GitDispatchPayload.KEY));
+        AcceptanceCommand command = AcceptanceCommand.parse(
+                subTask.context().get(SubTaskContextKeys.ACCEPTANCE_COMMAND));
+        if (payload == null || payload.branchName() == null
+                || command == null || !command.verifiesCode()) {
+            return null;
+        }
+        GitRemoteGateway.BranchFetchResult fetched = null;
+        String base = payload.baseSha();
+        // 外部 agent 可能在 submit 请求之后才完成 push；给一个短等待窗口，
+        // 避免把「晚几秒的 push」判成契约失败（真机上已出现 3 次即时拒绝后才到达）。
+        for (int attempt = 0; attempt < 15; attempt++) {
+            fetched = gitBoundarySyncService.syncExecutorBranchForReview(subTask.id());
+            boolean advanced = fetched.ok() && fetched.sha() != null
+                    && (base == null || base.isBlank() || !base.equals(fetched.sha()));
+            if (advanced) {
+                return null;
+            }
+            if (fetched.status() == GitRemoteGateway.BranchFetchStatus.FAILED || attempt == 14) {
+                break;
+            }
+            try {
+                Thread.sleep(2000L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        log.warn("外部 git 任务提交被拒：执行者分支尚未推进: subTaskId={}, branch={}, base={}, "
+                        + "fetchStatus={}, fetchedSha={}, msg={}",
+                subTask.id(), payload.branchName(), base, fetched.status(), fetched.sha(), fetched.message());
+        SubmitResultResult r = new SubmitResultResult();
+        r.setOk(false);
+        r.setAccepted(false);
+        r.setReason("executor_branch_not_ready");
+        r.setSubTaskId(subTask.id());
         return r;
     }
 
