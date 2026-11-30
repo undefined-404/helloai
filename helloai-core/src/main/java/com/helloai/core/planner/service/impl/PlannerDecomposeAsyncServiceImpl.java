@@ -20,6 +20,7 @@ import com.helloai.core.agent.SkillNormalizer;
 import com.helloai.core.agent.domain.AgentResult;
 import com.helloai.core.agent.domain.AgentTask;
 import com.helloai.core.agent.port.AgentProfileSnapshot;
+import com.helloai.core.agent.runtime.git.RepoDeclaration;
 import com.helloai.core.agent.service.AgentService;
 import com.helloai.core.agent.service.PlatformAgentExecutionService;
 import com.helloai.core.agent.skill.AgentSkillSpecService;
@@ -85,6 +86,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -799,6 +801,14 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
         }
 
         List<PlanDraftItem> items = parseDraftItems(taskId, planner, result.getOutput());
+        // GT-9：外部执行者没有 internal_* 工具，也不需要平台侧「勘察」子任务。
+        // 规划器不感知执行者类型时会把这两类子任务混进来，导致外部链卡在无工具/证据不匹配。
+        boolean externalOnly = externalExecutorOnly(task);
+        items = filterExternalExecutorDrafts(items, externalOnly);
+        // GT-8：规划器常把内部执行者引到 `/workspace/repo`（平台仓）——执行者照做会污染平台仓，
+        // 合并时被「工作区脏」拒绝。这里把正向写入指令改写到执行者实际工作目录。
+        items = sanitizePlatformRepoPath(task, items, externalOnly);
+        final List<PlanDraftItem> effectiveItems = items;
         // `B4`：根层 code 的序号从「任务内已用过的最大根段序号 + 1」起，跨轮不重置。
         // 每轮从 0001 重起会与上一轮（reject/废除后可能仍软删在库）的行同号——
         // 撞 `uk_plan_draft_code`，且冲突会被上层误判成幂等命中。
@@ -808,7 +818,7 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
 
         // ══ 事务边界：从这里到状态推进，要么全成功要么全回滚 ══
         PersistOutcome outcome = txTemplate().execute(
-                status -> persistPlan(taskId, attemptId, items, drafts, planner, task.createTime(),
+                status -> persistPlan(taskId, attemptId, effectiveItems, drafts, planner, task.createTime(),
                         attempt, task.taskArchetype()));
         if (outcome == null) {
             throw new BizException("拆解落库事务未返回结果（不应发生）: taskId=" + taskId);
@@ -1215,6 +1225,145 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
             return MAX_DRAFT_COUNT;
         }
         return value;
+    }
+
+    /** 执行者全为外部 CLI 时才做外部感知过滤（混合池无法保证中选者类型）。 */
+    private boolean externalExecutorOnly(TaskView task) {
+        List<Long> executorIds = TaskAgentPolicy.executorAgentIds(task.agentPolicy());
+        if (executorIds.isEmpty()) {
+            return false;
+        }
+        List<AgentProfileSnapshot> profiles = agentService.listProfilesByIds(executorIds);
+        return profiles != null && profiles.size() == executorIds.size()
+                && profiles.stream().allMatch(p -> p != null && p.accessType() == AgentAccessType.CLI_CLIENT);
+    }
+
+    /**
+     * 外部执行者感知的草案过滤（`GT-9`）：
+     * <ul>
+     *   <li>去掉要求调用 `internal_*` 工具的子任务（外部 agent 没有进程内工具通道）；</li>
+     *   <li>去掉纯「勘察 / 基线」子任务（外部 agent 在自己的 clone 里取证，reviewer 按平台工作区校验会误判）。</li>
+     * </ul>
+     * 依赖序号按过滤后的位置重映射；过滤为空则回退原结果（宁可保留也不产出空计划）。
+     */
+    static List<PlanDraftItem> filterExternalExecutorDrafts(List<PlanDraftItem> items, boolean externalOnly) {
+        if (!externalOnly || items == null || items.isEmpty()) {
+            return items;
+        }
+        List<PlanDraftItem> kept = new ArrayList<>(items.size());
+        Map<Integer, Integer> oldToNew = new HashMap<>();
+        for (int i = 0; i < items.size(); i++) {
+            PlanDraftItem item = items.get(i);
+            if (isExternalIncompatibleDraft(item)) {
+                continue;
+            }
+            kept.add(item);
+            oldToNew.put(i + 1, kept.size());
+        }
+        if (kept.isEmpty()) {
+            log.warn("外部执行者感知过滤后无草案，回退原结果（外部链可能仍不适配）");
+            return items;
+        }
+        for (PlanDraftItem item : kept) {
+            List<Integer> deps = item.getDependsOn();
+            if (deps == null || deps.isEmpty()) {
+                continue;
+            }
+            item.setDependsOn(deps.stream()
+                    .map(oldToNew::get)
+                    .filter(Objects::nonNull)
+                    .distinct()
+                    .toList());
+        }
+        if (kept.size() != items.size()) {
+            log.info("外部执行者感知过滤: {} -> {} 条", items.size(), kept.size());
+        }
+        return kept;
+    }
+
+    private static boolean isExternalIncompatibleDraft(PlanDraftItem item) {
+        if (item == null) {
+            return true;
+        }
+        String title = item.getTitle() == null ? "" : item.getTitle();
+        if (title.startsWith("勘察")) {
+            return true;
+        }
+        String text = title + "\n"
+                + (item.getContent() == null ? "" : item.getContent()) + "\n"
+                + (item.getAcceptance() == null ? "" : item.getAcceptance()) + "\n"
+                + (item.getConstraints() == null ? "" : item.getConstraints());
+        return text.contains("internal_commit_stage")
+                || text.contains("internal_git_status")
+                || text.contains("internal_git_diff")
+                || text.contains("internal_run_in_sandbox")
+                || text.contains("internal_load_skill")
+                || text.contains("internal_list_skills");
+    }
+
+    /**
+     * `GT-8`：把规划草案里**正向写入** `/workspace/repo` 的指令改写到执行者实际工作目录。
+     *
+     * <p>只对声明了 `repoUrl` 的 git 任务生效。带「不要 / 禁止 / 只读」等负向语义的句子
+     * 原样保留——那是正确的安全提示，替换掉会反转含义。验收命令的 `cwd` 不在这里改：
+     * `ReviewVerificationService` 已把平台默认目录改写到执行者 workDir。</p>
+     */
+    static List<PlanDraftItem> sanitizePlatformRepoPath(TaskView task, List<PlanDraftItem> items,
+                                                        boolean externalOnly) {
+        if (task == null || items == null || items.isEmpty()) {
+            return items;
+        }
+        RepoDeclaration declaration = RepoDeclaration.fromContext(task.context());
+        if (!declaration.hasRepoUrl()) {
+            return items;
+        }
+        String replacement = externalOnly ? "你 clone 的执行者分支目录" : "平台提示词给出的 workDir";
+        int changed = 0;
+        for (PlanDraftItem item : items) {
+            if (item == null) {
+                continue;
+            }
+            String content = rewritePlatformRepoPath(item.getContent(), replacement);
+            String deliverable = rewritePlatformRepoPath(item.getDeliverable(), replacement);
+            String constraints = rewritePlatformRepoPath(item.getConstraints(), replacement);
+            if (!Objects.equals(content, item.getContent())) {
+                item.setContent(content);
+                changed++;
+            }
+            if (!Objects.equals(deliverable, item.getDeliverable())) {
+                item.setDeliverable(deliverable);
+                changed++;
+            }
+            if (!Objects.equals(constraints, item.getConstraints())) {
+                item.setConstraints(constraints);
+                changed++;
+            }
+        }
+        if (changed > 0) {
+            log.info("规划输出守卫：改写平台仓路径 {} 处（external={}）", changed, externalOnly);
+        }
+        return items;
+    }
+
+    /** 按句/行替换 `/workspace/repo`；含负向词的句段保持原样。 */
+    static String rewritePlatformRepoPath(String text, String replacement) {
+        if (text == null || !text.contains("/workspace/repo")) {
+            return text;
+        }
+        StringBuilder out = new StringBuilder(text.length());
+        for (String part : text.split("(?<=[。；;\\n])")) {
+            if (part.contains("/workspace/repo") && !containsNegativePathHint(part)) {
+                out.append(part.replace("/workspace/repo", replacement));
+            } else {
+                out.append(part);
+            }
+        }
+        return out.toString();
+    }
+
+    private static boolean containsNegativePathHint(String text) {
+        return text.contains("不要") || text.contains("禁止") || text.contains("不得")
+                || text.contains("严禁") || text.contains("只读") || text.contains("不可写");
     }
 
     /** G-010：按任务执行者画像 + 难度定位拆解粒度；白名单内 accessType 一次批量查询，避免 N+1。 */

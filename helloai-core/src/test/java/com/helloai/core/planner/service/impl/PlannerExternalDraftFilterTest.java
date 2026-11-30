@@ -1,0 +1,63 @@
+package com.helloai.core.planner.service.impl;
+
+import com.helloai.core.planner.service.PlannerAnalysisService.PlanDraftItem;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/** 外部执行者感知的规划过滤：去内部工具/勘察子任务，并重映射依赖。 */
+@DisplayName("外部执行者规划过滤（GT-9）")
+class PlannerExternalDraftFilterTest {
+
+    private static PlanDraftItem item(String title, String content, List<Integer> deps) {
+        PlanDraftItem d = new PlanDraftItem();
+        d.setTitle(title);
+        d.setContent(content);
+        d.setAcceptance("验收说明");
+        d.setDependsOn(deps);
+        return d;
+    }
+
+    @Test
+    @DisplayName("外部-only：去掉勘察与 internal_* 子任务，保留下来的代码任务依赖重映射为空")
+    void filtersInternalAndReconDrafts() {
+        PlanDraftItem recon = item("勘察 secmis 仓库根落点与基线", "只读勘察", null);
+        PlanDraftItem code = item("新增 gt9-probe.txt", "写文件并 push", List.of(1));
+        PlanDraftItem summary = item("调用 internal_commit_stage 汇总", "内部工具不可用", List.of(2));
+
+        List<PlanDraftItem> out = PlannerDecomposeAsyncServiceImpl.filterExternalExecutorDrafts(
+                new ArrayList<>(List.of(recon, code, summary)), true);
+
+        assertThat(out).hasSize(1);
+        assertThat(out.get(0).getTitle()).contains("新增");
+        assertThat(out.get(0).getDependsOn()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("非外部执行者 / 过滤为空：保持原列表，不产出空计划")
+    void keepsOriginalWhenNotExternalOrEmpty() {
+        List<PlanDraftItem> items = new ArrayList<>(List.of(
+                item("勘察基线", "只读", null),
+                item("调用 internal_commit_stage", "内部工具", List.of(1))));
+        assertThat(PlannerDecomposeAsyncServiceImpl.filterExternalExecutorDrafts(items, false))
+                .hasSize(2);
+        assertThat(PlannerDecomposeAsyncServiceImpl.filterExternalExecutorDrafts(items, true))
+                .hasSize(2);
+    }
+
+    @Test
+    @DisplayName("GT-8 守卫：正向写入 /workspace/repo 改写；负向「不要写」保持原样")
+    void rewritesPositivePlatformPathButKeepsNegativeHint() {
+        String positive = "在 /workspace/repo 新增 gt8-probe.txt，并执行 test -f gt8-probe.txt。";
+        String negative = "不要写 /workspace/repo；只在 workDir 内操作。";
+
+        assertThat(PlannerDecomposeAsyncServiceImpl.rewritePlatformRepoPath(positive, "workDir"))
+                .isEqualTo("在 workDir 新增 gt8-probe.txt，并执行 test -f gt8-probe.txt。");
+        assertThat(PlannerDecomposeAsyncServiceImpl.rewritePlatformRepoPath(negative, "workDir"))
+                .isEqualTo(negative);
+    }
+}
