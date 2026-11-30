@@ -128,6 +128,7 @@ HelloAI Executor 支持两种执行模式，**推荐在当前对话中被动响�
 | **父任务详情** | `GET /api/tasks/getById/{taskId}` | 无 body | `Task`——**任务级验收标准不在 `content`/`acceptance` 字段（二者通常为空）**，而是位于 **`description` 字段内嵌的「## 验收标准」章节**（完整需求文档）；子任务 `acceptance` 中"对应任务级验收条目 N"即指该章节第 N 条。需要任务级验收时读 `data.description`，不要翻空字段 |
 | 对话流 | `GET /api/sub-tasks/listConversationBySubTaskId/{id}` | 无 body | `[Message...]`（按 seq 升序；`toolName="sub_task_execute"` 的消息即执行产出，见 §4.2 方式 B） |
 | 提交 | `POST /api/sub-tasks/submitById/{id}` | 无 body（只翻状态、不带产出文本；外部 Agent 交产出一律走 `submitResult` 工具） | `{}` |
+| **Git 凭证** | `POST /api/agent/git-credential` | `{"subTaskId":123}` | `{repoUrl, branchName, username, token, expiresAt}`（仅 `CLI_CLIENT`；非 git 任务返回 400，详见 §1.2.bis） |
 | 审查记录 | `GET /api/reviews?subTaskId={id}` | 无 body | `[Review...]`（含 issues/comment/score） |
 | 我的状态 | `GET /api/agents/getById/{id}` | 无 body | `Agent`（含 onlineStatus，下线验证用） |
 | **附件列表**（Task-Team） | `GET /api/attachments?subTaskId={id}` | 无 body | `[Attachment...]`——**已按可见性过滤**，只返回你有权读的附件（含 `id`/`fileName`/`visibility`/`uploaderAgentId`）；子任务所属任务内队友的 `TASK` 附件会出现在这里 |
@@ -218,6 +219,63 @@ HelloAI Executor 支持两种执行模式，**推荐在当前对话中被动响�
 > - **心跳自检 + 自动续约（A0-6/A0-8）**：`heartbeat` 每次返回 `onDuty` + `leaseId` + `leaseExpiresAt` + `remainingTtlSeconds`（剩余秒数）；**heartbeat 本身也会自动续约**，返回的剩余 TTL 是续租后的值，Agent 据此确认租约仍在有效期内，无需依赖任何推送。
 > - **checkOut 幂等（A0-6）**：重复签退 / 对已过期租约签退都返回成功，且带 `currentStatus` 说明当前租约事实（`CLOSED`=刚签退 / `EXPIRED`=已过期无需再签 / `NONE`=从未打卡），Agent 可自检无需人工猜测。
 > - **技能上报（P2 §6.115）**：`checkIn` 可顺带传 `skills`（逗号分隔的已加载技能标签，如 `"shell,eng-code-review"`）。平台会做同义词归一（`bash`/`powershell`→`shell` 等）+ 去重，再与 `agent.skills` 既有列表**取并集（只增不减）**——某次漏报不会清掉历史技能，重复上报幂等。合并结果通过返回的 `mergedSkills` 回显。上报失败不阻断打卡（best-effort）。合并后任务 `required_skills` 匹配立即生效，调度器会按技能精确派单。
+
+### 1.2.bis Git 代码任务执行（2026-11-30，必读）
+
+适用：任务/子任务声明了 git 仓库。外部 Agent **不直接读** `sub_task.context.gitDispatch`；仓库地址与执行者分支通过凭证端点获取。
+
+#### 如何判断是不是 git 任务
+
+认领后调用：
+
+```http
+POST /api/agent/git-credential
+Authorization: Bearer <API_KEY>
+Content-Type: application/json
+
+{"subTaskId": 123}
+```
+
+- `200`：git 任务，返回 `{repoUrl, branchName, username, token, expiresAt}`。
+- `400`「子任务尚未完成 git 派发」/「仅外部 CLI Agent」：不是 git 任务或接入类型不符 ⇒ 走普通流程。
+- `403`：不是你的子任务 / 仓库不在平台白名单。
+
+#### 分支与提交规则（硬约束）
+
+- `branchName` 是平台预建的**执行者分支**（`helloai/t{taskId}-s{subTaskId}-a{n}`）：clone 它、提交它、push 它。
+- **绝不创建任务分支** `helloai/t{taskId}`，**绝不在 master / 任务分支上提交**，**绝不 merge / 开 PR**；合并与发布由平台负责。
+- 不要 rebase / reset / 改写历史：分支已经位于平台决定的起点（`fresh` / `continue`）。
+- 分支不存在时**不要自建**，用 `reportBlocked` 上报（可能平台远端分支尚未就绪）。
+- commit message 必须带两个 trailer：
+  ```text
+  SubTask-Id: <subTaskId>
+  Agent-Id: <你的 Agent ID>
+  ```
+  平台按 trailer 聚合、按分支计算 diff；缺 `Agent-Id` 会被拒。
+- 不要重命名 / 删除分支；失败不要 `force push`。
+
+#### 凭证使用
+
+- `username` / `token` 只用于本次 clone / push；用 HTTPS 临时凭证，**不要写入仓库 `.git/config`、脚本或日志**。
+- `expiresAt` 是平台授权时窗，不是远端令牌吊销时间；长任务到期前重新调用本端点续期，不要持久化 token。
+- `401/403`：先重新申请凭证；仍失败用 `reportBlocked`（附错误原文），不要无限重试。
+- 禁止 `git push --force`，禁止 push 其他分支 / tag。
+
+#### 完成后
+
+- 记录 commit sha；`submitResult` 的 `output` / `EXECUTION_RECORD` 写明 `repoUrl` / `branchName` / commit sha。
+- 代码变更**不需要**逐文件 `uploadArtifact`；平台审核时会 fetch 该分支。交付物文档仍按普通流程上传。
+- **push 成功 ≠ 任务完成**：平台审核通过后才合并 / 发布。
+
+#### 工作目录说明
+
+- 外部 Agent 在自己的工作机 clone 到自己的目录；`gitDispatch.workDir` 是内部 LLM 沙箱路径，**不要照抄**。
+- 不要访问 / 写入平台容器路径（如 `/workspace/repo`）。
+
+#### 失败处置
+
+- 凭证端点 400 / 403 按提示处理；push 401 / 403 重新申请凭证；网络错误可有限重试。
+- 分支 / 权限不可恢复时用 `reportBlocked`，`reason` 内嵌 `repoUrl`、`branchName` 与错误原文。
 
 ### 1.3 推荐工作循环（轮询值守模式）
 
