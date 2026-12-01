@@ -348,7 +348,7 @@ internal_run_skill   已落地：工具面生效开关（SKX-8）；模型在工
 平台级 sha256 三方对账 待核：SKX-9 执行侧死信（7059 DEAD_LETTER / 7060 PENDING），技能按通过回填但不宣称自动化通过
 ```
 
-**沙箱生命周期已升格为任务级 + 终态销毁（`SL-1`/`SL-2`，2026-11-12，见 `plan/HelloAI 沙箱生命周期与台账证据改造计划（2026-11-11）.md`）**——只写已落地事实：
+**沙箱生命周期已升格为任务级 + 终态销毁（`SL-1`/`SL-2`，2026-11-12，见 `archive/implemented/HelloAI 沙箱生命周期与台账证据改造计划（2026-11-11）.md`）**——只写已落地事实：
 
 ```text
 SandboxScopes           新增：上下文 ID → 作用域解析（命中子任务 ⇒ task:{taskId}；未命中/异常 ⇒ scope:{id}）+ 1024 容量 LRU + invalidateTask（agent/runtime/sandbox/）

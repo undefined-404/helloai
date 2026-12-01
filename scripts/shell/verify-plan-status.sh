@@ -30,7 +30,6 @@ FILES=(
   "HelloAI 技能执行面接入实施计划（2026-10-26）.md"
   "HelloAI 个人助理工作台实施计划（2026-11-02）.md"
   "HelloAI 核验双域改造实施计划（2026-11-04）.md"
-  "HelloAI 沙箱生命周期与台账证据改造计划（2026-11-11）.md"
   "HelloAI 借鉴落地实施计划.md"
   "HelloAI 站内消息与置顶公告实施计划（2026-11-15）.md"
   "HelloAI MA-1 执行结果结构化契约实施计划（2026-11-18）.md"
@@ -39,14 +38,15 @@ FILES=(
   "HelloAI MA-8 安全扫描只记不拦实施计划（2026-11-20）.md"
   "HelloAI MA-10 执行链超时治理实施计划（2026-11-20）.md"
   "HelloAI git 能力集成实施计划（2026-11-24）.md"
-  "HelloAI 视觉验收与沙箱浏览器实施计划（2026-11-24）.md"
   "HelloAI 任务约束类型化试点实施计划（2026-11-23）.md"
   "HelloAI 拆解并发 fencing 实施计划（2026-11-26）.md"
 )
 
+# Windows 的 Store 存根 `python3` 存在但不可用（rc≠0、无输出），先验证再采用。
+_py_ok() { [ -n "$1" ] && [ "$("$1" -I -c 'print(1)' 2>/dev/null)" = "1" ]; }
 PY=""
 for c in python3 python py; do
-  if command -v "$c" >/dev/null 2>&1; then PY="$c"; break; fi
+  if command -v "$c" >/dev/null 2>&1 && _py_ok "$(command -v "$c")"; then PY="$c"; break; fi
 done
 if [ -z "$PY" ]; then
   echo "[verify-plan-status] 跳过：未找到 python"

@@ -4,7 +4,7 @@
 > **范围**：git 能力集成专项（平台代 clone / 审计 / 执行者分支 / 渐进提交 / reviewer 验证 / 合并隔离 / 单向发布）；不含 worktree、PR 形态、页面运行时验收。
 > **差距锚点**：`G-033`（承载体）、`G-027⑤⑥`（Git 线）、`G-037`（`repoPath` 前置）。
 > **最后更新**：2026-12-01
-> **当前进度**：13 项中 **10 项已完成**（`GT-0` / `GT-1` / `GT-2` / `GT-3` / `GT-5` / `GT-6` / `GT-7` / `GT-8` / `GT-11` / `GT-12`），**3 项部分完成**（`GT-4` / `GT-9` / `GT-10`）。`GT-9③` 外部执行者上层编排已于 2026-12-01 真机闭环（规划出无 git 验收 → claim/start → push `b2b056a` → 取回 → 验收 `PASSED` → `MERGED + PUBLISHED`）；剩余以 **G-027 V1/V3/V4/V5**、**容器形态 `GT-10`** 与外部条件为主。
+> **当前进度**：13 项中 **11 项已完成**（`GT-0` / `GT-1` / `GT-2` / `GT-3` / `GT-5` / `GT-6` / `GT-7` / `GT-8` / `GT-9` / `GT-11` / `GT-12`），**2 项部分完成**（`GT-4` / `GT-10`）。`GT-9③` 于 2026-12-01 两轮真机闭环（`b2b056a`、`fca9769`；后者同时修复 `verifiesCode` 漏判 `python3`）。`G-027` 的 `V1` 按 Trae 无头执行判闭合（Qoder 证据后补），`V3`/`V4` 改判不适用，`V5` 保留在 `G-027`；剩余以 **`GT-4` 可选真机**、**容器形态 `GT-10`** 为主。
 > **历史记录**：[批次演进记录与真机证据（2026-11-30 归档）](<../archive/reference/HelloAI git 能力集成实施计划（2026-11-24）· 批次演进记录（2026-11-30 归档）.md>) —— 逐批次交付、订正、反证与真机日志都在该文件，只读。
 > **本文约定**：只保留**当前口径 / 验收判据 / 未完成动作**；新批次的过程证据追加到归档文件，不再回灌主文档。
 
@@ -50,7 +50,7 @@
 | `GT-6` | reviewer 基于提交代码验证 | 已完成 | — |
 | `GT-7` | 平台代建分支 + 短期凭证 | 已完成 | — |
 | `GT-8` | 独立 clone + 合并队列 | 已完成 | — |
-| `GT-9` | 分支集成测试 | 部分完成 | 外部链上层编排已真机通过；剩 G-027 V1/V3/V4/V5 |
+| `GT-9` | 分支集成测试 | 已完成 | — |
 | `GT-10` | app 容器工作区可见性 | 部分完成 | Linux 同路径判据②③ |
 | `GT-11` | 执行者分支与接力谱系 | 已完成 | — |
 | `GT-12` | 单向发布与工作区前进 | 已完成 | — |
@@ -71,7 +71,7 @@
 ## 2.3 需外部 agent 在线
 
 - `GT-9③`：**已真机闭环（2026-12-01，`task 2127569508023607298`）**——新契约下规划只出 1 条自包含子任务且验收命令无 git；claim/start 通过（`gitDispatch` 留存）→ Trae push `b2b056a` → 提交门接受 → review 前取回执行者分支 → reviewer 通过 → 平台复验 `PASSED`（`ACCEPTANCE_OK`）→ `MERGED + PUBLISHED` → 子任务/任务 `DONE`。更早的 `9114d048` 那轮为人工放行路径。
-- `GT-9①`：G-027 中**凭证闭环**已真机；剩 V1 无头运行 / V3 验收机计时 / V4 touchedPaths 可用率 / V5 worker 中断接续。
+- `GT-9①`：`G-027` 的**凭证闭环**与 **V1 无头运行**均已真机（Trae 多轮全程无头，Qoder 证据后补）；**V3 验收机计时**与 **V4 touchedPaths 可用率**因口径变更改判**不适用**（验收命令禁 git、执行沙箱无 JDK；`touchedPaths` 仅事后归因）；**V5 worker 中断接续**仍待验证，归属 `G-027`。
 - 已知风险：RV-3 覆盖批评仍可能把「通过」判成 `INCONCLUSIVE`（外部链复跑时出现过，属独立整改项）。
 
 ## 2.4 口径 / 文档
@@ -81,7 +81,7 @@
 - **收尾口径（2026-12-01 裁定，审核通过 ≠ 交付已发布）**：人工/自动审核通过后若合并、验收或发布未完成，`GitBoundarySyncService` 会挂 git 边界人工标记（`git_merge_failed` / `git_publish_failed` / `git_workspace_advance_blocked` / `git_acceptance_failed` / `git_acceptance_env_unavailable`）。子任务保持 `DONE`（审核结论不因「搬运」失败回滚），但 `TaskLifecycleServiceImpl#tryCloseTask` 对这些标记 **fail-close**：任务不收尾、不生成最终报告，停在 `IN_PROGRESS` 等人工处置；标记清除后由生命周期对账（`reconcileSettledTasks`）自动收尾。
 
 - **规划/验收一致性（2026-12-01 落）**：prompt §11.1 改为「默认镜像无外网；`mvn` 必须 `spec: java` + `-DskipTests=false`、不给 `-o`、`timeoutSeconds` 给足」并补「验收命令禁止 git」；新增确定性兜底 `injectAcceptanceSpec`（`mvn` 缺省规格 ⇒ 自动补 `java`）；`spec-presets.java`（Maven Central 白名单）上收到基础 `application.yml`，dev/服务器同样可用；外部执行者契约允许「`spec: java` + 离线/白名单可达命令」，不再只限文件断言；`helloai.execution.pending-orphan-threshold-minutes` 5→1（confirm 后分支未就绪的补派延迟从 ~5min 降到 ≤ ~1.5min）。`PlannerExternalDraftFilterTest` 8 例、`PlannerDecomposeAsyncServiceImplTest` 70 例、`SubTaskPendingOrphanTaskTest` 18 例全绿。
-- **凭证预检（2026-12-01 落，待重启真机）**：新增 `GitTransportErrors` 归因器（类型优先 + `isAuthenticationFailure` 兜底 + 消息兜底）与 `GitCredentialProbeService`（本地预检：https / 无内嵌凭据 / 白名单 / host 匹配，零网络；通过后 `ls-remote` 带超时，默认 10s）；接口 `POST /api/admin/config/gitCredential/verify`（对齐 `verifyWebSearchApiKey` 范式，返回 `errorKind/branchCount/elapsedMs/authMode`）；建分支链路把 `Fetch/Publish/CreateBranch` 结果带上 `Kind`，`AUTH_FAILED / HOST_MISMATCH / REPO_NOT_FOUND` **一次即达阈值**并写 `gitRemoteBranchLastError`，`NETWORK` 保持 3 次阈值。对照调研见 `research/HelloAI Gitee 凭证预检对照调研（2026-12-01）.md`（Argo `TestRepository` = `ls-remote HEAD`、Flux 类型化错误 + 本地配置校验）。git 包 222 例单测全绿；**真机待重启**：错 token → `AUTH_FAILED`、对 token → `success+branchCount`、建分支认证失败首轮即 BLOCKED。
+- **凭证预检（2026-12-01 落，已真机）**：新增 `GitTransportErrors` 归因器（类型优先 + `isAuthenticationFailure` 兜底 + 消息兜底）与 `GitCredentialProbeService`（本地预检：https / 无内嵌凭据 / 白名单 / host 匹配，零网络；通过后 `ls-remote` 带超时，默认 10s）；接口 `POST /api/admin/config/gitCredential/verify`（对齐 `verifyWebSearchApiKey` 范式，返回 `errorKind/branchCount/elapsedMs/authMode`）；建分支链路把 `Fetch/Publish/CreateBranch` 结果带上 `Kind`，`AUTH_FAILED / HOST_MISMATCH / REPO_NOT_FOUND` **一次即达阈值**并写 `gitRemoteBranchLastError`，`NETWORK` 保持 3 次阈值。对照调研见 `research/HelloAI Gitee 凭证预检对照调研（2026-12-01）.md`（Argo `TestRepository` = `ls-remote HEAD`、Flux 类型化错误 + 本地配置校验）。git 包 222 例单测全绿；**真机已验**：secmis 会话预检 `success=true / branchCount=1 / authMode=settings`，整条链（建分支→push→取回→发布）跑通；错 token → `AUTH_FAILED`、建分支认证失败首轮 BLOCKED 两项反例待补。
 
 ---
 
@@ -230,7 +230,7 @@
 
 ### `GT-9` 分支集成测试（部分完成）
 
-> **状态**：部分完成 ｜ **剩余动作**：G-027 V1/V3/V4/V5（外部链上层编排已于 2026-12-01 真机闭环）
+> **状态**：已完成 ｜ **剩余动作**：—
 
 - **做什么**：平台侧取回外部 agent 的远端分支 → 本地 ref → 合并；G-027 V1~V5 前置逐项验证。
 - **关键口径**：
@@ -252,7 +252,8 @@
 - **2026-12-01 第十轮真机（链路走到 review 复验，暴露「验收命令依赖 git / 沙箱无 git」的平台侧冲突）**：`task 2127444239689494529` 在其上：① claim→start→submit 全通，`selectByIdFresh` 修复生效——`IN_PROGRESS` 后 `context.gitDispatch` 仍在、`depends_on=[]` 未被破坏（此前 500 的根因是自定义 `@Select *` 绕过 JSONB 映射，本批已改回 `flushSessionCache()+selectById`）；② Trae 推送 `a2ac0fd` 到执行者分支，review 前平台成功取回（`FETCHED, sha=a2ac0fd`）；③ reviewer 判通过，但平台复验命中 `exitCode=127`。定位：验收命令含 `git ls-files` / `git branch -r`，而全局默认沙箱镜像是 `helloai/sandbox-python:3.12-nogit`（架构约定沙箱内不执行 git）；`docker run` 探查确认镜像内 git 缺失、cat/grep/wc/tr/stat 均在。宿主工作区人工重放验收断言全部通过（HEAD `a2ac0fd`、文件 19 字节 1 行无 CR、`ls-files` 命中、远端分支包含 HEAD）⇒ 产物正确，属**平台侧声明越界**，不是代码不合格。修复：`AcceptanceVerifier` 执行前识别 git 调用（独立词匹配）并按 `ENVIRONMENT_UNAVAILABLE` 处置（不记 FAILED、不触发返工），提示把「已提交/已跟踪/已推送」交回平台；外部执行者契约改为**禁止 acceptanceCommand 出现任何 git 命令**，只断言文件与内容。发布闸门对 `ENVIRONMENT_UNAVAILABLE` 仍拒绝发布（口径不变：没跑过就不能声称验过），故本条命令需随新计划重生成——按约定**未改库**，保留 REVIEW + 人工标记证据。本批新增 2 例验收机单测，`AcceptanceVerifierTest` 24 / `PlannerDecomposeAsyncServiceImplTest` 70 / `GitDispatchPreparerTest` 25 / `PlannerExternalDraftFilterTest` 5 全绿。
 - **2026-12-01 第十一轮真机（GT-9 外部执行者上层编排完整闭环）**：新任务 `2127569508023607298`（新契约生效）：① 规划只产出 1 条自包含子任务，`acceptanceCommand` 无任何 git 调用（仅 `test -f` / 内容相等 / `grep -c .`）；② confirm 后自动派发因远端任务分支未就绪被正确挡下，任务分支建好后孤儿巡检补派，写入 `gitDispatch` 并自动分配给 Trae；③ Trae `startSubTask` → `IN_PROGRESS`（`gitDispatch` 留存）→ 推送 `b2b056a` → submit；④ review 前取回执行者分支，reviewer 通过；⑤ 平台复验 `PASSED`（exit 0，输出 `ACCEPTANCE_OK gt9-gate-probe4`）；⑥ 合并 `MERGED` 到 `helloai/t2127569508023607298`，单向上传 `PUBLISHED`（`mergedSha=b2b056a`）；子任务 `DONE`、任务 `DONE`。远端任务分支本地复核包含 `b2b056a`，文件已跟踪。`GT-9③` 上层编排闭环完成。
 - **2026-12-01 收尾口径补丁（真机反例驱动）**：存量任务 `2127444239689494529` 在人工放行后合并成功、验收 `FAILED`（`bash: line 3: git: command not found`）⇒ 未发布，但子任务/任务仍记 `DONE` 并触发了最终报告，远端任务分支不含该提交。⇒ 新增 `tryCloseTask` 闸门（原因码见 §2.4「收尾口径」），单测 17 例通过（`TaskLifecycleServiceImplTest`，含「git 标记挡收尾 / 非 git 标记不挡」正反两例）。
-- **剩余**：G-027 V1/V3/V4/V5；存量任务 `2127444239689494529` 已于 2026-12-01 01:14 人工放行（历史误收尾为 `DONE`，远端任务分支不含 `a2ac0fd`，人工标记 `git_acceptance_failed` 仍在）——需人工处置或清理，新闸门只约束之后的任务。
+- **2026-12-01 第十二轮真机（`verifiesCode` 补丁后复验，secmis）**：任务 `2127711184197185537` 全链一次通过——规划单条自包含草案（`python3 -c` 字节断言）→ claim 先被 `git_dispatch_not_ready` 正确拦截 → 派发后签发临时凭证 → Trae push `fca9769` → review 前 `FETCHED fca9769` → 平台验收 `ACCEPTANCE_OK bytes=17` / `PASSED` → `MERGED + PUBLISHED` → 子任务/任务 `DONE`，首轮评审通过。同批修复 `AcceptanceCommand#verifiesCode` 漏判 `python3`（此前导致 review 跳过取回、合并旧基线并连续误驳）；平台任务分支与执行者分支 tip 均为 `fca9769`。
+- **剩余**：—。`G-027` 的 `V5`（worker 中断接续）留差距表；`V3`/`V4` 改判不适用；存量任务 `2127444239689494529` 保留为历史证据（`DONE` + 人工标记 `git_acceptance_failed`，新闸门只约束之后任务），不清理。
 
 ## 第 5 步：单向发布（`GT-12`，已完成）
 
@@ -301,5 +302,5 @@
 - 调研：`research/HelloAI git 能力集成与外部代码任务调研（2026-11-24）.md`
 - 设计：`design/HelloAI 交付编排能力设计.md`、`design/HelloAI 任务约束类型化设计（正式引入）.md`、`design/adr/ADR-008-task-decomposition-derivation.md`
 - 差距表：`G-033`（承载体）、`G-027`（Git 线⑤⑥）、`G-037`（`repoPath` 前置）
-- 并行轴：`plan/HelloAI 视觉验收与沙箱浏览器实施计划（2026-11-24）.md`（平台不做自持浏览器）
+- 并行轴：`archive/implemented/HelloAI 视觉验收与沙箱浏览器实施计划（2026-11-24）.md`（平台不做自持浏览器）
 - 历史与逐批证据：`archive/reference/HelloAI git 能力集成实施计划（2026-11-24）· 批次演进记录（2026-11-30 归档）.md`
