@@ -57,6 +57,10 @@ class AgentGitCredentialServiceImplTest {
     private GitRepoConfigStore gitRepoConfigStore;
     @Mock
     private TaskTimelineService taskTimelineService;
+    @Mock
+    private com.helloai.core.agent.runtime.git.GitCredentialBindingService gitCredentialBindingService;
+    @Mock
+    private com.helloai.core.task.service.TaskService taskService;
 
     private GitProperties gitProperties;
     private AgentGitCredentialServiceImpl service;
@@ -65,7 +69,8 @@ class AgentGitCredentialServiceImplTest {
     void setUp() {
         gitProperties = new GitProperties();
         service = new AgentGitCredentialServiceImpl(subTaskService, agentService,
-                gitRepoConfigStore, gitProperties, taskTimelineService);
+                gitRepoConfigStore, gitCredentialBindingService, taskService,
+                gitProperties, taskTimelineService);
     }
 
     @Test

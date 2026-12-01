@@ -1,5 +1,7 @@
 package com.helloai.core.planner.assistant.service;
 
+import java.util.List;
+
 import com.helloai.core.planner.service.RequirementClarifyService.ChatStreamEvent;
 import com.helloai.core.planner.service.RequirementClarifyService.ClarifyConversationDetail;
 import reactor.core.publisher.Flux;
@@ -67,4 +69,13 @@ public interface AssistantChatService {
      * @return 新建的需求会话 id
      */
     Long createTaskFromContext(Long conversationId, Long forkedFromMessageId);
+
+    /**
+     * 从助理会话转需求会话（带消息级选择）。
+     *
+     * <p>{@code selectedMessageIds} 为工作台「转任务」时勾选的消息：{@code null} = 旧前端未传
+     * （沿用「最近若干条」的既有行为）；显式空数组 = 400；未知 id = 400。选择只影响新会话的
+     * 种子内容，不改变血缘字段。</p>
+     */
+    Long createTaskFromContext(Long conversationId, Long forkedFromMessageId, List<Long> selectedMessageIds);
 }

@@ -178,7 +178,7 @@
         show-icon
         class="prd-alert"
         :title="`有 ${gateBlockTotal} 项草案自检未通过，修正前无法确认分发`"
-        description="展开对应行查看「自检明细」，用「编辑」补齐字段或调整验收写法；也可「拒绝重拆」让 AI 重新拆一轮。"
+        description="展开对应行查看「自检明细」，用「编辑」补齐字段或调整验收写法；也可「拒绝并重拆」让 AI 重新拆一轮。"
       />
 
       <!-- 辅助提示区：生成期铺底信息（可关闭 / 站内提醒 / 预计耗时 + 已识别草案数）。
@@ -692,7 +692,7 @@
             :loading="rejecting"
             @click="handleReject"
           >
-            拒绝重拆
+            拒绝并重拆
           </el-button>
           <el-button
             v-auth="'task:confirm-plan'"
@@ -956,7 +956,7 @@ const drafts = ref<SubTask[]>([])
 const showVerboseColumns = false
 // 拆解异步化：草案由后台生成，弹窗打开即进入轮询等待态
 const generating = ref(false)
-const emptyText = ref('未找到待审阅草案（可能为异常残留），建议「拒绝重拆」使任务回到待规划状态')
+const emptyText = ref('未找到待审阅草案（可能为异常残留），建议「拒绝并重拆」使任务回到待规划状态')
 // 单条草案派生（拆出去）/ 重生成进行中（按草案 code 记录，防止并发触发同一草案）
 const derivingId = ref<string | null>(null)
 const regeneratingId = ref<string | null>(null)
@@ -1459,8 +1459,8 @@ async function handleReject() {
     await ElMessageBox.confirm(
       `将作废「${props.task.title}」的全部草案，任务回到「待规划」可重新拆解。`
       + '注意：由本方案草案「拆出去」的任务会一并取消（它们的需求依据已作废）。是否继续？',
-      '拒绝重拆',
-      { type: 'warning', confirmButtonText: '拒绝重拆', cancelButtonText: '取消' }
+      '拒绝并重拆',
+      { type: 'warning', confirmButtonText: '拒绝并重拆', cancelButtonText: '取消' }
     )
   } catch { return }
   rejecting.value = true

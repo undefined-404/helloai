@@ -1,6 +1,7 @@
 package com.helloai.core.agent.runtime.git;
 
 import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.api.LsRemoteCommand;
 import org.eclipse.jgit.api.errors.GitAPIException;
 import org.eclipse.jgit.lib.Ref;
 import org.slf4j.Logger;
@@ -41,17 +42,44 @@ public class GitLsRemoteBranchLister implements RemoteBranchLister {
 
     @Override
     public Set<String> listBranchNames(String remoteUrl) throws RemoteListException {
+        return listBranchNames(remoteUrl, 0);
+    }
+
+    /**
+     * 带超时的 {@code ls-remote}（凭证预检用）。
+     *
+     * <p>默认实现走业务链路（序号推导、建分支前置），没有逐次超时需求；预检是管理员点按的
+     * 即时动作，不能让卡死的远端占住 HTTP 线程，故单独开一个重载而不是改默认行为。</p>
+     *
+     * @param timeoutSeconds JGit transport 超时秒数；{@code <=0} 表示不设置（沿用默认）
+     */
+    public Set<String> listBranchNames(String remoteUrl, int timeoutSeconds) throws RemoteListException {
+        return listBranchNames(remoteUrl, timeoutSeconds, null);
+    }
+
+    /**
+     * 带凭据覆盖的 {@code ls-remote}（`G-060` 会话级凭证用）。
+     *
+     * @param override 非 null 时直接挂它（不再走平台凭证解析）；null = 现有全局解析
+     */
+    public Set<String> listBranchNames(String remoteUrl, int timeoutSeconds,
+                                       org.eclipse.jgit.transport.CredentialsProvider override)
+            throws RemoteListException {
         if (remoteUrl == null || remoteUrl.isBlank()) {
             throw new RemoteListException("远端地址为空——调用方应先判断「有没有配远端」，而不是把空串传进来");
         }
         try {
-            Collection<Ref> refs = credentialsProvider.applyTo(
-                            Git.lsRemoteRepository()
-                                    .setRemote(remoteUrl)
-                                    .setHeads(true)
-                                    .setTags(false),
-                            remoteUrl)
-                    .call();
+            LsRemoteCommand raw = Git.lsRemoteRepository()
+                    .setRemote(remoteUrl)
+                    .setHeads(true)
+                    .setTags(false);
+            LsRemoteCommand command = override != null
+                    ? raw.setCredentialsProvider(override)
+                    : credentialsProvider.applyTo(raw, remoteUrl);
+            if (timeoutSeconds > 0) {
+                command.setTimeout(timeoutSeconds);
+            }
+            Collection<Ref> refs = command.call();
             Set<String> names = new TreeSet<>();
             for (Ref ref : refs) {
                 String full = ref.getName();
@@ -65,6 +93,13 @@ public class GitLsRemoteBranchLister implements RemoteBranchLister {
             // 不返回空集：空集会让序号重号且静默覆盖别人的提交（见 RemoteListException 注释）
             throw new RemoteListException(describeFailure(remoteUrl, e), e);
         }
+    }
+
+    @Override
+    public Set<String> listBranchNames(String remoteUrl,
+                                       org.eclipse.jgit.transport.CredentialsProvider override)
+            throws RemoteListException {
+        return listBranchNames(remoteUrl, 0, override);
     }
 
     /** 认证失败要点名「凭证」（与 `GitRepoProvisioner` 同一条口径，见那里的长注释）。 */

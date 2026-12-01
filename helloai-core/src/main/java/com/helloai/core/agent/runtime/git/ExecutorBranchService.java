@@ -69,8 +69,15 @@ public class ExecutorBranchService {
      */
     public int nextAttempt(Path repoDir, long taskId, long subTaskId)
             throws BranchSequenceUnavailableException {
+        return nextAttempt(repoDir, taskId, subTaskId, null);
+    }
+
+    /** 带凭据覆盖的序号推导（`G-060`：远端 ls-remote 用会话凭据）。 */
+    public int nextAttempt(Path repoDir, long taskId, long subTaskId,
+                           org.eclipse.jgit.transport.CredentialsProvider override)
+            throws BranchSequenceUnavailableException {
         try (Git git = open(repoDir)) {
-            return nextAttempt(git.getRepository(), taskId, subTaskId);
+            return nextAttempt(git.getRepository(), taskId, subTaskId, override);
         } catch (IOException e) {
             throw new BranchSequenceUnavailableException(
                     "读取 ref 列表失败: repo=" + repoDir + ", cause=" + e.getMessage(), e);
@@ -87,10 +94,17 @@ public class ExecutorBranchService {
      */
     public Created create(Path repoDir, long taskId, long subTaskId, String startPoint)
             throws BranchSequenceUnavailableException, BranchCreateException {
+        return create(repoDir, taskId, subTaskId, startPoint, null);
+    }
+
+    /** 带凭据覆盖的建分支（`G-060`）。 */
+    public Created create(Path repoDir, long taskId, long subTaskId, String startPoint,
+                          org.eclipse.jgit.transport.CredentialsProvider override)
+            throws BranchSequenceUnavailableException, BranchCreateException {
         try (Git git = open(repoDir)) {
             Repository repo = git.getRepository();
             for (int round = 0; round < MAX_CREATE_ROUNDS; round++) {
-                int attempt = nextAttempt(repo, taskId, subTaskId);
+                int attempt = nextAttempt(repo, taskId, subTaskId, override);
                 String name = BranchNaming.executor(taskId, subTaskId, attempt);
                 try {
                     git.branchCreate()
@@ -191,8 +205,14 @@ public class ExecutorBranchService {
 
     private int nextAttempt(Repository repo, long taskId, long subTaskId)
             throws BranchSequenceUnavailableException, IOException {
+        return nextAttempt(repo, taskId, subTaskId, null);
+    }
+
+    private int nextAttempt(Repository repo, long taskId, long subTaskId,
+                            org.eclipse.jgit.transport.CredentialsProvider override)
+            throws BranchSequenceUnavailableException, IOException {
         int local = maxAttempt(localBranchNames(repo), taskId, subTaskId);
-        int remote = maxAttempt(remoteBranchNames(repo), taskId, subTaskId);
+        int remote = maxAttempt(remoteBranchNames(repo, override), taskId, subTaskId);
         return Math.max(local, remote) + 1;
     }
 
@@ -213,12 +233,18 @@ public class ExecutorBranchService {
      * 去建一条会与别人重号的分支。</p>
      */
     private Set<String> remoteBranchNames(Repository repo) throws BranchSequenceUnavailableException {
+        return remoteBranchNames(repo, null);
+    }
+
+    private Set<String> remoteBranchNames(Repository repo,
+                                          org.eclipse.jgit.transport.CredentialsProvider override)
+            throws BranchSequenceUnavailableException {
         String url = repo.getConfig().getString("remote", "origin", "url");
         if (url == null || url.isBlank()) {
             return Set.of();
         }
         try {
-            return remoteBranchLister.listBranchNames(url);
+            return remoteBranchLister.listBranchNames(url, override);
         } catch (RemoteBranchLister.RemoteListException e) {
             throw new BranchSequenceUnavailableException(
                     "远端分支列表拉不到，拒绝在不确定的序号上建分支（url=" + url + "）: " + e.getMessage(), e);

@@ -90,13 +90,22 @@ public class GitDispatchPreparer {
      */
     @SuppressWarnings("unused")
     private final GitRemoteGateway remoteGateway;
+    private final GitCredentialBindingService gitCredentialBindingService;
 
     public GitDispatchPreparer(GitRepoProvisioner repoProvisioner, ExecutorBranchService branchService,
                                OpenSandboxProperties sandboxProperties, GitRemoteGateway remoteGateway) {
+        this(repoProvisioner, branchService, sandboxProperties, remoteGateway, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public GitDispatchPreparer(GitRepoProvisioner repoProvisioner, ExecutorBranchService branchService,
+                               OpenSandboxProperties sandboxProperties, GitRemoteGateway remoteGateway,
+                               GitCredentialBindingService gitCredentialBindingService) {
         this.repoProvisioner = repoProvisioner;
         this.branchService = branchService;
         this.sandboxProperties = sandboxProperties;
         this.remoteGateway = remoteGateway;
+        this.gitCredentialBindingService = gitCredentialBindingService;
     }
 
     /** 前置结论（每一种都对应调用方的不同动作，不合并）。 */
@@ -264,9 +273,10 @@ public class GitDispatchPreparer {
             return reused.get();
         }
 
+        org.eclipse.jgit.transport.CredentialsProvider override = boundProvider(taskContext);
         int attempt;
         try {
-            attempt = branchService.nextAttempt(repoDir, taskId, subTaskId);
+            attempt = branchService.nextAttempt(repoDir, taskId, subTaskId, override);
         } catch (ExecutorBranchService.BranchSequenceUnavailableException e) {
             return Result.of(Status.FAILED, "执行者分支序号算不出来: " + e.getMessage());
         }
@@ -296,7 +306,8 @@ public class GitDispatchPreparer {
             }
         }
 
-        return createBranch(repoDir, taskId, subTaskId, decl, effective, startPoint, repo, remote);
+        return createBranch(repoDir, taskId, subTaskId, decl, effective, startPoint, repo, remote,
+                override);
     }
 
     // ------------------------------------------------------------------ 内部
@@ -550,12 +561,42 @@ public class GitDispatchPreparer {
         return null;
     }
 
+    /** `G-060`：任务来源会话绑定的凭据（未绑定 / 非 git / 测试构造 ⇒ null，回落全局）。 */
+    private org.eclipse.jgit.transport.CredentialsProvider boundProvider(
+            java.util.Map<String, Object> taskContext) {
+        if (gitCredentialBindingService == null || taskContext == null) {
+            return null;
+        }
+        try {
+            String repoUrl = RepoDeclaration.fromContext(taskContext).repoUrl();
+            Object rawConversationId = taskContext.get("conversationId");
+            if (repoUrl == null || rawConversationId == null) {
+                return null;
+            }
+            Long conversationId = rawConversationId instanceof Number number
+                    ? number.longValue() : Long.valueOf(String.valueOf(rawConversationId).trim());
+            GitCredentialBindingService.Bound bound =
+                    gitCredentialBindingService.resolve(conversationId, null, repoUrl);
+            if (bound == null) {
+                return null;
+            }
+            String username = bound.username() == null || bound.username().isBlank()
+                    ? "oauth2" : bound.username().trim();
+            return new org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider(
+                    username, bound.token());
+        } catch (Exception e) {
+            log.warn("解析会话级 Git 凭证失败（执行者分支序号按全局处理）: err={}", e.getMessage());
+            return null;
+        }
+    }
+
     private Result createBranch(Path repoDir, long taskId, long subTaskId, RepoDeclaration decl,
                                 StartFrom effective, String startPoint, GitRepoProvisioner.Result repo,
-                                RemoteBranchCheck remote) {
+                                RemoteBranchCheck remote,
+                                org.eclipse.jgit.transport.CredentialsProvider override) {
         ExecutorBranchService.Created created;
         try {
-            created = branchService.create(repoDir, taskId, subTaskId, startPoint);
+            created = branchService.create(repoDir, taskId, subTaskId, startPoint, override);
         } catch (ExecutorBranchService.BranchSequenceUnavailableException
                  | ExecutorBranchService.BranchCreateException e) {
             return Result.of(Status.FAILED, "建执行者分支失败: " + e.getMessage());

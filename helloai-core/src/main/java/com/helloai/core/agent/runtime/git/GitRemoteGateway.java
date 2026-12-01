@@ -79,14 +79,19 @@ public class GitRemoteGateway {
      * @param message  人可读原因（失败时是排障唯一线索）
      * @param remoteRefs fetch 后远端所有 {@code refs/heads/*} 的 sha（<b>已是刷新的真实值</b>）
      */
-    public record FetchResult(boolean ok, String message, Map<String, String> remoteRefs) {
+    public record FetchResult(boolean ok, String message, Map<String, String> remoteRefs,
+                              GitTransportErrors.Kind kind) {
 
         static FetchResult ok(Map<String, String> refs) {
-            return new FetchResult(true, "fetch 完成", refs);
+            return new FetchResult(true, "fetch 完成", refs, null);
         }
 
         static FetchResult fail(String message) {
-            return new FetchResult(false, message, Map.of());
+            return new FetchResult(false, message, Map.of(), null);
+        }
+
+        static FetchResult fail(String message, GitTransportErrors.Kind kind) {
+            return new FetchResult(false, message, Map.of(), kind);
         }
     }
 
@@ -115,10 +120,15 @@ public class GitRemoteGateway {
      * @param message 人可读原因（失败时含 JGit 的 status 原文，<b>不是空字符串</b>）
      */
     public record PublishResult(boolean ok, PublishStatus status,
-                                Map<String, PublishStatus> detail, String message) {
+                                Map<String, PublishStatus> detail, String message,
+                                GitTransportErrors.Kind kind) {
 
         static PublishResult fail(PublishStatus status, String message) {
-            return new PublishResult(false, status, Map.of(), message);
+            return new PublishResult(false, status, Map.of(), message, null);
+        }
+
+        static PublishResult fail(PublishStatus status, String message, GitTransportErrors.Kind kind) {
+            return new PublishResult(false, status, Map.of(), message, kind);
         }
     }
 
@@ -138,6 +148,12 @@ public class GitRemoteGateway {
      * @return 结果（不抛异常：失败也是结果）
      */
     public FetchResult fetchInto(Path repoDir) {
+        return fetchInto(repoDir, null);
+    }
+
+    /** 带凭据覆盖的 fetch（`G-060`：会话级 token 只作用于本次命令）。 */
+    public FetchResult fetchInto(Path repoDir,
+                                 org.eclipse.jgit.transport.CredentialsProvider override) {
         if (repoDir == null) {
             return FetchResult.fail("仓库目录为空（调用前须先确保仓库就位）");
         }
@@ -163,7 +179,7 @@ public class GitRemoteGateway {
                                             "+" + Constants.R_HEADS + "*:" + Constants.R_REMOTES + REMOTE + "/*"))
                                     .setRemoveDeletedRefs(true)
                                     .setTimeout(NETWORK_TIMEOUT_SECONDS),
-                            remoteUrl)
+                            remoteUrl, override)
                     .call();
             Map<String, String> refs = listRemoteTracking(repository);
             log.debug("fetch 完成: dir={}, remoteBranches={}", repoDir, refs.size());
@@ -173,7 +189,8 @@ public class GitRemoteGateway {
             String hint = GitCredentialsProvider.isAuthenticationFailure(e)
                     ? "（凭证问题，重试不会自愈：核对 helloai.git.credentials 与环境变量）" : "";
             log.warn("fetch 失败: dir={}, cause={}", repoDir, e.toString());
-            return FetchResult.fail("fetch 失败" + hint + ": " + e.getClass().getSimpleName() + ": " + e.getMessage());
+            return FetchResult.fail("fetch 失败" + hint + ": " + e.getClass().getSimpleName() + ": " + e.getMessage(),
+                    GitTransportErrors.classify(e));
         }
     }
 
@@ -484,7 +501,7 @@ public class GitRemoteGateway {
                         Map.of(branchName, PublishStatus.PUBLISHED),
                         createdFromRemote
                                 ? "本地任务分支自远端建立并检出到 " + target.getName()
-                                : "工作区已在 " + target.getName() + " 上（无需前进）");
+                                : "工作区已在 " + target.getName() + " 上（无需前进）", null);
             }
             var merge = git.merge()
                     .include(target)
@@ -498,7 +515,7 @@ public class GitRemoteGateway {
                         branchName, current == null ? "null" : current.getName(), target.getName());
                 return new PublishResult(true, PublishStatus.PUBLISHED,
                         Map.of(branchName, PublishStatus.PUBLISHED),
-                        "工作区已前进到 " + target.getName());
+                        "工作区已前进到 " + target.getName(), null);
             }
             // ALREADY_UP_TO_DATE / 其他：都不接受（只认 FAST_FORWARD）。
             // ALREADY_UP_TO_DATE 在这里的含义是「远端是本地祖先」⇒ 本地<b>领先</b>远端
@@ -540,6 +557,12 @@ public class GitRemoteGateway {
      * @return 结果（不抛异常：失败也是结果，调用方据此阻塞而非重试）
      */
     public PublishResult publish(Path repoDir, String branchName) {
+        return publish(repoDir, branchName, null);
+    }
+
+    /** 带凭据覆盖的单向发布（`G-060`：fetch / push 都用会话凭据）。 */
+    public PublishResult publish(Path repoDir, String branchName,
+                                 org.eclipse.jgit.transport.CredentialsProvider override) {
         if (repoDir == null) {
             return PublishResult.fail(PublishStatus.REJECTED_OTHER, "仓库目录为空");
         }
@@ -553,7 +576,7 @@ public class GitRemoteGateway {
                             + "（只允许 helloai/t{taskId} 形态，防止越权推 master）");
         }
         // ★写前必 fetch，且与 GT-12A / 预建分支共用同一段代码
-        FetchResult fetched = fetchInto(repoDir);
+        FetchResult fetched = fetchInto(repoDir, override);
         if (!fetched.ok()) {
             return PublishResult.fail(PublishStatus.REJECTED_OTHER,
                     "发布前 fetch 失败，拒绝在过期状态上决策: " + fetched.message());
@@ -568,7 +591,7 @@ public class GitRemoteGateway {
             // 已有远端 sha 时说明这些 ref 在 fetch 后确实存在；JGit 的 CAS 由
             // setForceUpdate(false) + 服务端非快进检查保证，不需要在这里再算 expectedOld
             // （算错 expectedOld 反而会让一次正常快进被误拒）
-            return pushRef(git, repository, branchName, fetched.remoteRefs().get(branchName));
+            return pushRef(git, repository, branchName, fetched.remoteRefs().get(branchName), override);
         } catch (IOException | RuntimeException e) {
             String hint = GitCredentialsProvider.isAuthenticationFailure(e)
                     ? "（凭证问题，重试不会自愈）" : "";
@@ -592,6 +615,11 @@ public class GitRemoteGateway {
      * @param remoteTip  <b>fetch 之后</b>该 ref 在远端的 sha；{@code null} ⇒ 远端尚无此 ref
      */
     private PublishResult pushRef(Git git, Repository repository, String branchName, String remoteTip) {
+        return pushRef(git, repository, branchName, remoteTip, null);
+    }
+
+    private PublishResult pushRef(Git git, Repository repository, String branchName, String remoteTip,
+                                  org.eclipse.jgit.transport.CredentialsProvider override) {
         String remoteUrl = remoteUrlOf(repository);
         if (remoteUrl == null) {
             return PublishResult.fail(PublishStatus.REJECTED_OTHER, "本地仓库没有配置远端 origin");
@@ -609,14 +637,15 @@ public class GitRemoteGateway {
             if (remoteTip == null) {
                 log.debug("远端尚无该 ref，本次为首次发布: branch={}", branchName);
             }
-            Iterable<PushResult> results = credentialsProvider.applyTo(command, remoteUrl).call();
+            Iterable<PushResult> results = credentialsProvider.applyTo(command, remoteUrl, override).call();
             return evaluate(branchName, results);
         } catch (GitAPIException | RuntimeException e) {
             String hint = GitCredentialsProvider.isAuthenticationFailure(e)
                     ? "（凭证问题，重试不会自愈）" : "";
             log.warn("推送异常: branch={}, err={}", branchName, e.toString());
             return PublishResult.fail(PublishStatus.REJECTED_OTHER,
-                    "推送抛异常" + hint + ": " + e.getClass().getSimpleName() + ": " + e.getMessage());
+                    "推送抛异常" + hint + ": " + e.getClass().getSimpleName() + ": " + e.getMessage(),
+                    GitTransportErrors.classify(e));
         }
     }
 
@@ -641,14 +670,20 @@ public class GitRemoteGateway {
      * @param sha     该分支最终指向的 sha（{@code CREATED}/{@code ALREADY_EXISTS} 时非 null）
      * @param message 人可读原因（失败时是排障唯一线索）
      */
-    public record CreateBranchResult(CreateBranchStatus status, String sha, String message) {
+    public record CreateBranchResult(CreateBranchStatus status, String sha, String message,
+                                     GitTransportErrors.Kind kind) {
 
         public boolean ok() {
             return status == CreateBranchStatus.CREATED || status == CreateBranchStatus.ALREADY_EXISTS;
         }
 
         static CreateBranchResult of(CreateBranchStatus status, String message) {
-            return new CreateBranchResult(status, null, message);
+            return new CreateBranchResult(status, null, message, null);
+        }
+
+        static CreateBranchResult of(CreateBranchStatus status, String message,
+                                     GitTransportErrors.Kind kind) {
+            return new CreateBranchResult(status, null, message, kind);
         }
     }
 
@@ -685,6 +720,12 @@ public class GitRemoteGateway {
      * @return 结论（不抛异常）
      */
     public CreateBranchResult createRemoteBranch(Path repoDir, String branchName, String baseSha) {
+        return createRemoteBranch(repoDir, branchName, baseSha, null);
+    }
+
+    /** 带凭据覆盖的建分支（`G-060`：会话级 token 用于 fetch / push）。 */
+    public CreateBranchResult createRemoteBranch(Path repoDir, String branchName, String baseSha,
+                                                 org.eclipse.jgit.transport.CredentialsProvider override) {
         if (repoDir == null) {
             return CreateBranchResult.of(CreateBranchStatus.FAILED,
                     "仓库目录为空（预建分支前须先确保仓库就位）");
@@ -732,38 +773,40 @@ public class GitRemoteGateway {
         } catch (IOException | RuntimeException e) {
             log.warn("预建分支时打开仓库失败: dir={}, err={}", repoDir, e.toString());
             return CreateBranchResult.of(CreateBranchStatus.FAILED,
-                    "打开仓库失败: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+                    "打开仓库失败: " + e.getClass().getSimpleName() + ": " + e.getMessage(),
+                    GitTransportErrors.classify(e));
         }
 
         // ★写前必 fetch（与 publish / 前进共用同一段），不拿到最新远端状态不判断
-        FetchResult fetched = fetchInto(repoDir);
+        FetchResult fetched = fetchInto(repoDir, override);
         if (!fetched.ok()) {
             return CreateBranchResult.of(CreateBranchStatus.FAILED,
-                    "预建分支前 fetch 失败: " + fetched.message());
+                    "预建分支前 fetch 失败: " + fetched.message(), fetched.kind());
         }
         String remoteTip = fetched.remoteRefs().get(branchName);
         String localSha = target.getName();
         if (remoteTip != null) {
             if (remoteTip.equals(localSha)) {
                 return new CreateBranchResult(CreateBranchStatus.ALREADY_EXISTS, remoteTip,
-                        "远端已存在任务分支 " + branchName + " 且指向同一提交");
+                        "远端已存在任务分支 " + branchName + " 且指向同一提交", null);
             }
             return new CreateBranchResult(CreateBranchStatus.REJECTED_DIVERGED, remoteTip,
                     "远端已有任务分支 " + branchName + " 但指向 " + remoteTip
                             + "（本地/基线为 " + localSha + "）⇒ 拒绝覆盖。注意非快进推送"
-                            + "不会抛异常，本结论是逐条判 status 得出的");
+                            + "不会抛异常，本结论是逐条判 status 得出的", null);
         }
         try (Git git = Git.open(repoDir.toFile())) {
-            PublishResult pushed = pushRef(git, git.getRepository(), branchName, null);
+            PublishResult pushed = pushRef(git, git.getRepository(), branchName, null, override);
             if (!pushed.ok()) {
                 return CreateBranchResult.of(CreateBranchStatus.FAILED,
-                        "预建分支推送失败: " + pushed.message());
+                        "预建分支推送失败: " + pushed.message(), pushed.kind());
             }
             return new CreateBranchResult(CreateBranchStatus.CREATED, localSha,
-                    "远端任务分支已建立: " + branchName + " @ " + localSha);
+                    "远端任务分支已建立: " + branchName + " @ " + localSha, null);
         } catch (IOException | RuntimeException e) {
             return CreateBranchResult.of(CreateBranchStatus.FAILED,
-                    "预建分支推送时打开仓库失败: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+                    "预建分支推送时打开仓库失败: " + e.getClass().getSimpleName() + ": " + e.getMessage(),
+                    GitTransportErrors.classify(e));
         }
     }
 
@@ -804,12 +847,12 @@ public class GitRemoteGateway {
             log.warn("发布被拒: {}", failures);
             return new PublishResult(false, worst, detail,
                     "发布被拒（远端未改动）: " + String.join("; ", failures)
-                            + "。非快进不抛异常，故此处是逐条判 status 得出的结论");
+                            + "。非快进不抛异常，故此处是逐条判 status 得出的结论", null);
         }
         PublishStatus status = anyUpdate ? PublishStatus.PUBLISHED : PublishStatus.UP_TO_DATE;
         log.info("发布成功: branch={}, status={}, detail={}", branchName, status, detail);
         return new PublishResult(true, status, detail,
-                anyUpdate ? "已发布 " + branchName : "远端已是最新（幂等重投）");
+                anyUpdate ? "已发布 " + branchName : "远端已是最新（幂等重投）", null);
     }
 
     /**

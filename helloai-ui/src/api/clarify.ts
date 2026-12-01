@@ -1,7 +1,7 @@
 import request from './request'
 import { paths } from './paths'
 import type { AxiosResponse } from 'axios'
-import type { ArtifactItem, AssistantProfile, ChatAttachmentItem, ClarifyConversationDetail, ClarifySelection, CompactResult, ContextUsage, LlmModelOption, PlannerOption, RequirementConversation, SkillRunStatus, Task, LongId, Workbench } from '@/types'
+import type { ArtifactItem, AssistantProfile, ChatAttachmentItem, ClarifyConversationDetail, ClarifySelection, CompactResult, ContextUsage, GitIntentAssessment, GitPreflightResult, LlmModelOption, PlannerOption, RequirementConversation, SkillRunStatus, Task, LongId, Workbench } from '@/types'
 
 // V29 对话式需求澄清: 每轮走一次 LLM，耗时远超全局 30s，create/send/retry 单请求覆盖 timeout
 // v1.1 修复: 澄清会话 ID 为 Snowflake 长整型，URL/比较一律按 string 处理防 JS Number 精度丢失
@@ -95,12 +95,14 @@ export const clarifyApi = {
       { timeout: LLM_TIMEOUT_MS })
   },
   // PA-11 从助理对话显式创建需求会话（返回新会话 id 字符串，防精度丢失）
-  assistantCreateTaskFromContext(id: LongId, forkedFromMessageId?: LongId | null) {
+  assistantCreateTaskFromContext(id: LongId, forkedFromMessageId?: LongId | null,
+                                 selectedMessageIds?: Array<string | number>) {
     const query = forkedFromMessageId != null && forkedFromMessageId !== ''
       ? `?forkedFromMessageId=${encodeURIComponent(String(forkedFromMessageId))}`
       : ''
     return request.post<any, string>(
-      paths.clarifications.assistantCreateTaskFromContext(id) + query)
+      paths.clarifications.assistantCreateTaskFromContext(id) + query,
+      selectedMessageIds ? { selectedMessageIds } : undefined)
   },
   // PA-12 上下文窗口占用
   contextWindow(id: LongId) {
@@ -255,8 +257,36 @@ export const clarifyApi = {
     return request.get<any, ClarifyConversationDetail>(paths.clarifications.detail(id))
   },
   // 终稿确认: 创建任务（PENDING）并回填会话 FINALIZED
-  finalize(id: LongId) {
-    return request.post<any, Task>(paths.clarifications.finalize(id))
+  // selectedMessageIds：转任务时勾选的会话消息（仅记录与回溯，不改变终稿组装来源）
+  finalize(id: LongId, selectedMessageIds?: Array<string | number>) {
+    return request.post<any, Task>(paths.clarifications.finalize(id),
+      selectedMessageIds ? { selectedMessageIds } : undefined)
+  },
+  // G-059：仓库修改意图分析（只提示，不创建任务；失败降级 AMBIGUOUS）
+  gitIntent(id: LongId, selectedMessageIds?: Array<string | number>) {
+    return request.post<any, GitIntentAssessment>(paths.clarifications.gitIntent(id),
+      selectedMessageIds ? { selectedMessageIds } : undefined,
+      { timeout: LLM_TIMEOUT_MS })
+  },
+  // G-059：需求会话级仓库预检（ls-remote；白名单外本地拒绝）
+  gitPreflight(id: LongId, repoUrl?: string) {
+    return request.post<any, GitPreflightResult>(paths.clarifications.gitPreflight(id),
+      { repoUrl })
+  },
+  // G-059：确认是否为「修改仓库代码」任务（YES 时 finalize 要求预检成功）
+  gitIntentDecision(id: LongId, decision: 'YES' | 'NO', repoUrl?: string) {
+    return request.post<any, void>(paths.clarifications.gitIntentDecision(id),
+      { decision, repoUrl })
+  },
+  // G-060：绑定会话级 Git 凭证（token 只走请求体，不落消息、不回显）
+  gitCredentialBind(id: LongId, body: {
+    repoUrl: string
+    username?: string
+    token: string
+    saveAsDefault?: boolean
+  }) {
+    return request.post<any, { ok: boolean; authMode: string; username: string }>(
+      paths.clarifications.gitCredentialBind(id), body)
   },
   // 重新生成: FINALIZED 会话原任务已删除时，复用终稿重建任务
   regenerate(id: LongId) {

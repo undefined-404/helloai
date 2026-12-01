@@ -4,6 +4,9 @@ import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.helloai.api.dto.requirement.ArtifactItemVO;
 import com.helloai.api.dto.requirement.AssistantProfileVO;
 import com.helloai.api.dto.requirement.ClarifyMessageRequest;
+import com.helloai.api.dto.requirement.AssistantTaskConvertRequest;
+import com.helloai.api.dto.requirement.FinalizeTaskRequest;
+import com.helloai.api.dto.requirement.GitIntentRequest;
 import com.helloai.api.dto.requirement.SkillRunStatusVO;
 import com.helloai.api.dto.requirement.WorkbenchVO;
 import com.helloai.api.support.WorkbenchEventHub;
@@ -19,9 +22,16 @@ import com.helloai.core.planner.assistant.service.WorkbenchQueryService;
 import com.helloai.core.planner.picker.PlannerAgentPicker;
 import com.helloai.core.planner.service.ChatSkillRunService;
 import com.helloai.core.planner.service.RequirementClarifyService;
+import com.helloai.core.planner.intent.GitIntentAssessor;
+import com.helloai.core.agent.runtime.git.GitCredentialProbeService;
+import com.helloai.core.planner.service.RequirementConversationService;
+import com.helloai.core.agent.runtime.git.GitCredentialBindingService;
+import com.helloai.common.base.BizException;
 import com.helloai.core.planner.service.RequirementClarifyService.ChatStreamEvent;
 import com.helloai.core.shared.util.CurrentUser;
 import com.helloai.core.planner.service.RequirementClarifyService.ClarifyConversationDetail;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.helloai.core.planner.mapper.RequirementConversationMapper;
 import com.helloai.core.planner.entity.RequirementConversation;
 import com.helloai.core.task.port.TaskView;
 import jakarta.servlet.http.HttpServletResponse;
@@ -33,6 +43,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
@@ -57,6 +68,12 @@ public class RequirementConversationController {
     private final MyArtifactsQueryService myArtifactsQueryService;
     private final WorkbenchQueryService workbenchQueryService;
     private final WorkbenchEventHub workbenchEventHub;
+    private final GitIntentAssessor gitIntentAssessor;
+    private final GitCredentialProbeService gitCredentialProbeService;
+    private final GitCredentialBindingService gitCredentialBindingService;
+    private final RequirementConversationService requirementConversationService;
+    private final RequirementConversationMapper requirementConversationMapper;
+    private final ObjectMapper objectMapper;
 
     /**
      * 手写构造器而非 {@code @RequiredArgsConstructor}：
@@ -79,7 +96,13 @@ public class RequirementConversationController {
             AssistantProfileService assistantProfileService,
             MyArtifactsQueryService myArtifactsQueryService,
             WorkbenchQueryService workbenchQueryService,
-            WorkbenchEventHub workbenchEventHub) {
+            WorkbenchEventHub workbenchEventHub,
+            GitIntentAssessor gitIntentAssessor,
+            GitCredentialProbeService gitCredentialProbeService,
+            GitCredentialBindingService gitCredentialBindingService,
+            RequirementConversationService requirementConversationService,
+            RequirementConversationMapper requirementConversationMapper,
+            ObjectMapper objectMapper) {
         this.requirementClarifyService = requirementClarifyService;
         this.chatStreamExecutor = chatStreamExecutor;
         this.chatSkillRunService = chatSkillRunService;
@@ -90,6 +113,12 @@ public class RequirementConversationController {
         this.myArtifactsQueryService = myArtifactsQueryService;
         this.workbenchQueryService = workbenchQueryService;
         this.workbenchEventHub = workbenchEventHub;
+        this.gitIntentAssessor = gitIntentAssessor;
+        this.gitCredentialProbeService = gitCredentialProbeService;
+        this.gitCredentialBindingService = gitCredentialBindingService;
+        this.requirementConversationService = requirementConversationService;
+        this.requirementConversationMapper = requirementConversationMapper;
+        this.objectMapper = objectMapper;
     }
 
     /** SseEmitter 显式超时（与前端 120s 对话超时档位对齐，超时后连接自动关闭）。 */
@@ -400,8 +429,10 @@ public class RequirementConversationController {
     @PostMapping("/assistant/createTaskFromContextById/{id}")
     public R<String> createTaskFromContext(
             @PathVariable("id") Long id,
-            @RequestParam(value = "forkedFromMessageId", required = false) Long forkedFromMessageId) {
-        return R.ok(String.valueOf(assistantChatService.createTaskFromContext(id, forkedFromMessageId)));
+            @RequestParam(value = "forkedFromMessageId", required = false) Long forkedFromMessageId,
+            @RequestBody(required = false) AssistantTaskConvertRequest req) {
+        return R.ok(String.valueOf(assistantChatService.createTaskFromContext(id, forkedFromMessageId,
+                req == null ? null : req.getSelectedMessageIds())));
     }
 
     /**
@@ -563,11 +594,121 @@ public class RequirementConversationController {
         return R.ok(requirementClarifyService.detail(id));
     }
 
-    /** 终稿确认：创建任务并回填会话。 */
+    /**
+     * 终稿确认：创建任务并回填会话。
+     *
+     * <p>{@code selectedMessageIds} 为转任务时勾选的会话消息（可空，兼容旧前端）；
+     * 仅记录与回溯，不改变终稿组装来源。</p>
+     */
     @SaCheckPermission("conversation:finalize")
     @PostMapping("/finalizeById/{id}")
-    public R<TaskView> finalizeById(@PathVariable("id") Long id) {
-        return R.ok(requirementClarifyService.finalize(id));
+    public R<TaskView> finalizeById(@PathVariable("id") Long id,
+                                    @RequestBody(required = false) FinalizeTaskRequest req) {
+        return R.ok(requirementClarifyService.finalize(id,
+                req == null ? null : req.getSelectedMessageIds()));
+    }
+
+    /**
+     * 仓库修改意图分析（`G-059`）：只做提示 / 预填 / 澄清，**不创建任务**。
+     *
+     * <p>低置信 / 多仓库 / 无仓库地址一律返回 `AMBIGUOUS`；LLM 失败降级但不阻断转任务。</p>
+     */
+    @SaCheckPermission("conversation:finalize")
+    @PostMapping("/gitIntentById/{id}")
+    public R<GitIntentAssessor.Assessment> gitIntentById(
+            @PathVariable("id") Long id,
+            @RequestBody(required = false) GitIntentRequest req) {
+        return R.ok(gitIntentAssessor.assess(id, req == null ? null : req.getSelectedMessageIds()));
+    }
+
+    /**
+     * 需求会话级仓库预检（`G-059`）：对意图分析得到的候选仓库做一次 `ls-remote`。
+     *
+     * <p>只探测白名单内地址（probe 内部 fail-close）；不返回令牌，结果给前端展示，
+     * 由用户在「是否修改仓库代码」确认后决定是否继续。</p>
+     */
+    @SaCheckPermission("conversation:finalize")
+    @PostMapping("/gitPreflightById/{id}")
+    public R<Map<String, Object>> gitPreflightById(
+            @PathVariable("id") Long id,
+            @RequestBody(required = false) Map<String, String> body) {
+        String repoUrl = body == null ? null : body.get("repoUrl");
+        RequirementConversation conversation = requireConversation(id);
+        Map<String, Object> result =
+                gitCredentialProbeService.probe(repoUrl, id, conversation.getOwnerId());
+        // G-059：预检结果落会话（不含 token）；finalize 在 decision=YES 时要求 success=true
+        try {
+            requirementConversationMapper.updateGitGate(id, null, null,
+                    objectMapper.writeValueAsString(result));
+        } catch (Exception e) {
+            log.warn("仓库预检结果落库失败（不影响本次返回）: conversationId={}, err={}", id, e.getMessage());
+        }
+        return R.ok(result);
+    }
+
+    /**
+     * `G-059` 确认是否为「修改仓库代码」任务：YES ⇒ finalize 前必须有成功的预检。
+     */
+    @SaCheckPermission("conversation:finalize")
+    @PostMapping("/gitIntentDecisionById/{id}")
+    public R<Void> gitIntentDecisionById(
+            @PathVariable("id") Long id,
+            @RequestBody Map<String, String> body) {
+        String raw = body.get("decision");
+        String decision = raw == null ? "" : raw.trim().toUpperCase(java.util.Locale.ROOT);
+        if (!"YES".equals(decision) && !"NO".equals(decision)) {
+            throw new BizException("decision 只能是 YES / NO");
+        }
+        RequirementConversation conversation = requireConversation(id);
+        String repoUrl = "YES".equals(decision) ? body.get("repoUrl") : null;
+        requirementConversationMapper.updateGitGate(id, decision, repoUrl, null);
+        if ("YES".equals(decision)) {
+            // 用户默认凭据物化为会话绑定，供 clone / 建分支按会话解析
+            gitCredentialBindingService.ensureConversationBinding(
+                    id, conversation.getOwnerId(), repoUrl);
+        }
+        return R.ok();
+    }
+
+    /**
+     * 绑定会话级 Git 凭证（`G-060`）：token 只走请求体，不落消息、不回显。
+     *
+     * <p>{@code saveAsDefault=true} 时同时保存为该用户的默认凭据（按 owner + repo 复用）。</p>
+     */
+    @SaCheckPermission("conversation:finalize")
+    @PostMapping("/gitCredentialBindById/{id}")
+    public R<Map<String, Object>> gitCredentialBindById(
+            @PathVariable("id") Long id,
+            @RequestBody Map<String, String> body) {
+        RequirementConversation conversation = requireConversation(id);
+        boolean saveAsDefault = Boolean.parseBoolean(String.valueOf(body.get("saveAsDefault")));
+        GitCredentialBindingService.Bound bound = gitCredentialBindingService.bindConversation(
+                id, conversation.getOwnerId(), body.get("repoUrl"),
+                body.get("username"), body.get("token"), saveAsDefault);
+        Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("ok", true);
+        data.put("authMode", bound.authMode());
+        data.put("username", bound.username() == null ? "" : bound.username());
+        return R.ok(data);
+    }
+
+    /** 解除会话级绑定（不动用户默认凭据）。 */
+    @SaCheckPermission("conversation:finalize")
+    @PostMapping("/gitCredentialUnbindById/{id}")
+    public R<Void> gitCredentialUnbindById(
+            @PathVariable("id") Long id,
+            @RequestBody(required = false) Map<String, String> body) {
+        requireConversation(id);
+        gitCredentialBindingService.unbindConversation(id, body == null ? null : body.get("repoUrl"));
+        return R.ok();
+    }
+
+    private RequirementConversation requireConversation(Long id) {
+        RequirementConversation conversation = requirementConversationService.getById(id);
+        if (conversation == null) {
+            throw new BizException("会话不存在: conversationId=" + id);
+        }
+        return conversation;
     }
 
     /** 重新生成：FINALIZED 会话原任务已删除时，复用终稿重建任务并回填。 */

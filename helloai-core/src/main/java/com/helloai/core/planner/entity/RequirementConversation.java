@@ -10,6 +10,7 @@ import com.helloai.core.shared.handler.SmallIntBooleanTypeHandler;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -144,6 +145,25 @@ public class RequirementConversation extends BaseEntity {
     /** 建任务血缘（PA-11，V135）：从哪条消息创建（软引用无 FK）。 */
     @JsonSerialize(using = ToStringSerializer.class)
     private Long forkedFromMessageId;
+
+    /**
+     * 工作台转任务时勾选的来源消息 id 集合（`G-059`，V161）。
+     *
+     * <p>指向**父助理会话**的消息；空数组 = 未做消息级选择（等同全选，兼容老前端）。
+     * 终稿建任务时会被搬运到 {@code task.context.sourceMessageIds}，避免二次勾选。</p>
+     */
+    @TableField(typeHandler = PgJsonbTypeHandler.class)
+    private List<Long> forkedMessageIds;
+
+    /** `G-059` 用户对「是否修改仓库代码」的确认：YES / NO；NULL=未确认（非 git 任务）。 */
+    private String gitIntentDecision;
+
+    /** `G-059` 确认时绑定的仓库（换仓库需重新确认 + 重新预检）。 */
+    private String gitRepoUrl;
+
+    /** `G-059` 最近一次仓库预检结果（不含 token）；decision=YES 时 finalize 要求 success=true。 */
+    @TableField(typeHandler = PgJsonbTypeHandler.class)
+    private Map<String, Object> gitPreflight;
 
     /**
      * 草案期重构派生的来源草案编号（`ADR-008` §5，`V150`）。

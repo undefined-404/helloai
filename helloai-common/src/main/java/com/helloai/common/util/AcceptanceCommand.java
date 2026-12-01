@@ -82,7 +82,7 @@ public record AcceptanceCommand(String cmd, String cwd, String spec,
             return false;
         }
         for (String signal : new String[]{"test -f", "cat ", "cmp ", "grep ", "mvn ", "npm ",
-                "pytest", "javac", "python "}) {
+                "pytest", "javac", "python", "node ", "bash ", "sh -c"}) {
             if (c.contains(signal)) {
                 return true;
             }

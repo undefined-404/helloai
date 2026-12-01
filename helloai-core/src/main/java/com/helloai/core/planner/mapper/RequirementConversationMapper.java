@@ -24,4 +24,15 @@ public interface RequirementConversationMapper extends BaseMapper<RequirementCon
                                @Param("finalTitle") String finalTitle,
                                @Param("finalDescription") String finalDescription,
                                @Param("finalPackageJson") String finalPackageJson);
+
+    /**
+     * `G-059` 仓库闸门字段定点写入：意图确认（YES/NO）/ 绑定仓库 / 预检结果。
+     *
+     * <p>只写传入的非 null 列，避免整行覆盖并发写入的 status / task_id；
+     * {@code preflightJson} 走 SQL 内显式 {@code ::jsonb}（wrapper set 不套 typeHandler）。</p>
+     */
+    int updateGitGate(@Param("conversationId") Long conversationId,
+                      @Param("decision") String decision,
+                      @Param("repoUrl") String repoUrl,
+                      @Param("preflightJson") String preflightJson);
 }

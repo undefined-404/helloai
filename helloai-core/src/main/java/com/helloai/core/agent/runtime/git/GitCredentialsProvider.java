@@ -142,6 +142,21 @@ public class GitCredentialsProvider {
      * @return 传入的同一个 command（便于链式调用）
      */
     public <C extends TransportCommand<C, T>, T> C applyTo(C command, String remoteUrl) {
+        return applyTo(command, remoteUrl, null);
+    }
+
+    /**
+     * 挂载显式凭据（`G-060` 会话级 / 用户自带 token）；{@code override == null} 时回落全局解析。
+     *
+     * <p>覆盖只对**本次命令**生效，不写回任何全局状态——多会话并发时不会互相串用。</p>
+     */
+    public <C extends TransportCommand<C, T>, T> C applyTo(C command, String remoteUrl,
+                                                           CredentialsProvider override) {
+        if (override != null) {
+            command.setCredentialsProvider(override);
+            log.debug("远端命令凭证挂载: url={}, 使用会话级/用户级凭据", remoteUrl);
+            return command;
+        }
         Resolved resolved = resolve(remoteUrl);
         if (!resolved.anonymous()) {
             command.setCredentialsProvider(resolved.provider());

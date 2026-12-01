@@ -1,5 +1,8 @@
 package com.helloai.core.agent.runtime.git;
 
+import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider;
+import org.eclipse.jgit.transport.CredentialsProvider;
+import com.helloai.core.agent.port.GitTaskContextPort;
 import com.helloai.common.config.GitProperties;
 import com.helloai.common.constant.AgentRole;
 import com.helloai.common.constant.ManualInterventionReasons;
@@ -90,7 +93,10 @@ public class GitBoundarySyncService {
     private final SubTaskCommandPort subTaskCommandPort;
     private final TaskTimelinePort taskTimelinePort;
     private final AcceptanceVerifier acceptanceVerifier;
+    private final GitTaskContextPort gitTaskContextPort;
+    private final GitCredentialBindingService gitCredentialBindingService;
 
+    /** 测试 / 无绑定场景的兼容构造。 */
     public GitBoundarySyncService(GitProperties gitProperties,
                                   GitWorkspaceLocator workspaceLocator,
                                   GitRemoteGateway remoteGateway,
@@ -100,6 +106,22 @@ public class GitBoundarySyncService {
                                   SubTaskCommandPort subTaskCommandPort,
                                   TaskTimelinePort taskTimelinePort,
                                   AcceptanceVerifier acceptanceVerifier) {
+        this(gitProperties, workspaceLocator, remoteGateway, mergeCoordinator, branchService,
+                subTaskQueryPort, subTaskCommandPort, taskTimelinePort, acceptanceVerifier, null, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public GitBoundarySyncService(GitProperties gitProperties,
+                                  GitWorkspaceLocator workspaceLocator,
+                                  GitRemoteGateway remoteGateway,
+                                  GitMergeCoordinator mergeCoordinator,
+                                  ExecutorBranchService branchService,
+                                  SubTaskQueryPort subTaskQueryPort,
+                                  SubTaskCommandPort subTaskCommandPort,
+                                  TaskTimelinePort taskTimelinePort,
+                                  AcceptanceVerifier acceptanceVerifier,
+                                  GitTaskContextPort gitTaskContextPort,
+                                  GitCredentialBindingService gitCredentialBindingService) {
         this.gitProperties = gitProperties;
         this.workspaceLocator = workspaceLocator;
         this.remoteGateway = remoteGateway;
@@ -109,6 +131,8 @@ public class GitBoundarySyncService {
         this.subTaskCommandPort = subTaskCommandPort;
         this.taskTimelinePort = taskTimelinePort;
         this.acceptanceVerifier = acceptanceVerifier;
+        this.gitTaskContextPort = gitTaskContextPort;
+        this.gitCredentialBindingService = gitCredentialBindingService;
     }
 
     /**
@@ -403,7 +427,8 @@ public class GitBoundarySyncService {
                     message, merged.mergedSha(), false);
         }
 
-        GitRemoteGateway.PublishResult published = remoteGateway.publish(repoDir, taskBranch);
+        GitRemoteGateway.PublishResult published =
+                remoteGateway.publish(repoDir, taskBranch, boundProvider(taskId));
         if (!published.ok()) {
             String message = "任务分支已合并（" + merged.mergedSha() + "）但发布失败（status="
                     + published.status() + "）: " + published.message()
@@ -476,7 +501,8 @@ public class GitBoundarySyncService {
             return new Result(Outcome.NOTHING_TO_SYNC,
                     "任务分支尚不存在，无需前进: " + taskBranch, null, false);
         }
-        GitRemoteGateway.FetchResult fetched = remoteGateway.fetchInto(repoDir);
+        CredentialsProvider override = boundProvider(taskId);
+        GitRemoteGateway.FetchResult fetched = remoteGateway.fetchInto(repoDir, override);
         if (!fetched.ok()) {
             return new Result(Outcome.MERGE_FAILED,
                     "前进前 fetch 失败（reviewer 将看到旧代码）: " + fetched.message(), null, false);
@@ -507,6 +533,37 @@ public class GitBoundarySyncService {
         return new Result(Outcome.ALREADY_SYNCED,
                 "工作区已前进到 " + taskBranch + "（" + advanced.status() + "），审计基线应重算为 "
                         + newHead, newHead, false);
+    }
+
+    /** `G-060`：任务来源会话绑定的凭据；未绑定 / 测试构造 ⇒ null（回落全局）。 */
+    private CredentialsProvider boundProvider(Long taskId) {
+        if (gitCredentialBindingService == null || gitTaskContextPort == null || taskId == null) {
+            return null;
+        }
+        try {
+            java.util.Map<String, Object> context = gitTaskContextPort.findContext(taskId);
+            if (context == null) {
+                return null;
+            }
+            String repoUrl = RepoDeclaration.fromContext(context).repoUrl();
+            Object raw = context.get("conversationId");
+            if (repoUrl == null || raw == null) {
+                return null;
+            }
+            Long conversationId = raw instanceof Number number
+                    ? number.longValue() : Long.valueOf(String.valueOf(raw).trim());
+            GitCredentialBindingService.Bound bound =
+                    gitCredentialBindingService.resolve(conversationId, null, repoUrl);
+            if (bound == null) {
+                return null;
+            }
+            String username = bound.username() == null || bound.username().isBlank()
+                    ? "oauth2" : bound.username().trim();
+            return new UsernamePasswordCredentialsProvider(username, bound.token());
+        } catch (Exception e) {
+            log.warn("解析会话级 Git 凭证失败（工作区前进按全局处理）: taskId={}, err={}", taskId, e.getMessage());
+            return null;
+        }
     }
 
     /**
@@ -558,6 +615,12 @@ public class GitBoundarySyncService {
      * @return 结论（不抛异常）
      */
     public GitRemoteGateway.CreateBranchResult ensureRemoteTaskBranch(Long taskId, String baseSha) {
+        return ensureRemoteTaskBranch(taskId, baseSha, null);
+    }
+
+    /** 带凭据覆盖的建分支（`G-060`）。 */
+    public GitRemoteGateway.CreateBranchResult ensureRemoteTaskBranch(
+            Long taskId, String baseSha, org.eclipse.jgit.transport.CredentialsProvider override) {
         if (taskId == null) {
             return GitRemoteGateway.CreateBranchResult.of(
                     GitRemoteGateway.CreateBranchStatus.FAILED, "taskId 为空");
@@ -583,7 +646,7 @@ public class GitBoundarySyncService {
                         "读取仓库 HEAD 失败: " + e.getMessage());
             }
         }
-        return remoteGateway.createRemoteBranch(repoDir, BranchNaming.task(taskId), startSha);
+        return remoteGateway.createRemoteBranch(repoDir, BranchNaming.task(taskId), startSha, override);
     }
 
     // ------------------------------------------------------------------ 内部

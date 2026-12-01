@@ -102,6 +102,29 @@ export interface ClarifySelection {
   customText?: string | null
 }
 
+/** G-059：仓库修改意图分析结论（只提示，不创建任务） */
+export interface GitIntentAssessment {
+  intent: 'MODIFY_REPO' | 'ANALYZE_REPO' | 'NO_REPO' | 'AMBIGUOUS'
+  repoCandidates: Array<{ url: string; evidence: string }>
+  confidence: number
+  suggestedCommand: string
+  why: string
+  /** LLM 失败 / 解析失败时 true（前端按「服务降级」展示） */
+  degraded: boolean
+}
+
+/** G-059：需求会话级仓库预检结果（与 config verify 同构） */
+export interface GitPreflightResult {
+  success: boolean
+  errorKind?: string | null
+  message?: string | null
+  repoUrl?: string | null
+  host?: string | null
+  authMode?: string | null
+  branchCount?: number | null
+  elapsedMs?: number | string | null
+}
+
 /** 会话 + 全部消息（create / send / detail 统一返回） */
 export interface ClarifyConversationDetail {
   conversation: import('./entities').RequirementConversation

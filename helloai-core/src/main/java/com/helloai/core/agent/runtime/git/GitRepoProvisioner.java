@@ -3,6 +3,9 @@ package com.helloai.core.agent.runtime.git;
 import com.helloai.common.config.GitProperties;
 import com.helloai.core.agent.runtime.sandbox.WorkspaceDirectoryCleaner;
 import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.transport.CredentialsProvider;
+import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider;
+import com.helloai.core.agent.port.GitTaskContextPort;
 import org.eclipse.jgit.api.errors.GitAPIException;
 import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.ObjectId;
@@ -58,21 +61,33 @@ public class GitRepoProvisioner {
     private final GitWorkspaceLocator locator;
     private final GitCredentialsProvider credentialsProvider;
     private final GitRepoConfigStore gitRepoConfigStore;
+    private final GitTaskContextPort gitTaskContextPort;
+    private final GitCredentialBindingService gitCredentialBindingService;
 
     /** 测试 / 无设置页场景：白名单只走 yml。生产容器只注入下面的 public 构造器。 */
     GitRepoProvisioner(GitProperties gitProperties, GitWorkspaceLocator locator,
                        GitCredentialsProvider credentialsProvider) {
-        this(gitProperties, locator, credentialsProvider, null);
+        this(gitProperties, locator, credentialsProvider, null, null, null);
+    }
+
+    GitRepoProvisioner(GitProperties gitProperties, GitWorkspaceLocator locator,
+                       GitCredentialsProvider credentialsProvider,
+                       GitRepoConfigStore gitRepoConfigStore) {
+        this(gitProperties, locator, credentialsProvider, gitRepoConfigStore, null, null);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
     public GitRepoProvisioner(GitProperties gitProperties, GitWorkspaceLocator locator,
-                             GitCredentialsProvider credentialsProvider,
-                             GitRepoConfigStore gitRepoConfigStore) {
+                              GitCredentialsProvider credentialsProvider,
+                              GitRepoConfigStore gitRepoConfigStore,
+                              GitTaskContextPort gitTaskContextPort,
+                              GitCredentialBindingService gitCredentialBindingService) {
         this.gitProperties = gitProperties;
         this.locator = locator;
         this.credentialsProvider = credentialsProvider;
         this.gitRepoConfigStore = gitRepoConfigStore;
+        this.gitTaskContextPort = gitTaskContextPort;
+        this.gitCredentialBindingService = gitCredentialBindingService;
     }
 
     /**
@@ -283,24 +298,26 @@ public class GitRepoProvisioner {
         if (repoUrl == null || repoUrl.isBlank()) {
             return new Result(Status.REJECTED, repoDir, null, "任务未声明仓库地址（context.repoUrl）");
         }
+        // G-060：会话级凭证绑定 = 用户对该仓库的显式授权，优先于全局白名单
+        CredentialsProvider override = boundProvider(taskId, repoUrl);
         // 白名单在落盘之前判：拒绝动作不得留下可写副作用
-        boolean allowed = gitRepoConfigStore == null
-                ? gitProperties.isAllowed(repoUrl) : gitRepoConfigStore.isAllowed(repoUrl);
+        boolean allowed = override != null || (gitRepoConfigStore == null
+                ? gitProperties.isAllowed(repoUrl) : gitRepoConfigStore.isAllowed(repoUrl));
         if (!allowed) {
             return new Result(Status.REJECTED, repoDir, null,
-                    "仓库地址不在白名单（系统设置页 git.allowed.repositories / "
-                            + "helloai.git.allowed-repositories，空表 = 全拒）: " + repoUrl);
+                    "仓库未授权（全局白名单不含它，当前会话也未绑定凭证）: " + repoUrl);
         }
         if (isRepository(repoDir)) {
             String head = headSha(repoDir);
             log.debug("任务仓库已在位，跳过 clone: taskId={}, dir={}, head={}", taskId, repoDir, head);
             return new Result(Status.ALREADY_PRESENT, repoDir, head, "仓库已在位");
         }
-        return cloneInto(taskId, repoDir, decl);
+        return cloneInto(taskId, repoDir, decl, override);
     }
 
     /** 真正的 clone 动作（失败一律清场）。 */
-    private Result cloneInto(Long taskId, Path repoDir, RepoDeclaration decl) {
+    private Result cloneInto(Long taskId, Path repoDir, RepoDeclaration decl,
+                             CredentialsProvider override) {
         try {
             Files.createDirectories(repoDir);
         } catch (IOException e) {
@@ -308,7 +325,7 @@ public class GitRepoProvisioner {
                     "创建工作区目录失败: " + repoDir + " (" + e.getMessage() + ")");
         }
         long start = System.currentTimeMillis();
-        try (Git git = clone(repoDir, decl)) {
+        try (Git git = clone(repoDir, decl, override)) {
             Repository repository = git.getRepository();
             // 确定性配置必须在任何 diff / status 之前写入（否则那一轮结论已带上宿主 autocrlf 的影响）
             GitDeterministicConfig.apply(repository);
@@ -368,7 +385,8 @@ public class GitRepoProvisioner {
      * JGit 仍会为每个分支建 ref，浅克隆的意义就没了（`GT-0` ③：{@code --single-branch} 无收益，
      * 但<b>与 depth 组合</b>才是「只要这一条」的正确形态）。</p>
      */
-    private Git clone(Path repoDir, RepoDeclaration decl) throws GitAPIException {
+    private Git clone(Path repoDir, RepoDeclaration decl, CredentialsProvider override)
+            throws GitAPIException {
         var command = Git.cloneRepository()
                 .setURI(decl.repoUrl())
                 .setDirectory(repoDir.toFile())
@@ -384,7 +402,38 @@ public class GitRepoProvisioner {
             command.setBranch(decl.branchName());
         }
         // `GT-7`：凭证由唯一的 GitCredentialsProvider 挂载（与 ls-remote / push 同源）
-        return credentialsProvider.applyTo(command, decl.repoUrl()).call();
+        return credentialsProvider.applyTo(command, decl.repoUrl(), override).call();
+    }
+
+    /**
+     * 解析任务来源会话上的仓库级凭据（`G-060`）；未绑定返回 {@code null}（回落全局）。
+     */
+    private CredentialsProvider boundProvider(Long taskId, String repoUrl) {
+        if (taskId == null || gitTaskContextPort == null) {
+            return null;
+        }
+        try {
+            // ★不能用 findContextText：该端只接受字符串，而 task.context.conversationId 是
+            //   JSONB 数字（Long）⇒ 会被判成「未声明」，绑定凭证永远解析不到。
+            java.util.Map<String, Object> context = gitTaskContextPort.findContext(taskId);
+            Object raw = context == null ? null : context.get("conversationId");
+            if (raw == null) {
+                return null;
+            }
+            Long conversationId = raw instanceof Number number
+                    ? number.longValue() : Long.valueOf(String.valueOf(raw).trim());
+            GitCredentialBindingService.Bound bound = gitCredentialBindingService.resolve(
+                    conversationId, null, repoUrl);
+            if (bound == null) {
+                return null;
+            }
+            String username = bound.username() == null || bound.username().isBlank()
+                    ? "oauth2" : bound.username().trim();
+            return new UsernamePasswordCredentialsProvider(username, bound.token());
+        } catch (Exception e) {
+            log.warn("解析会话级 Git 凭证失败（按全局处理）: taskId={}, err={}", taskId, e.getMessage());
+            return null;
+        }
     }
 
     /**

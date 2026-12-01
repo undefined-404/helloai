@@ -26,4 +26,22 @@
           AND deleted = 0
     </update>
 
+    <update id="updateGitGate">
+        UPDATE requirement_conversation
+        <set>
+            <if test="decision != null">
+                git_intent_decision = #{decision},
+            </if>
+            <if test="repoUrl != null">
+                git_repo_url = #{repoUrl},
+            </if>
+            <if test="preflightJson != null">
+                git_preflight = #{preflightJson}::jsonb,
+            </if>
+            update_time = now()
+        </set>
+        WHERE id = #{conversationId}
+          AND deleted = 0
+    </update>
+
 </mapper>

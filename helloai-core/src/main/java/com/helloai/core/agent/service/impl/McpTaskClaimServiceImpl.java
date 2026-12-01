@@ -195,6 +195,19 @@ public class McpTaskClaimServiceImpl implements McpTaskClaimService {
             // 认领成功即等价于「开始干活」——顺带推进 IN_PROGRESS（状态机合法转换，
             // startSubTask 同款路径），刷新 update_time，让超时巡检不再扫到它。
             if (subTask.status() == SubTaskStatus.ASSIGNED) {
+                // ★git 闸门必须覆盖 ASSIGNED 捷径：此前只在 PENDING 路径后判，
+                //   已派发但 gitDispatch 未就绪的子任务会被「认领即开工」直接推进。
+                if (!gitDispatchReady(subTask)) {
+                    String reason = "git_dispatch_not_ready";
+                    recordClaimRejected(subTask.taskId(), subTaskId, agentId, reason);
+                    ClaimSubTaskResult rejected = new ClaimSubTaskResult();
+                    rejected.setOk(true);
+                    rejected.setClaimed(false);
+                    rejected.setReason(reason);
+                    log.warn("MCP 认领即开工被拒（git 派发前置未完成）: subTaskId={}, agentId={}",
+                            subTaskId, agentId);
+                    return rejected;
+                }
                 subTaskCommandPort.start(subTaskId);
                 // G-006：认领即开工 = 外部执行 attempt 起点（幂等，重连不重复计数）
                 openExternalAttempt(subTaskId, agentId, "mcp-claim");
@@ -347,6 +360,26 @@ public class McpTaskClaimServiceImpl implements McpTaskClaimService {
     }
 
     /**
+     * git 任务是否已完成派发（`GT-9`）：非 git 任务恒 true；git 任务要求
+     * {@code context.gitDispatch} 完整（仓库 / 分支 / 起点齐备）。
+     *
+     * <p>唯一判据，claim 的 ASSIGNED 捷径与 startSubTask 共用——两处各写一份必然分叉。</p>
+     */
+    private boolean gitDispatchReady(SubTaskSnapshot subTask) {
+        if (subTask == null) {
+            return false;
+        }
+        String repoUrl = gitTaskContextPort.findContextText(subTask.taskId(),
+                RepoDeclaration.KEY_REPO_URL);
+        if (repoUrl == null || repoUrl.isBlank()) {
+            return true;
+        }
+        GitDispatchPayload dispatch = subTask.context() == null ? null
+                : GitDispatchPayload.from(subTask.context().get(GitDispatchPayload.KEY));
+        return dispatch != null && dispatch.complete();
+    }
+
+    /**
      * 子任务开工：ASSIGNED / REWORK / PAUSED → IN_PROGRESS（P0-2 返工死锁修复）。
      *
      * <p>归属校验以服务端鉴权 agentId 为准（不信任入参）；已是 IN_PROGRESS 时幂等返回成功，
@@ -379,6 +412,17 @@ public class McpTaskClaimServiceImpl implements McpTaskClaimService {
             return result;
         }
         result.setAssignedAgent(agentId);
+        // ★git 闸门：git 任务的 gitDispatch 未就绪时不得开工（否则绕开建分支/凭证/提交门）
+        if (!gitDispatchReady(subTask)) {
+            result.setOk(false);
+            result.setStarted(false);
+            result.setReason("git_dispatch_not_ready");
+            result.setStatus(subTask.status() != null ? subTask.status().name() : null);
+            result.setVersion(subTask.version());
+            log.warn("startSubTask 被拒（git 派发前置未完成）: subTaskId={}, agentId={}",
+                    subTaskId, agentId);
+            return result;
+        }
         // 幂等：已 IN_PROGRESS 直接成功（Agent 重试无需区分）
         if (subTask.status() == SubTaskStatus.IN_PROGRESS) {
             result.setOk(true);

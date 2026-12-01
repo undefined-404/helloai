@@ -25,6 +25,7 @@ import com.helloai.core.planner.service.RequirementConversationService;
 import com.helloai.core.planner.service.RequirementMessageService;
 import com.helloai.core.task.port.TaskDraft;
 import com.helloai.core.task.port.TaskView;
+import com.helloai.core.agent.runtime.git.RepoDeclaration;
 import com.helloai.core.task.service.TaskDerivationService;
 import com.helloai.core.task.service.TaskService;
 import com.helloai.core.task.service.TaskTimelineService;
@@ -32,9 +33,12 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * {@link ClarifyFinalizeService} 实现：澄清会话的<b>成任务链路</b>
@@ -70,12 +74,23 @@ public class ClarifyFinalizeServiceImpl implements ClarifyFinalizeService {
 
     @Override
     public TaskView finalize(Long conversationId) {
+        return finalize(conversationId, null);
+    }
+
+    @Override
+    public TaskView finalize(Long conversationId, List<Long> selectedMessageIds) {
         return finalizeAfterDraft(commandSearch.requireActive(conversationId),
-                TimelineEventCode.TASK_CREATED_FROM_CLARIFY.code());
+                TimelineEventCode.TASK_CREATED_FROM_CLARIFY.code(), selectedMessageIds);
     }
 
     @Override
     public TaskView finalizeAfterDraft(RequirementConversation conversation, String timelineEvent) {
+        return finalizeAfterDraft(conversation, timelineEvent, null);
+    }
+
+    @Override
+    public TaskView finalizeAfterDraft(RequirementConversation conversation, String timelineEvent,
+                                       List<Long> selectedMessageIds) {
         Long conversationId = conversation.getId();
         if (conversation.getFinalTitle() == null || conversation.getFinalTitle().isBlank()) {
             throw new BizException("会话尚无终稿，请先对话至 LLM 产出终稿: conversationId=" + conversationId);
@@ -92,12 +107,21 @@ public class ClarifyFinalizeServiceImpl implements ClarifyFinalizeService {
         if (conversation.getSourceDraftCode() != null) {
             assertDraftStillStaged(conversation);
         }
+        // 消息级选择：必须在 CAS 之前校验（CAS 立即提交且回滚不了——选错消息让会话
+        // 先进 FINALIZED 再失败，就成悬挂态）。
+        // G-059：未显式传参时，沿用工作台转任务时落库的勾选集合（父助理会话的消息），
+        // 避免终稿阶段二次勾选；集合里的失效 id 只丢不报（数据漂移不该挡住建任务）。
+        List<Long> effectiveSelectedIds = selectedMessageIds != null
+                ? normalizeSelectedMessageIds(messageService.listByConversation(conversationId), selectedMessageIds)
+                : resolveForkedMessageIds(conversation);
+        // G-059：确认「修改仓库代码」⇒ 必须先有成功的仓库预检（前端禁用 + 后端双保险）
+        assertGitPreflightIfNeeded(conversation);
         // CAS 推进 ACTIVE → FINALIZED：失败即并发已推进，拒绝建任务避免重复
         if (!casFinalize(conversationId)) {
             throw new BizException("会话状态已变化（可能已被终稿确认），请刷新后重试: conversationId=" + conversationId);
         }
         conversation.setStatus(RequirementClarifyService.STATUS_FINALIZED);
-        return buildTaskFromDraft(conversation, timelineEvent);
+        return buildTaskFromDraft(conversation, timelineEvent, effectiveSelectedIds);
     }
 
     /**
@@ -143,7 +167,7 @@ public class ClarifyFinalizeServiceImpl implements ClarifyFinalizeService {
             throw new BizException("原任务仍然存在（taskId=" + oldTaskId
                     + "），请先在任务管理中删除后再重新生成");
         }
-        return buildTaskFromDraft(conversation, "task_regenerated_from_clarify");
+        return buildTaskFromDraft(conversation, "task_regenerated_from_clarify", null);
     }
 
     /**
@@ -267,7 +291,117 @@ public class ClarifyFinalizeServiceImpl implements ClarifyFinalizeService {
      * <p>`B3`：{@code archetype} 的判定抽到 {@link TaskArchetypeResolver}（纯函数、可单测），
      * 本方法只负责「回落时记一条时间线事件」——回落允许，但不能不可见。</p>
      */
-    private TaskView buildTaskFromDraft(RequirementConversation conversation, String timelineEvent) {
+    /**
+     * `G-059`：确认「修改仓库代码」时把 `git_repo_url` 透传为 `task.context.repoUrl`
+     * （起点 `fresh`），让任务进入 git 派发链；未确认/否 ⇒ 不写，保持普通任务。
+     */
+    static void applyGitRepoDeclaration(Map<String, Object> context,
+                                        RequirementConversation conversation) {
+        if (context == null || conversation == null
+                || !"YES".equalsIgnoreCase(conversation.getGitIntentDecision())
+                || conversation.getGitRepoUrl() == null
+                || conversation.getGitRepoUrl().isBlank()) {
+            return;
+        }
+        context.put(RepoDeclaration.KEY_REPO_URL, conversation.getGitRepoUrl());
+        context.put(RepoDeclaration.KEY_START_FROM, "fresh");
+    }
+
+    /**
+     * `G-059` 创建任务闸门：确认「修改仓库代码」时，必须有成功且仓库匹配的预检结果。
+     *
+     * <p>前端已禁用按钮；此处是防绕过（直接调 API）的服务端判据。语义：
+     * 预检结果是「该仓库有一次真实 ls-remote 成功」，不是「凭证一定可写」。</p>
+     */
+    static void assertGitPreflightIfNeeded(RequirementConversation conversation) {
+        if (conversation == null
+                || !"YES".equalsIgnoreCase(conversation.getGitIntentDecision())) {
+            return;
+        }
+        Map<String, Object> preflight = conversation.getGitPreflight();
+        boolean success = preflight != null
+                && Boolean.TRUE.equals(preflight.get("success"));
+        Object preflightRepo = preflight == null ? null : preflight.get("repoUrl");
+        String expectedRepo = conversation.getGitRepoUrl();
+        boolean repoMatches = expectedRepo == null || preflightRepo == null
+                || expectedRepo.equals(String.valueOf(preflightRepo));
+        if (!success || !repoMatches) {
+            throw new BizException("该任务已确认为「修改仓库代码」，必须先通过仓库凭证预检才能创建任务"
+                    + (success ? "（预检仓库与当前仓库不一致，请重新预检）" : "（当前预检未通过）"));
+        }
+    }
+
+    /**
+     * 终稿时回填工作台勾选集合（`G-059`）：取会话上的 {@code forkedMessageIds}，
+     * 按**父助理会话**校验存在性；失效 id 只丢不报。
+     *
+     * @return 有效 id 列表；无勾选 / 全部失效返回 {@code null}（等同未做消息级选择）
+     */
+    private List<Long> resolveForkedMessageIds(RequirementConversation conversation) {
+        List<Long> ids = conversation.getForkedMessageIds();
+        if (ids == null || ids.isEmpty()) {
+            return null;
+        }
+        Long sourceConversationId = conversation.getParentConversationId() != null
+                ? conversation.getParentConversationId() : conversation.getId();
+        List<RequirementMessage> sourceMessages = messageService.listByConversation(sourceConversationId);
+        Set<Long> existing = new LinkedHashSet<>();
+        if (sourceMessages != null) {
+            for (RequirementMessage message : sourceMessages) {
+                existing.add(message.getId());
+            }
+        }
+        List<Long> kept = new ArrayList<>();
+        Set<Long> seen = new LinkedHashSet<>();
+        for (Object raw : (List<?>) ids) {
+            if (raw == null) {
+                continue;
+            }
+            Long id = raw instanceof Number number ? number.longValue() : Long.valueOf(String.valueOf(raw));
+            if (!existing.contains(id) || !seen.add(id)) {
+                continue;
+            }
+            kept.add(id);
+        }
+        if (kept.size() < ids.size()) {
+            log.warn("工作台勾选集合存在失效消息，已忽略: conversationId={}, kept={}, total={}",
+                    conversation.getId(), kept.size(), ids.size());
+        }
+        return kept.isEmpty() ? null : kept;
+    }
+
+    /**
+     * 统一消息级选择的口径：{@code null} = 旧前端未传（等同全选，不落键）；空列表 = 非法；
+     * 未知 id / 跨会话 id = 非法。保序去重。
+     *
+     * <p>抽成包级静态方法是为了可直接单测「非法输入不进入 CAS」这条判据。</p>
+     */
+    static List<Long> normalizeSelectedMessageIds(List<RequirementMessage> allMessages,
+                                                  List<Long> requested) {
+        if (requested == null) {
+            return null;
+        }
+        if (requested.isEmpty()) {
+            throw new BizException("至少选择一条会话消息后再转任务");
+        }
+        Set<Long> existing = new LinkedHashSet<>();
+        if (allMessages != null) {
+            for (RequirementMessage message : allMessages) {
+                existing.add(message.getId());
+            }
+        }
+        Set<Long> seen = new LinkedHashSet<>();
+        for (Long id : requested) {
+            if (id == null || !existing.contains(id)) {
+                throw new BizException("选中的消息不属于当前会话: messageId=" + id);
+            }
+            seen.add(id);
+        }
+        return new ArrayList<>(seen);
+    }
+
+    private TaskView buildTaskFromDraft(RequirementConversation conversation, String timelineEvent,
+                                        List<Long> selectedMessageIds) {
         Long conversationId = conversation.getId();
         // G-011 双写：会话终稿需求包原样进 task.context.requirementPackage（S3 拆解链经
         // RequirementPackageParser.fromContext 防御式读取；与 runningSpec 键空间隔离互不影响）。
@@ -276,6 +410,13 @@ public class ClarifyFinalizeServiceImpl implements ClarifyFinalizeService {
         // 下游读取方一律防御式取值（缺键与 null 行为一致），故不改变既有语义。
         Map<String, Object> context = new LinkedHashMap<>();
         context.put(TaskContextKeys.CONVERSATION_ID, conversationId);
+        // G-059：意图确认为「修改仓库代码」时，把仓库声明透传进任务上下文——
+        // 否则任务不进入 git 派发链（无 repoUrl ⇒ 无 gitDispatch / 无建分支 / 无凭证签发）。
+        applyGitRepoDeclaration(context, conversation);
+        // 消息级选择只做记录与回溯（意图分析 / 审计），不改变需求包与终稿的组装来源。
+        if (selectedMessageIds != null && !selectedMessageIds.isEmpty()) {
+            context.put(TaskContextKeys.SOURCE_MESSAGE_IDS, selectedMessageIds);
+        }
         if (conversation.getFinalPackage() != null && !conversation.getFinalPackage().isEmpty()) {
             context.put(RequirementPackageParser.CONTEXT_KEY_REQUIREMENT_PACKAGE,
                     conversation.getFinalPackage());

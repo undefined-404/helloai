@@ -591,6 +591,18 @@ export interface RequirementConversation {
   kind?: 'REQUIREMENT' | 'ASSISTANT' | null
   // 建任务血缘（PA-11，V135）：来源助理会话 / 来源消息（软引用）
   parentConversationId?: LongId | null
+  /** G-059：工作台转任务时勾选的来源消息（指向父助理会话） */
+  forkedMessageIds?: LongId[] | null
+  /** G-059：是否修改仓库代码的确认（YES/NO）；YES 时 finalize 必须有成功预检 */
+  gitIntentDecision?: 'YES' | 'NO' | null
+  gitRepoUrl?: string | null
+  /** G-059：最近一次仓库预检结果（不含 token） */
+  gitPreflight?: {
+    success?: boolean
+    errorKind?: string | null
+    message?: string | null
+    repoUrl?: string | null
+  } | null
   forkedFromMessageId?: LongId | null
   // 执行期重构派生的来源子任务（ADR-008 §19.6，V148，软引用）：非空表示本会话是
   // 「把某个 RESTRUCTURING 子任务拆成独立任务」而开的。与 parentConversationId 一样

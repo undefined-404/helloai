@@ -1010,6 +1010,52 @@ class McpToolServiceTest {
     }
 
     @Test
+    @DisplayName("★已 ASSIGNED 的 git 任务 gitDispatch 未就绪：认领即开工同样被拒")
+    void assignedGitTaskWithoutDispatchCannotStartOnClaim() {
+        when(agentMcpServerService.isToolEnabled(eq(AGENT_ID), eq("claimSubTask"))).thenReturn(true);
+        SubTaskSnapshot assigned = SubTaskSnapshot.builder()
+                .id(SUB_TASK_ID)
+                .taskId(TASK_ID)
+                .assignedAgentId(AGENT_ID)
+                .status(SubTaskStatus.ASSIGNED)
+                .version(2)
+                .context(Map.of())
+                .build();
+        when(subTaskQueryPort.findById(SUB_TASK_ID)).thenReturn(assigned);
+        when(gitTaskContextPort.findContextText(TASK_ID, "repoUrl"))
+                .thenReturn("https://gitee.com/acme/repo");
+
+        McpToolService.ClaimSubTaskResult result = mcpToolService.claimSubTask(AGENT_ID, SUB_TASK_ID);
+
+        assertThat(result.isClaimed()).isFalse();
+        assertThat(result.getReason()).isEqualTo("git_dispatch_not_ready");
+        verify(subTaskCommandPort, never()).start(SUB_TASK_ID);
+    }
+
+    @Test
+    @DisplayName("★startSubTask 对 git 任务同样要求 gitDispatch 就绪")
+    void startSubTaskRejectsWhenDispatchNotReady() {
+        when(agentMcpServerService.isToolEnabled(eq(AGENT_ID), eq("startSubTask"))).thenReturn(true);
+        SubTaskSnapshot assigned = SubTaskSnapshot.builder()
+                .id(SUB_TASK_ID)
+                .taskId(TASK_ID)
+                .assignedAgentId(AGENT_ID)
+                .status(SubTaskStatus.ASSIGNED)
+                .version(2)
+                .context(Map.of())
+                .build();
+        when(subTaskQueryPort.findById(SUB_TASK_ID)).thenReturn(assigned);
+        when(gitTaskContextPort.findContextText(TASK_ID, "repoUrl"))
+                .thenReturn("https://gitee.com/acme/repo");
+
+        McpToolService.StartSubTaskResult result = mcpToolService.startSubTask(AGENT_ID, SUB_TASK_ID);
+
+        assertThat(result.isStarted()).isFalse();
+        assertThat(result.getReason()).isEqualTo("git_dispatch_not_ready");
+        verify(subTaskCommandPort, never()).start(SUB_TASK_ID);
+    }
+
+    @Test
     @DisplayName("已归属自己（ASSIGNED）幂等认领：不重复埋点，但顺带推进 IN_PROGRESS（防超时回收）")
     void shouldNotRecordEventOnIdempotentClaim() {
         when(agentMcpServerService.isToolEnabled(eq(AGENT_ID), eq("claimSubTask"))).thenReturn(true);

@@ -750,12 +750,69 @@
                       v-auth="'conversation:finalize'"
                       type="primary"
                       :loading="finalizing"
-                      :disabled="activeSending || finalizing"
+                      :disabled="activeSending || finalizing || gitGateBlocked"
+                      :title="gitGateBlocked ? gitGateTip : ''"
                       @click="handleFinalize"
                     >
                       创建任务并自动拆解
                     </el-button>
+                    <span v-if="gitGateBlocked" class="final-tip">{{ gitGateTip }}</span>
+                    <el-button
+                      v-auth="'conversation:finalize'"
+                      :loading="pageIntentAssessing"
+                      :disabled="activeSending || finalizing"
+                      @click="assessIntentOnPage"
+                    >
+                      AI 识别意图
+                    </el-button>
                     <span class="final-tip">不满意可继续对话，让 AI 修正终稿</span>
+                    <el-alert
+                      v-if="pageIntentResult"
+                      class="finalize-intent page-intent"
+                      :type="pageIntentResult.intent === 'MODIFY_REPO' ? 'warning' : (pageIntentResult.intent === 'AMBIGUOUS' ? 'warning' : 'info')"
+                      :closable="true"
+                      show-icon
+                      :title="pageIntentResult.intent === 'MODIFY_REPO'
+                        ? '识别到可能是“修改仓库代码”'
+                        : (pageIntentResult.intent === 'ANALYZE_REPO'
+                          ? '识别为“只读分析”，无需仓库修改'
+                          : '意图不明确，请人工确认')"
+                      @close="pageIntentResult = null"
+                    >
+                      <div class="intent-body">
+                        <div>{{ pageIntentResult.why }}</div>
+                        <div v-if="pageIntentResult.repoCandidates.length" class="intent-repo">
+                          候选仓库：{{ pageIntentResult.repoCandidates.map((r) => r.url).join('、') }}
+                        </div>
+                        <div v-if="pageIntentResult.intent === 'MODIFY_REPO' && pageIntentResult.suggestedCommand" class="intent-command">
+                          建议改用：{{ pageIntentResult.suggestedCommand }}（绑定仓库并做凭证预检后再转任务）
+                        </div>
+                        <div v-if="pageIntentResult.degraded" class="intent-degraded">（意图分析服务降级，可继续转任务）</div>
+                        <div
+                          v-if="pageIntentResult.intent === 'MODIFY_REPO' || (pageIntentResult.intent === 'AMBIGUOUS' && pageIntentResult.repoCandidates.length)"
+                          class="intent-ask"
+                        >
+                          <span>这是「修改仓库代码」的任务吗？</span>
+                          <el-button size="small" type="primary" :loading="preflightLoading" :disabled="!candidateRepoUrl" @click="chooseModifyRepoYes">
+                            是，是修改仓库代码
+                          </el-button>
+                          <el-button size="small" @click="chooseModifyRepoNo">否，不是</el-button>
+                        </div>
+                        <div v-if="intentDecision === 'yes' && preflightResult" class="intent-preflight" :class="{ ok: preflightResult.success }">
+                          <template v-if="preflightResult.success">
+                            仓库凭证校验通过（{{ preflightResult.branchCount ?? 0 }} 个分支，{{ preflightResult.elapsedMs ?? 0 }}ms）
+                          </template>
+                          <template v-else>
+                            预检失败〔{{ preflightResult.errorKind || 'UNKNOWN' }}〕：{{ preflightResult.message }}
+                            <el-button size="small" text @click="runRepoPreflight(candidateRepoUrl)">重试</el-button>
+                            <el-button size="small" text type="primary" @click="openCredentialDialog">绑定仓库凭证</el-button>
+                          </template>
+                        </div>
+                        <div v-else-if="intentDecision === 'no'" class="intent-preflight skip">
+                          已跳过仓库凭证预检；仍可随时使用 /git-change 绑定仓库。
+                        </div>
+                      </div>
+                    </el-alert>
                   </template>
                   <template v-else-if="conversation.status === 'FINALIZED'">
                     <el-button
@@ -1409,6 +1466,33 @@
         </transition>
       </div>
     </el-card>
+
+    <!-- G-060：会话级 Git 凭证绑定（密码型输入，token 不落消息、不回显） -->
+    <el-dialog
+      v-model="credDialogVisible"
+      title="绑定仓库凭证"
+      width="480px"
+      :close-on-click-modal="false"
+    >
+      <el-form label-width="88px">
+        <el-form-item label="仓库地址">
+          <el-input v-model="credRepoUrl" readonly />
+        </el-form-item>
+        <el-form-item label="用户名">
+          <el-input v-model="credUsername" placeholder="Gitee 需填真实登录名；GitHub 可留空" />
+        </el-form-item>
+        <el-form-item label="Token">
+          <el-input v-model="credToken" type="password" show-password placeholder="粘贴访问令牌（仅本次提交，不回显）" />
+        </el-form-item>
+        <el-form-item>
+          <el-checkbox v-model="credSaveDefault">同时保存为我的默认凭据（按仓库复用）</el-checkbox>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="credDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="credSaving" @click="submitCredentialBind">绑定并预检</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -1427,7 +1511,7 @@ import { saveBlobResponse } from '@/utils/download'
 import StructuredQuestionCard from './StructuredQuestionCard.vue'
 import WebSearchBar from './WebSearchBar.vue'
 import MarkdownView from '@/components/MarkdownView.vue'
-import type { ChatAttachmentItem, ClarifyArtifactRef, ClarifyAssistantPayload, ClarifyConversationDetail, ClarifySelection, ContextUsage, PlannerOption, RequirementConversation, RequirementConversationStatus, RequirementMessage, LongId, RoundProcessTrace, WebSearchTrace } from '@/types'
+import type { ChatAttachmentItem, ClarifyArtifactRef, ClarifyAssistantPayload, ClarifyConversationDetail, ClarifySelection, ContextUsage, GitIntentAssessment, GitPreflightResult, PlannerOption, RequirementConversation, RequirementConversationStatus, RequirementMessage, LongId, RoundProcessTrace, WebSearchTrace } from '@/types'
 import { sameId } from '@/utils/id'
 
 const route = useRoute()
@@ -1490,6 +1574,150 @@ const pendingTexts = ref<Record<string, string>>({})
 // 在跑会把「切到别的会话发送」也拦掉。写入按目标会话 id 合并（只动自己那位）。
 const sendingSet = ref<Record<string, boolean>>({})
 const finalizing = ref(false)
+
+// ── G-059：仓库修改意图识别 + 仓库预检（消息勾选只在工作台转任务时做一次）──────
+const pageIntentAssessing = ref(false)
+const pageIntentResult = ref<GitIntentAssessment | null>(null)
+/** 用户对「这是修改仓库代码的任务吗？」的回答：yes=做预检 / no=不预检 */
+const intentDecision = ref<'yes' | 'no' | null>(null)
+const preflightLoading = ref(false)
+const preflightResult = ref<GitPreflightResult | null>(null)
+/** 每个会话自动分析一次（进入方案澄清时触发），手动按钮可重跑 */
+const autoIntentAssessedConversations = new Set<string>()
+
+const candidateRepoUrl = computed(() => pageIntentResult.value?.repoCandidates?.[0]?.url ?? '')
+
+/** G-059 闸门：确认修改仓库后必须有成功预检；未确认但识别为改仓库也要求先确认。 */
+const gitGateBlocked = computed(() => {
+  const conv = conversation.value
+  if (!conv) return false
+  const decision = intentDecision.value
+    ?? (conv.gitIntentDecision === 'YES' ? 'yes' : conv.gitIntentDecision === 'NO' ? 'no' : null)
+  if (decision === 'no') return false
+  if (decision === 'yes') {
+    const ok = preflightResult.value?.success
+      ?? conv.gitPreflight?.success
+      ?? false
+    return !ok
+  }
+  return !!pageIntentResult.value
+    && (pageIntentResult.value.intent === 'MODIFY_REPO'
+      || pageIntentResult.value.repoCandidates.length > 0)
+})
+const gitGateTip = '请先确认「是否修改仓库代码」，并在「是」时通过仓库凭证预检'
+
+const assessIntentOnPage = async () => {
+  const conv = conversation.value
+  if (!conv || pageIntentAssessing.value || finalizing.value) return
+  pageIntentAssessing.value = true
+  intentDecision.value = null
+  preflightResult.value = null
+  try {
+    pageIntentResult.value = await clarifyApi.gitIntent(conv.id)
+  } catch {
+    pageIntentResult.value = {
+      intent: 'AMBIGUOUS', repoCandidates: [], confidence: 0,
+      suggestedCommand: '', why: '意图分析暂不可用，可继续转任务', degraded: true
+    }
+  } finally {
+    pageIntentAssessing.value = false
+  }
+}
+
+/** 用户确认「是修改仓库代码」⇒ 对候选仓库做一次预检。 */
+const chooseModifyRepoYes = async () => {
+  intentDecision.value = 'yes'
+  const conv = conversation.value
+  if (conv) {
+    try {
+      await clarifyApi.gitIntentDecision(conv.id, 'YES', candidateRepoUrl.value || undefined)
+    } catch { /* 拦截器已提示；闸门仍以后端预检结果为准 */ }
+  }
+  if (!candidateRepoUrl.value) return
+  await runRepoPreflight(candidateRepoUrl.value)
+}
+
+/** 用户确认「不是修改仓库代码」⇒ 跳过预检，仅保留 /git-change 提示。 */
+const chooseModifyRepoNo = async () => {
+  intentDecision.value = 'no'
+  preflightResult.value = null
+  const conv = conversation.value
+  if (conv) {
+    try {
+      await clarifyApi.gitIntentDecision(conv.id, 'NO')
+    } catch { /* 忽略：非 git 任务不依赖该标记 */ }
+  }
+}
+
+// G-060：会话级凭证绑定（token 只走请求体；输入框密码型，不回显）
+const credDialogVisible = ref(false)
+const credRepoUrl = ref('')
+const credUsername = ref('')
+const credToken = ref('')
+const credSaveDefault = ref(false)
+const credSaving = ref(false)
+const openCredentialDialog = () => {
+  credRepoUrl.value = candidateRepoUrl.value
+  credUsername.value = ''
+  credToken.value = ''
+  credSaveDefault.value = false
+  credDialogVisible.value = true
+}
+const submitCredentialBind = async () => {
+  const conv = conversation.value
+  if (!conv || credSaving.value) return
+  if (!credRepoUrl.value || !credToken.value.trim()) {
+    ElMessage.warning('请填写仓库地址与 token')
+    return
+  }
+  credSaving.value = true
+  try {
+    await clarifyApi.gitCredentialBind(conv.id, {
+      repoUrl: credRepoUrl.value,
+      username: credUsername.value.trim() || undefined,
+      token: credToken.value.trim(),
+      saveAsDefault: credSaveDefault.value
+    })
+    credToken.value = ''
+    credDialogVisible.value = false
+    ElMessage.success('凭证已绑定到当前会话')
+    await runRepoPreflight(credRepoUrl.value)
+  } catch {
+    // 拦截器已弹错（地址非法 / 未授权等）
+  } finally {
+    credSaving.value = false
+  }
+}
+
+const runRepoPreflight = async (repoUrl: string) => {
+  const conv = conversation.value
+  if (!conv || preflightLoading.value) return
+  preflightLoading.value = true
+  try {
+    preflightResult.value = await clarifyApi.gitPreflight(conv.id, repoUrl)
+  } catch {
+    preflightResult.value = {
+      success: false, errorKind: 'UNKNOWN', message: '预检请求失败，请稍后重试', repoUrl
+    }
+  } finally {
+    preflightLoading.value = false
+  }
+}
+
+// 进入方案澄清（mode=CLARIFY）后自动跑一次意图分析；每会话一次，避免重复调 LLM
+watch(
+  () => `${conversation.value?.id ?? ''}:${conversation.value?.mode ?? ''}`,
+  () => {
+    const conv = conversation.value
+    if (!conv || conv.id == null || conv.mode !== 'CLARIFY') return
+    const key = String(conv.id)
+    if (autoIntentAssessedConversations.has(key)) return
+    autoIntentAssessedConversations.add(key)
+    void assessIntentOnPage()
+  },
+  { immediate: true }
+)
+
 const streamEl = ref<HTMLElement | null>(null)
 
 // 技能入口可用性：生成中 / 定稿中 / 会话已非 ACTIVE 时禁用（避免点了没反应）
@@ -3405,9 +3633,12 @@ async function triggerTaskReview(taskId: string) {
 
 async function handleFinalize() {
   const conv = conversation.value
-  // 并发守卫：对话轮在跑（activeSending）或已在终稿确认中（finalizing）时拒绝重复提交，
-  // 防重复点击与轮中并发 finalize 竞态（后端另有 CAS + 幂等兜底）
+  // 并发守卫：对话轮在跑（activeSending）或已在终稿确认中（finalizing）时拒绝重复提交
   if (!conv || activeSending.value || finalizing.value) return
+  if (gitGateBlocked.value) {
+    ElMessage.warning(gitGateTip)
+    return
+  }
   try {
     await ElMessageBox.confirm(
       `将以终稿「${conv.finalTitle}」创建任务，并提交 AI 拆解（草案在后台生成，通常需要一段时间：几十秒到几分钟不等，视任务复杂程度而定）。是否继续？`,
@@ -3417,6 +3648,7 @@ async function handleFinalize() {
   } catch { return }
   finalizing.value = true
   try {
+    // G-059：消息选择已在工作台转任务时完成（forkedMessageIds），此处不再二次勾选
     const task = await clarifyApi.finalize(conv.id)
     await triggerTaskReview(String(task.id))
   } catch { /* 拦截器已弹错（无终稿/非 ACTIVE 等） */ }
@@ -5477,4 +5709,23 @@ onBeforeUnmount(() => {
 
 /* 下拉菜单中的危险项：与 TaskList/SubTaskList 同构 */
 .dropdown-danger { color: var(--ha-danger); }
+
+.finalize-select { display: flex; flex-direction: column; gap: 12px; }
+.finalize-select-toolbar { display: flex; align-items: center; justify-content: space-between; color: var(--el-text-color-secondary); font-size: 13px; }
+.finalize-select-actions { display: flex; gap: 8px; }
+.finalize-select-list { max-height: 320px; overflow-y: auto; border: 1px solid var(--el-border-color-lighter); border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.finalize-select-item { display: flex; align-items: flex-start; gap: 8px; padding: 6px 4px; border-radius: 4px; cursor: pointer; }
+.finalize-select-item:hover { background: var(--el-fill-color-light); }
+.finalize-select-item .role { flex: 0 0 auto; font-size: 12px; color: var(--el-text-color-secondary); line-height: 20px; }
+.finalize-select-item .text { font-size: 13px; line-height: 20px; word-break: break-all; }
+.intent-body { font-size: 12px; line-height: 1.7; }
+.intent-repo { margin-top: 4px; }
+.intent-command { margin-top: 4px; font-weight: 600; }
+.intent-degraded { margin-top: 4px; color: var(--el-text-color-secondary); }
+
+.page-intent { margin-top: 8px; width: 100%; }
+.intent-ask { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.intent-preflight { margin-top: 8px; font-size: 12px; color: #B45309; }
+.intent-preflight.ok { color: #15803D; }
+.intent-preflight.skip { color: var(--el-text-color-secondary); }
 </style>

@@ -801,7 +801,10 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
         // 同一个序号就指向了另一份文件（判据 32：作用域与产出一次算完）。
         // GT-9：执行者全为外部 CLI 时，提示词必须提前告知「提交/push 由执行者自己做」，
         // 否则规划器按内部 LLM 口径写出「提交由平台统一完成」的反向约束。
-        boolean externalOnly = externalExecutorOnly(task);
+        // git 任务只能由外部 CLI 执行（沙箱无 git）；声明了 repoUrl 即按外部执行者契约处理，
+        // 不再只看 agentPolicy——工作台转出的任务 agentPolicy 常为空。
+        boolean externalOnly = externalExecutorOnly(task)
+                || RepoDeclaration.fromContext(task.context()).hasRepoUrl();
         RenderedDecomposePrompt renderedPrompt = renderPrompt(task, decision);
         String prompt = externalOnly ? renderedPrompt.prompt() + EXTERNAL_EXECUTOR_CONTRACT
                 : renderedPrompt.prompt();
@@ -1316,13 +1319,33 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
             return true;
         }
         String title = item.getTitle() == null ? "" : item.getTitle();
-        if (title.startsWith("勘察")) {
+        String trimmedTitle = title.trim();
+        if (trimmedTitle.startsWith("勘察")
+                || trimmedTitle.startsWith("克隆")
+                || trimmedTitle.contains("环境就绪")
+                || trimmedTitle.contains("分支就位")
+                || trimmedTitle.contains("仓库就位")
+                || trimmedTitle.contains("复验")
+                || trimmedTitle.contains("自检")
+                || trimmedTitle.contains("取证")
+                || trimmedTitle.contains("汇总")
+                || trimmedTitle.contains("只读核验")
+                // 外部执行者自会 clone/checkout；「克隆 + 确认基线」这类只读准备子任务一律剔除
+                || trimmedTitle.contains("基线")
+                || trimmedTitle.contains("只读")) {
             return true;
         }
         String text = title + "\n"
                 + (item.getContent() == null ? "" : item.getContent()) + "\n"
                 + (item.getAcceptance() == null ? "" : item.getAcceptance()) + "\n"
                 + (item.getConstraints() == null ? "" : item.getConstraints());
+        String lower = text.toLowerCase(java.util.Locale.ROOT);
+        // 结构判据：外部执行者的每个代码子任务都必须自包含「写文件 + commit + push」；
+        // 不含提交/推送语义的草案（clone 就位 / 复验取证等）一律剔除。
+        if (!(lower.contains("commit") || lower.contains("push")
+                || text.contains("提交") || text.contains("推送"))) {
+            return true;
+        }
         return text.contains("internal_commit_stage")
                 || text.contains("internal_git_status")
                 || text.contains("internal_git_diff")

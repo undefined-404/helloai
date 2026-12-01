@@ -22,6 +22,15 @@ public final class TaskContextKeys {
     public static final String CONVERSATION_ID = "conversationId";
 
     /**
+     * 转任务时用户**勾选**的会话消息 id（Long 数组，可选）。
+     *
+     * <p>写入：{@code ClarifyFinalizeServiceImpl#buildTaskFromDraft}（转任务请求显式携带时）。
+     * 读取：意图分析、回溯与审计。**缺键 = 未做消息级选择**（兼容旧前端，语义等同全选），
+     * 不改变需求包/终稿的组装来源。</p>
+     */
+    public static final String SOURCE_MESSAGE_IDS = "sourceMessageIds";
+
+    /**
      * 期望的子任务条数（Integer，可选）。
      *
      * <p>`TD-3` 只做**渲染层支持**：传了就在提示词里渲染成「必须恰好 N 个」，

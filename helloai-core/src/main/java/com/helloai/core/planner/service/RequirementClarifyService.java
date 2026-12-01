@@ -271,6 +271,12 @@ public interface RequirementClarifyService {
     TaskView finalize(Long conversationId);
 
     /**
+     * 终稿确认（带消息级选择）：{@code selectedMessageIds} 仅记录与回溯（写
+     * {@code task.context.sourceMessageIds}），不改变终稿组装来源；{@code null} = 旧前端未传。
+     */
+    TaskView finalize(Long conversationId, List<Long> selectedMessageIds);
+
+    /**
      * 重新生成任务：会话已 FINALIZED 且原任务已被删除时，复用会话终稿重建 PENDING Task，
      * 回填新的 task_id（会话保持 FINALIZED）。前端随后自动调 plan 拆解并打开草案审阅。
      *

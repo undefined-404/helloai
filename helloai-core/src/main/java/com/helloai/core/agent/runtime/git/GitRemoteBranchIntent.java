@@ -49,6 +49,15 @@ public final class GitRemoteBranchIntent {
     public static final String KEY_FAILURES = "gitRemoteBranchFailures";
 
     /**
+     * 最近一次建分支失败的结构化归因（{@code {kind, message, at}}）。
+     *
+     * <p>给排障人直接看「该改 token / 改地址 / 查网络」，不必翻日志；由
+     * {@code GitRemoteBranchPreparer} 写入，成功建分支时**不清除**（保留最近一次失败，
+     * 便于事后复盘「当时为什么卡过」）。</p>
+     */
+    public static final String KEY_LAST_ERROR = "gitRemoteBranchLastError";
+
+    /**
      * 连续失败多少次算「配置类不可自愈」。
      *
      * <p>取值理由：job 周期 30s，3 次 ≈ 90s。这个窗口足够覆盖「远端短暂抖动」与

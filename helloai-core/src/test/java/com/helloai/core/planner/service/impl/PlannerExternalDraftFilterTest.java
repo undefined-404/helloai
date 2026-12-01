@@ -53,6 +53,23 @@ class PlannerExternalDraftFilterTest {
     }
 
     @Test
+    @DisplayName("★外部-only：剔除只读复验 / 取证 / 汇总类草案（模型不遵守契约时的兜底）")
+    void dropsReadOnlyVerifyAndSummaryDrafts() {
+        PlanDraftItem write = item("新增 gt9-probe.txt 并推送", "写文件并 push", null);
+        PlanDraftItem verify = item("gt9-probe.txt 字节级与幂等复验", "只读复验", List.of(1));
+        PlanDraftItem recon = item("克隆 sport-test 并确认仓库根与执行者分支基线", "只读记录基线", null);
+        PlanDraftItem cloneReady = item("克隆 sport-test 并切换到执行者分支，完成环境就绪", "只读准备", null);
+        PlanDraftItem cloneReadyEn = item("完成 sport-test 仓库 clone 与执行者分支就位", "只读准备", null);
+        PlanDraftItem evidence = item("交付取证说明：分支与 commit sha", "只读取证", List.of(1, 2));
+
+        List<PlanDraftItem> out = PlannerDecomposeAsyncServiceImpl.filterExternalExecutorDrafts(
+                new ArrayList<>(List.of(recon, cloneReady, cloneReadyEn, write, verify, evidence)), true);
+
+        assertThat(out).hasSize(1);
+        assertThat(out.get(0).getTitle()).contains("新增");
+    }
+
+    @Test
     @DisplayName("GT-8 守卫：正向写入 /workspace/repo 改写；负向「不要写」保持原样")
     void rewritesPositivePlatformPathButKeepsNegativeHint() {
         String positive = "在 /workspace/repo 新增 gt8-probe.txt，并执行 test -f gt8-probe.txt。";

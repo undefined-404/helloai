@@ -3,6 +3,7 @@ package com.helloai.api.controller;
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.helloai.api.dto.admin.ConfigBatchRequest;
 import com.helloai.common.base.R;
+import com.helloai.core.agent.runtime.git.GitCredentialProbeService;
 import com.helloai.core.agent.runtime.git.GitRepoConfigStore;
 import com.helloai.core.planner.search.WebSearchCredentialKeyStore;
 import com.helloai.core.planner.service.WebSearchService;
@@ -30,6 +31,7 @@ public class AdminConfigController {
     private final WebSearchCredentialKeyStore webSearchCredentialKeyStore;
     private final WebSearchService webSearchService;
     private final GitRepoConfigStore gitRepoConfigStore;
+    private final GitCredentialProbeService gitCredentialProbeService;
 
     /**
      * 获取所有配置
@@ -135,6 +137,25 @@ public class AdminConfigController {
     @PostMapping("/verifyWebSearchApiKey")
     public R<Map<String, Object>> verifyWebSearchApiKey() {
         return R.ok(webSearchService.verifyApiKey());
+    }
+
+    /**
+     * 验证 Git 仓库连通性与凭证可用性（设置页「测试连接」）。
+     *
+     * <p>沿用 {@link #verifyWebSearchApiKey()} 的范式：失败不抛异常，返回
+     * {@code success / errorKind / message / elapsedMs}，前端直接展示。
+     * 本地预检（白名单 / https / host 匹配）不产生网络请求；通过后才做一次
+     * 带超时的 {@code ls-remote}（不 clone、不落盘）。</p>
+     *
+     * <p><b>为什么不在 confirmPlan 里同步预检</b>：`GT-7` 要求确认路径同步零网络 IO；
+     * 确认前的提示应由前端先调本接口完成。</p>
+     */
+    @SaCheckPermission("config:edit")
+    @PostMapping("/gitCredential/verify")
+    public R<Map<String, Object>> verifyGitCredential(
+            @RequestBody(required = false) Map<String, String> body) {
+        String repoUrl = body == null ? null : body.get("repoUrl");
+        return R.ok(gitCredentialProbeService.probe(repoUrl));
     }
 
     /**

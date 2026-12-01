@@ -64,9 +64,10 @@ class GitRemoteBranchPreparerTest {
     @Test
     @DisplayName("成功且带 sha ⇒ 写 ready、清意图、失败计数归零")
     void successWithShaWritesReady() {
-        when(boundarySyncService.ensureRemoteTaskBranch(TASK_ID, null))
+        when(boundarySyncService.ensureRemoteTaskBranch(eq(TASK_ID), isNull(),
+                org.mockito.ArgumentMatchers.any()))
                 .thenReturn(new GitRemoteGateway.CreateBranchResult(
-                        GitRemoteGateway.CreateBranchStatus.CREATED, "abc1234", "ok"));
+                        GitRemoteGateway.CreateBranchStatus.CREATED, "abc1234", "ok", null));
 
         assertThat(preparer.prepareOne(TASK_ID)).isTrue();
 
@@ -80,9 +81,10 @@ class GitRemoteBranchPreparerTest {
     @Test
     @DisplayName("★成功但 sha 为空 ⇒ 不写 ready、不清意图、失败计数 +1")
     void successWithoutShaFallsBackToFailure() {
-        when(boundarySyncService.ensureRemoteTaskBranch(TASK_ID, null))
+        when(boundarySyncService.ensureRemoteTaskBranch(eq(TASK_ID), isNull(),
+                org.mockito.ArgumentMatchers.any()))
                 .thenReturn(new GitRemoteGateway.CreateBranchResult(
-                        GitRemoteGateway.CreateBranchStatus.CREATED, "  ", "ok"));
+                        GitRemoteGateway.CreateBranchStatus.CREATED, "  ", "ok", null));
 
         assertThat(preparer.prepareOne(TASK_ID)).isFalse();
 
@@ -96,9 +98,10 @@ class GitRemoteBranchPreparerTest {
     @Test
     @DisplayName("失败 ⇒ 不写 ready、失败计数 +1、意图保留")
     void failureIncrementsAndKeepsIntent() {
-        when(boundarySyncService.ensureRemoteTaskBranch(TASK_ID, null))
+        when(boundarySyncService.ensureRemoteTaskBranch(eq(TASK_ID), isNull(),
+                org.mockito.ArgumentMatchers.any()))
                 .thenReturn(new GitRemoteGateway.CreateBranchResult(
-                        GitRemoteGateway.CreateBranchStatus.FAILED, null, "connection refused"));
+                        GitRemoteGateway.CreateBranchStatus.FAILED, null, "connection refused", null));
 
         assertThat(preparer.prepareOne(TASK_ID)).isFalse();
 
@@ -111,6 +114,43 @@ class GitRemoteBranchPreparerTest {
     }
 
     @Test
+    @DisplayName("★认证失败（不自愈）⇒ 一次即达阈值 3，并落 lastError 供排障")
+    void authFailureTripsThresholdImmediately() {
+        when(boundarySyncService.ensureRemoteTaskBranch(eq(TASK_ID), isNull(),
+                org.mockito.ArgumentMatchers.any()))
+                .thenReturn(GitRemoteGateway.CreateBranchResult.of(
+                        GitRemoteGateway.CreateBranchStatus.FAILED,
+                        "fetch 失败（凭证问题）: not authorized",
+                        GitTransportErrors.Kind.AUTH_FAILED));
+
+        assertThat(preparer.prepareOne(TASK_ID)).isFalse();
+
+        // 当前失败计数 1：认证类不累计到 2，直接抬到阈值（不再白等两轮 30s）
+        assertThat(lastPatch).containsEntry(GitRemoteBranchIntent.KEY_FAILURES,
+                GitRemoteBranchIntent.CONFIG_FAILURE_THRESHOLD);
+        assertThat(lastPatch).containsKey(GitRemoteBranchIntent.KEY_LAST_ERROR);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> lastError = (Map<String, Object>) lastPatch.get(GitRemoteBranchIntent.KEY_LAST_ERROR);
+        assertThat(lastError).containsEntry("kind", "AUTH_FAILED");
+    }
+
+    @Test
+    @DisplayName("网络类失败仍按 3 次阈值：先 +1 等自愈（Argo 同口径）")
+    void networkFailureKeepsIncrementalThreshold() {
+        when(boundarySyncService.ensureRemoteTaskBranch(eq(TASK_ID), isNull(),
+                org.mockito.ArgumentMatchers.any()))
+                .thenReturn(GitRemoteGateway.CreateBranchResult.of(
+                        GitRemoteGateway.CreateBranchStatus.FAILED,
+                        "fetch 失败: connection refused",
+                        GitTransportErrors.Kind.NETWORK));
+
+        assertThat(preparer.prepareOne(TASK_ID)).isFalse();
+
+        assertThat(lastPatch).containsEntry(GitRemoteBranchIntent.KEY_FAILURES, 2);
+        assertThat(lastPatch).containsKey(GitRemoteBranchIntent.KEY_LAST_ERROR);
+    }
+
+    @Test
     @DisplayName("意图已被消费 ⇒ 不调远端、不写账（幂等）")
     void consumedIntentIsNoOp() {
         Map<String, Object> consumed = new HashMap<>();
@@ -119,7 +159,8 @@ class GitRemoteBranchPreparerTest {
 
         assertThat(preparer.prepareOne(TASK_ID)).isTrue();
 
-        verify(boundarySyncService, never()).ensureRemoteTaskBranch(TASK_ID, null);
+        verify(boundarySyncService, never()).ensureRemoteTaskBranch(eq(TASK_ID), isNull(),
+                org.mockito.ArgumentMatchers.any());
         verify(contextPort, never()).patchContext(eq(TASK_ID), anyMap());
     }
 }

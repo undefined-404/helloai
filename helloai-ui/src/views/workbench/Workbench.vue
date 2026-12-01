@@ -88,12 +88,36 @@
         </div>
 
         <div v-else class="wb-thread">
+          <div v-if="convertMode" class="wb-convert-hint">
+            <span class="wb-convert-hint-left">
+              <el-icon><Tickets /></el-icon>
+              <span>多选模式：勾选左侧消息，可把多轮对话合并为一条任务</span>
+            </span>
+            <button class="wb-convert-hint-exit" type="button" @click="cancelConvert">
+              退出多选
+              <el-icon><ArrowUp /></el-icon>
+            </button>
+          </div>
           <article
             v-for="(row, ri) in renderMessages"
             :key="String(row.msg.id)"
             class="wb-msg"
             :class="row.msg.role === 'user' ? 'is-user' : 'is-assistant'"
           >
+            <span v-if="convertMode" class="wb-msg-check">
+              <span
+                class="wb-check"
+                :class="{ 'is-checked': isConvertSelected(row.msg) }"
+                role="checkbox"
+                :aria-checked="isConvertSelected(row.msg)"
+                @click="onConvertCheckboxChange(row.msg, !isConvertSelected(row.msg))"
+              >
+                <svg v-if="isConvertSelected(row.msg)" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                  <path d="M1.6 5.2 3.9 7.5 8.4 2.5" fill="none" stroke="#FFFFFF" stroke-width="1.8"
+                        stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </span>
+            </span>
             <span v-if="row.msg.role === 'assistant'" class="wb-msg-avatar">
               <el-icon><MagicStick /></el-icon>
             </span>
@@ -196,7 +220,32 @@
 
       <!-- 输入区 -->
       <div class="wb-composer-wrap">
-        <div class="wb-composer">
+        <!-- G-059：多选操作栏（与输入框同宽，输入框上方） -->
+        <div v-if="convertMode" class="wb-convert-bar">
+          <div class="wb-cv-left">
+            <span class="wb-cv-icon"><el-icon><Tickets /></el-icon></span>
+            <div class="wb-cv-text">
+              <div class="wb-cv-line">
+                <span class="muted">已选</span>
+                <span class="count">{{ convertSelectedIds.length }}</span>
+                <span class="muted">条消息</span>
+                <span class="tag"><el-icon><CircleCheckFilled /></el-icon>合并为 1 个任务</span>
+              </div>
+              <div class="wb-cv-sub">多轮对话会合并为一条任务描述，派发给空闲 Agent</div>
+            </div>
+          </div>
+          <div class="wb-cv-actions">
+            <button class="wb-cv-btn ghost" type="button" :disabled="convertMessageList.length === 0 || convertAllSelected" @click="convertSelectAll">全选</button>
+            <button class="wb-cv-btn plain" type="button" :disabled="convertSelectionEmpty" @click="convertClearAll">取消全选</button>
+            <span class="wb-cv-divider"></span>
+            <button class="wb-cv-btn outline" type="button" @click="cancelConvert">取消</button>
+            <button class="wb-cv-btn primary" type="button"
+                    :disabled="convertSelectionEmpty || convertSubmitting" @click="confirmConvert">
+              <el-icon><TopRight /></el-icon>转为任务
+            </button>
+          </div>
+        </div>
+        <div class="wb-composer" :class="{ 'is-convert-disabled': convertMode }">
           <!-- 技能 / 附件 胶囊条（选技能只挂载不发送；附件上传后即时可见）
                ATT-3：附件胶囊可点击切换「本轮是否参与」，与需求对话页同一份判定 -->
           <div v-if="chips.length" class="wb-chips">
@@ -714,6 +763,7 @@
 
       </div>
     </aside>
+
   </div>
 </template>
 
@@ -1695,13 +1745,55 @@ async function copyMessage(m: RequirementMessage) {
   }
 }
 
+// ── G-059：工作台「转任务」消息勾选（默认不选；全选/取消全选互斥置灰）──────────
+const convertMode = ref(false)
+const convertForkedMessageId = ref<LongId | null>(null)
+const convertSelectedIds = ref<string[]>([])
+const convertSubmitting = ref(false)
+const convertMessageList = computed<RequirementMessage[]>(() => messages.value)
+const convertSelectionEmpty = computed(() => convertSelectedIds.value.length === 0)
+const convertAllSelected = computed(() => convertMessageList.value.length > 0
+  && convertMessageList.value.every((x) => convertSelectedIds.value.includes(String(x.id))))
+const convertMessagePreview = (m: RequirementMessage) => {
+  const text = (m.content ?? '').replace(/\s+/g, ' ').trim()
+  return text.length <= 120 ? text : `${text.slice(0, 120)}…`
+}
+const isConvertSelected = (m: RequirementMessage) => convertSelectedIds.value.includes(String(m.id))
+const onConvertCheckboxChange = (m: RequirementMessage, value: unknown) => {
+  const id = String(m.id)
+  const set = new Set(convertSelectedIds.value)
+  if (value) set.add(id); else set.delete(id)
+  convertSelectedIds.value = [...set]
+}
+const convertSelectAll = () => {
+  convertSelectedIds.value = convertMessageList.value.map((x) => String(x.id))
+}
+const convertClearAll = () => {
+  convertSelectedIds.value = []
+}
 async function toTask(m: RequirementMessage) {
   if (activeId.value == null) return
+  // 微信式行内勾选：进入选择模式（消息左侧出现 checkbox），确认时再创建需求会话
+  convertForkedMessageId.value = m.id
+  convertSelectedIds.value = []
+  convertMode.value = true
+}
+function cancelConvert() {
+  convertMode.value = false
+  convertSelectedIds.value = []
+}
+async function confirmConvert() {
+  if (activeId.value == null || convertSubmitting.value || convertSelectionEmpty.value) return
+  convertSubmitting.value = true
   try {
-    const newId = await clarifyApi.assistantCreateTaskFromContext(activeId.value, m.id)
+    const newId = await clarifyApi.assistantCreateTaskFromContext(
+      activeId.value, convertForkedMessageId.value, convertSelectedIds.value)
+    convertMode.value = false
     router.push({ path: '/requirement-chat', query: { id: newId } })
   } catch {
     // 拦截器已统一弹错
+  } finally {
+    convertSubmitting.value = false
   }
 }
 
@@ -3581,4 +3673,122 @@ html.dark .wb-page {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+.convert-select { display: flex; flex-direction: column; gap: 12px; }
+.convert-select-toolbar { display: flex; align-items: center; justify-content: space-between; color: var(--el-text-color-secondary); font-size: 13px; }
+.convert-select-actions { display: flex; gap: 8px; }
+.convert-select-list { max-height: 320px; overflow-y: auto; border: 1px solid var(--el-border-color-lighter); border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.convert-select-item { display: flex; align-items: flex-start; gap: 8px; padding: 6px 4px; border-radius: 4px; cursor: pointer; }
+.convert-select-item:hover { background: var(--el-fill-color-light); }
+.convert-select-item .role { flex: 0 0 auto; font-size: 12px; color: var(--el-text-color-secondary); line-height: 20px; }
+.convert-select-item .text { font-size: 13px; line-height: 20px; word-break: break-all; }
+
+/* Calicat 设计稿（file 2092105334468685824 / node e55-2 + e15-2）*/
+.wb-convert-hint {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 15px;
+  margin-bottom: 8px;
+  background: #F5F2FF;
+  border-radius: 12px;
+}
+.wb-convert-hint-left { display: flex; align-items: center; gap: 8px; color: #6D4AFF; font-size: 11.5px; }
+.wb-convert-hint-left .el-icon { font-size: 14px; color: #7C5CFC; }
+.wb-convert-hint-exit {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 0; border: none; background: transparent;
+  color: #8A8798; font-size: 11px; cursor: pointer;
+}
+.wb-convert-hint-exit:hover { color: #6D4AFF; }
+.wb-convert-hint-exit .el-icon { font-size: 13px; color: #B0ADC0; }
+
+.wb-convert-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 17px;
+  margin: 0 0 10px;
+  background: #FFFFFF;
+  border: 1px solid #EDE9FD;
+  border-radius: 16px;
+  box-shadow: 0 10px 28px rgba(124, 92, 252, 0.1);
+}
+.wb-cv-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.wb-cv-icon {
+  width: 32px; height: 32px; flex: 0 0 auto;
+  display: flex; align-items: center; justify-content: center;
+  background: #F5F2FF; border-radius: 10px; color: #7C5CFC; font-size: 16px;
+}
+.wb-cv-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.wb-cv-line { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #8A8798; }
+.wb-cv-line .count { font-size: 14px; font-weight: 700; color: #6D4AFF; line-height: 1.29; }
+.wb-cv-line .tag {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 18px; padding: 0 6px; margin-left: 4px;
+  background: #F5F2FF; border-radius: 5px;
+  color: #6D4AFF; font-size: 10px; font-weight: 500;
+}
+.wb-cv-line .tag .el-icon { font-size: 10px; color: #7C5CFC; }
+.wb-cv-sub { font-size: 11px; color: #A8A5B8; line-height: 1.36; }
+.wb-cv-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.wb-cv-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  cursor: pointer; font-family: inherit;
+}
+.wb-cv-btn:disabled { cursor: not-allowed; }
+.wb-cv-btn.ghost {
+  height: 28px; padding: 0 10px; border: none; border-radius: 8px;
+  background: #F7F6FB; color: #5A5768; font-size: 11.5px;
+}
+.wb-cv-btn.ghost:disabled { color: #B0ADC0; }
+.wb-cv-btn.plain {
+  height: 28px; padding: 0 10px; border: none; background: transparent;
+  color: #5A5768; font-size: 11.5px;
+}
+.wb-cv-btn.plain:disabled { color: #B0ADC0; }
+.wb-cv-divider { width: 1px; height: 20px; background: #EEEDF4; margin: 0 4px; }
+.wb-cv-btn.outline {
+  height: 32px; padding: 1px 15px; border: 1px solid #EEEDF4; border-radius: 10px;
+  background: #FFFFFF; color: #5A5768; font-size: 12px;
+}
+.wb-cv-btn.outline:hover { border-color: #D9D3F7; }
+.wb-cv-btn.primary {
+  height: 32px; padding: 0 16px; border: none; border-radius: 10px;
+  background: #7C5CFC; color: #FFFFFF; font-size: 12px; font-weight: 600;
+  box-shadow: 0 6px 16px rgba(124, 92, 252, 0.28);
+}
+.wb-cv-btn.primary .el-icon { font-size: 13px; }
+.wb-cv-btn.primary:disabled { background: #C9BDFB; box-shadow: none; }
+.wb-composer.is-convert-disabled { pointer-events: none; opacity: 0.55; }
+.wb-msg-check {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-start;
+  padding-top: 0;
+  /* 与消息行/气泡顶线平齐；气泡自身 padding 会形成视觉内缩，这里不再额外下移 */
+  margin-top: 1px;
+}
+.wb-msg.is-user .wb-msg-check { margin-right: auto; }
+.wb-check {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #FFFFFF;
+  border: 1px solid #E5E1F2;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.wb-check:hover { border-color: #C9BDFB; }
+.wb-check.is-checked { background: #7C5CFC; border-color: #7C5CFC; }
+.wb-check svg { display: block; }
 </style>

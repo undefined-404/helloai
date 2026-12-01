@@ -250,6 +250,10 @@ export const paths = {
     list: '/requirement-conversations',
     detail: (id: string | number) => `/requirement-conversations/getById/${enc(id)}`,
     finalize: (id: string | number) => `/requirement-conversations/finalizeById/${enc(id)}`,
+    gitIntent: (id: string | number) => `/requirement-conversations/gitIntentById/${enc(id)}`,
+    gitPreflight: (id: string | number) => `/requirement-conversations/gitPreflightById/${enc(id)}`,
+    gitIntentDecision: (id: string | number) => `/requirement-conversations/gitIntentDecisionById/${enc(id)}`,
+    gitCredentialBind: (id: string | number) => `/requirement-conversations/gitCredentialBindById/${enc(id)}`,
     regenerate: (id: string | number) => `/requirement-conversations/regenerateById/${enc(id)}`,
     abandon: (id: string | number) => `/requirement-conversations/abandonById/${enc(id)}`,
     deleteById: (id: string | number) => `/requirement-conversations/deleteById/${enc(id)}`

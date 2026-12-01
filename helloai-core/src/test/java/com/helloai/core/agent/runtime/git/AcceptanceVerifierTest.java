@@ -46,6 +46,27 @@ class AcceptanceVerifierTest {
         return new AcceptanceVerifier(sandbox, properties);
     }
 
+    @Nested
+    @DisplayName("verifiesCode：取回外部执行者分支的判据")
+    class VerifiesCode {
+
+        @Test
+        @DisplayName("★python3 -c 脚本断言属于代码验证（此前漏判让 review 跳过取回、合并了旧基线）")
+        void python3ScriptIsCodeVerification() {
+            AcceptanceCommand cmd = new AcceptanceCommand(
+                    "python3 -c 'open(\"gt9-preflight-probe.txt\", encoding=\"utf-8\").read()'",
+                    null, null, null, null);
+            assertThat(cmd.verifiesCode()).isTrue();
+        }
+
+        @Test
+        @DisplayName("纯 git 命令仍视为勘察，不触发取回等待")
+        void pureGitCommandIsNotCodeVerification() {
+            AcceptanceCommand cmd = new AcceptanceCommand("git rev-parse HEAD", null, null, null, null);
+            assertThat(cmd.verifiesCode()).isFalse();
+        }
+    }
+
     // ---------------------------------------------------------------- AcceptanceCommand 解析
 
     @Nested

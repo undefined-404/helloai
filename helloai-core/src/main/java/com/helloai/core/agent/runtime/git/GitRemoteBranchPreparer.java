@@ -59,15 +59,27 @@ public class GitRemoteBranchPreparer {
     private final GitTaskContextPort gitTaskContextPort;
     private final GitBoundarySyncService boundarySyncService;
     private final TaskTimelinePort taskTimelinePort;
+    private final GitCredentialBindingService gitCredentialBindingService;
 
+    /** 测试 / 无绑定场景的兼容构造（不解析会话级凭证）。 */
     public GitRemoteBranchPreparer(GitProperties gitProperties,
                                    GitTaskContextPort gitTaskContextPort,
                                    GitBoundarySyncService boundarySyncService,
                                    TaskTimelinePort taskTimelinePort) {
+        this(gitProperties, gitTaskContextPort, boundarySyncService, taskTimelinePort, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public GitRemoteBranchPreparer(GitProperties gitProperties,
+                                   GitTaskContextPort gitTaskContextPort,
+                                   GitBoundarySyncService boundarySyncService,
+                                   TaskTimelinePort taskTimelinePort,
+                                   GitCredentialBindingService gitCredentialBindingService) {
         this.gitProperties = gitProperties;
         this.gitTaskContextPort = gitTaskContextPort;
         this.boundarySyncService = boundarySyncService;
         this.taskTimelinePort = taskTimelinePort;
+        this.gitCredentialBindingService = gitCredentialBindingService;
     }
 
     /** 单轮统计。 */
@@ -133,7 +145,8 @@ public class GitRemoteBranchPreparer {
         //   失败原因会进时间线（这正是要的：不静默）。
         String baseSha = RepoDeclaration.fromContext(context).baseSha();
         GitRemoteGateway.CreateBranchResult result =
-                boundarySyncService.ensureRemoteTaskBranch(taskId, baseSha);
+                boundarySyncService.ensureRemoteTaskBranch(taskId, baseSha,
+                        boundProvider(context, taskId));
         Map<String, Object> patch = new HashMap<>();
         // ★「成功」必须同时有 sha：KEY_READY 的值就是派发前置的解密后判据，写进空值等于
         //   把「已就绪」记成 null——下一轮仍判未就绪，但本轮会误清意图（不再重扫），
@@ -156,22 +169,39 @@ public class GitRemoteBranchPreparer {
             return true;
         }
 
-        int failures = GitRemoteBranchIntent.failures(context) + 1;
-        patch.put(GitRemoteBranchIntent.KEY_FAILURES, failures);
-        // 意图**保留**：瞬时失败要靠下一轮重试自愈；配置类失败也保留，让计数继续累加，
-        // 派发前置据 exhausted() 转阻塞（而不是在这里把任务判死）
-        applyPatch(taskId, patch);
         String reason = result.ok()
                 ? "远端返回成功但未给出分支 sha（记账无法成立，按失败重试）"
                 : reasonOf(result);
+        // 归因：认证 / 仓库不存在 / host 不匹配这类不会自愈，一次即达阈值（别再白等 90s）；
+        // 网络类仍按 3 次阈值，给远端抖动留自愈窗口（与 Argo 只对瞬态错误重试同口径）。
+        GitTransportErrors.Kind kind = result.ok() ? null : result.kind();
+        boolean nonSelfHealing = kind != null && kind.nonSelfHealing();
+        int failures = nonSelfHealing
+                ? Math.max(GitRemoteBranchIntent.failures(context) + 1,
+                        GitRemoteBranchIntent.CONFIG_FAILURE_THRESHOLD)
+                : GitRemoteBranchIntent.failures(context) + 1;
+        patch.put(GitRemoteBranchIntent.KEY_FAILURES, failures);
+        if (kind != null) {
+            patch.put(GitRemoteBranchIntent.KEY_LAST_ERROR, Map.of(
+                    "kind", kind.name(),
+                    "message", reason,
+                    "at", OffsetDateTime.now().toString()));
+        }
+        // 意图**保留**：瞬时失败要靠下一轮重试自愈；配置类失败也保留，让计数继续累加，
+        // 派发前置据 exhausted() 转阻塞（而不是在这里把任务判死）
+        applyPatch(taskId, patch);
+        String blockedAction = failures >= GitRemoteBranchIntent.CONFIG_FAILURE_THRESHOLD
+                ? (nonSelfHealing
+                        ? actionOf(kind)
+                        : "连续失败已达阈值：外部执行者派发将被阻塞；请核对远端可达性、凭证明文与基线 sha")
+                : "等下一轮重试（尚未达阈值）";
         recordEvent(taskId, TimelineEventCode.GIT_REMOTE_BRANCH_PREPARE_FAILED, Map.of(
                 "branch", BranchNaming.task(taskId),
                 "status", result.status().name(),
                 "reason", reason,
+                "errorKind", kind == null ? "" : kind.name(),
                 "failures", failures,
-                "action", failures >= GitRemoteBranchIntent.CONFIG_FAILURE_THRESHOLD
-                        ? "连续失败已达阈值：外部执行者派发将被阻塞；请核对远端可达性 / 凭证明文是否注入 / 基线 sha 是否可达"
-                        : "等下一轮重试（尚未达阈值）"));
+                "action", blockedAction));
         // ★占位符顺序必须与参数顺序逐字对应：此前写成「（第 {} 次）: taskId={}」而参数是
         //   (taskId, failures, ...)，于是日志把 taskId 印进「第 N 次」、把失败计数印进
         //   「taskId=」，读者看到「第 2126884607122427905 次」还以为是计数器溢出了。
@@ -190,12 +220,54 @@ public class GitRemoteBranchPreparer {
      * 原始 {@code message} 已经区分了它们，这里只是把它抬到时间线的 {@code reason} 字段，
      * 让处置人不必点开日志。</p>
      */
+    /** `G-060`：任务来源会话绑定了该仓库的凭据时，用绑定的 token 建分支（否则回落全局）。 */
+    private org.eclipse.jgit.transport.CredentialsProvider boundProvider(
+            java.util.Map<String, Object> context, Long taskId) {
+        if (gitCredentialBindingService == null) {
+            return null;
+        }
+        try {
+            String repoUrl = RepoDeclaration.fromContext(context).repoUrl();
+            Object rawConversationId = context.get("conversationId");
+            if (repoUrl == null || rawConversationId == null) {
+                return null;
+            }
+            Long conversationId = rawConversationId instanceof Number number
+                    ? number.longValue() : Long.valueOf(String.valueOf(rawConversationId));
+            GitCredentialBindingService.Bound bound =
+                    gitCredentialBindingService.resolve(conversationId, null, repoUrl);
+            if (bound == null) {
+                return null;
+            }
+            String username = bound.username() == null || bound.username().isBlank()
+                    ? "oauth2" : bound.username().trim();
+            return new org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider(
+                    username, bound.token());
+        } catch (Exception e) {
+            log.warn("解析会话级 Git 凭证失败（按全局处理）: taskId={}, err={}", taskId, e.getMessage());
+            return null;
+        }
+    }
+
     private static String reasonOf(GitRemoteGateway.CreateBranchResult result) {
         String message = result.message() == null ? "" : result.message();
         if (result.status() == GitRemoteGateway.CreateBranchStatus.REJECTED_DIVERGED) {
             return "远端已有同名任务分支但指向别的提交（分叉），平台不覆盖: " + message;
         }
         return message.isEmpty() ? result.status().name() : message;
+    }
+
+    /** 按归因给处置动作（对操作者直接可执行，而不是泛泛的「检查配置」）。 */
+    private static String actionOf(GitTransportErrors.Kind kind) {
+        return switch (kind) {
+            case AUTH_FAILED -> "认证失败（重试不会自愈）：请到系统设置页检查 Git token 是否过期 / 无该仓库权限，"
+                    + "Gitee 的用户名是否为真实账号";
+            case REPO_NOT_FOUND -> "仓库不存在或当前账号无权限（私有库常回 404）：核对仓库地址与授权";
+            case HOST_MISMATCH -> "已配令牌但 host 与仓库不匹配：检查设置页的 host 配置";
+            case NOT_ALLOWED -> "仓库不在白名单内：先把该仓库加入设置页白名单";
+            case NETWORK -> "出站网络异常：检查平台到该 host 的 DNS 与连通性";
+            default -> "未能归因；请结合 lastError.message 与平台日志排查";
+        };
     }
 
     private void applyPatch(Long taskId, Map<String, Object> patch) {

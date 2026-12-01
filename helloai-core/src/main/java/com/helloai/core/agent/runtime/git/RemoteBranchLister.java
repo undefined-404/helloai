@@ -27,6 +27,17 @@ public interface RemoteBranchLister {
     Set<String> listBranchNames(String remoteUrl) throws RemoteListException;
 
     /**
+     * 带显式凭据覆盖的分支列表（`G-060` 会话级/用户凭据用）。
+     *
+     * <p>默认实现忽略覆盖、走原通道（假实现/无网络实现不需要感知凭据）。</p>
+     */
+    default Set<String> listBranchNames(String remoteUrl,
+                                        org.eclipse.jgit.transport.CredentialsProvider override)
+            throws RemoteListException {
+        return listBranchNames(remoteUrl);
+    }
+
+    /**
      * 远端列表不可用。
      *
      * <p><b>为什么是异常而不是「当作空集」</b>：当作空集意味着序号可能重号，而重号会静默覆盖

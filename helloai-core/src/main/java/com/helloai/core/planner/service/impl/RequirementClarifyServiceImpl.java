@@ -245,6 +245,11 @@ public class RequirementClarifyServiceImpl implements RequirementClarifyService 
         return finalizeService.finalize(conversationId);
     }
 
+    @Override
+    public TaskView finalize(Long conversationId, List<Long> selectedMessageIds) {
+        return finalizeService.finalize(conversationId, selectedMessageIds);
+    }
+
     /**
      * 重新生成任务：会话已 FINALIZED 且原任务已被删除时，复用会话终稿重建 PENDING Task，
      * 回填新的 task_id（会话保持 FINALIZED）。

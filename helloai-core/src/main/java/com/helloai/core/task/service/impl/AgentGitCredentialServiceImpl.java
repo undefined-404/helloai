@@ -8,6 +8,8 @@ import com.helloai.common.constant.TimelineEventCode;
 import com.helloai.core.agent.port.AgentProfileSnapshot;
 import com.helloai.core.agent.runtime.git.GitDispatchPayload;
 import com.helloai.core.agent.runtime.git.GitRepoConfigStore;
+import com.helloai.core.task.service.TaskService;
+import com.helloai.core.agent.runtime.git.GitCredentialBindingService;
 import com.helloai.core.agent.service.AgentService;
 import com.helloai.core.task.port.SubTaskView;
 import com.helloai.core.task.service.AgentGitCredentialService;
@@ -48,6 +50,8 @@ public class AgentGitCredentialServiceImpl implements AgentGitCredentialService 
     private final SubTaskService subTaskService;
     private final AgentService agentService;
     private final GitRepoConfigStore gitRepoConfigStore;
+    private final GitCredentialBindingService gitCredentialBindingService;
+    private final TaskService taskService;
     private final GitProperties gitProperties;
     private final TaskTimelineService taskTimelineService;
 
@@ -75,14 +79,23 @@ public class AgentGitCredentialServiceImpl implements AgentGitCredentialService 
             throw new BizException(400, "子任务尚未完成 git 派发（context.gitDispatch 缺失或残缺），"
                     + "无可签发的仓库 / 分支");
         }
-        if (!gitRepoConfigStore.isAllowed(payload.repoUrl())) {
-            throw new BizException(403, "仓库不在白名单（系统设置页 git.allowed.repositories）: "
-                    + payload.repoUrl());
-        }
-        GitRepoConfigStore.Credential credential = gitRepoConfigStore.resolveCredential(payload.repoUrl());
-        if (credential == null) {
-            throw new BizException(400, "平台尚未配置该仓库的 Git 凭证（系统设置页 / "
-                    + "PUT /api/admin/config/gitCredential），无法签发");
+        // G-060：优先用会话绑定的用户自带凭据（工作台转任务时提供），未命中才回落平台设置页
+        Long conversationId = conversationIdOf(subTask.taskId());
+        GitCredentialBindingService.Bound bound =
+                gitCredentialBindingService.resolve(conversationId, null, payload.repoUrl());
+        GitRepoConfigStore.Credential credential;
+        if (bound != null) {
+            credential = new GitRepoConfigStore.Credential(bound.username(), bound.token());
+        } else {
+            if (!gitRepoConfigStore.isAllowed(payload.repoUrl())) {
+                throw new BizException(403, "仓库不在白名单（系统设置页 git.allowed.repositories）: "
+                        + payload.repoUrl());
+            }
+            credential = gitRepoConfigStore.resolveCredential(payload.repoUrl());
+            if (credential == null) {
+                throw new BizException(400, "该仓库既没有会话级凭证，平台也未配置（系统设置页 / "
+                        + "PUT /api/admin/config/gitCredential），无法签发");
+            }
         }
         OffsetDateTime expiresAt = OffsetDateTime.now()
                 .plusMinutes(Math.max(1, gitProperties.getCredentialTtlMinutes()));
@@ -91,6 +104,24 @@ public class AgentGitCredentialServiceImpl implements AgentGitCredentialService 
                 agentId, subTaskId, payload.repoUrl(), payload.branchName(), expiresAt);
         return new IssuedCredential(payload.repoUrl(), payload.branchName(),
                 credential.username(), credential.token(), expiresAt);
+    }
+
+    /** 任务上下文里的来源会话 id（G-060：会话级凭证按它解析）。 */
+    private Long conversationIdOf(Long taskId) {
+        if (taskId == null) {
+            return null;
+        }
+        try {
+            var task = taskService.getView(taskId);
+            Object raw = task == null || task.context() == null ? null : task.context().get("conversationId");
+            if (raw instanceof Number number) {
+                return number.longValue();
+            }
+            return raw == null ? null : Long.valueOf(String.valueOf(raw));
+        } catch (Exception e) {
+            log.warn("读取任务来源会话失败（按无会话凭证处理）: taskId={}, err={}", taskId, e.getMessage());
+            return null;
+        }
     }
 
     /** 审计只记「谁、对哪个子任务、哪个仓库 / 分支、何时过期」；令牌与用户名不进事件。 */

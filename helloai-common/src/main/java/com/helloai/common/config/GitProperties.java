@@ -65,6 +65,15 @@ public class GitProperties {
     private int credentialTtlMinutes = 15;
 
     /**
+     * 凭证预检（设置页「测试连接」）的单次 {@code ls-remote} 超时（秒）。默认 10。
+     *
+     * <p><b>为什么单独一个值</b>：预检是管理员点按的即时动作，不能让一个卡死的远端
+     * 把 HTTP 线程占住；而建分支 / fetch 的耗时口径不同（有补偿任务、可续轮），
+     * 不能共用。参照 Argo CD 的 {@code ARGOCD_GIT_REQUEST_TIMEOUT}（默认 15s）取更紧的 10s。</p>
+     */
+    private int probeTimeoutSeconds = 10;
+
+    /**
      * 平台代 commit 使用的作者名（`GT-4`）。
      *
      * <p><b>它<b>不</b>表示「谁改的代码」</b>：执行者身份写在 commit trailer {@code Agent-Id} 里

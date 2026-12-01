@@ -48,6 +48,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 import reactor.core.publisher.Flux;
 
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -310,12 +313,26 @@ public class AssistantChatServiceImpl implements AssistantChatService {
     }
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
     public Long createTaskFromContext(Long conversationId, Long forkedFromMessageId) {
+        return createTaskFromContext(conversationId, forkedFromMessageId, null);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public Long createTaskFromContext(Long conversationId, Long forkedFromMessageId,
+                                      List<Long> selectedMessageIds) {
         Long userId = requireUser();
         RequirementConversation source = requireAssistantConversation(conversationId, userId);
         List<RequirementMessage> messages = messageService.listByConversation(conversationId);
-        String seed = buildSeed(messages);
+        String seed;
+        List<Long> forkedMessageIds = null;
+        if (selectedMessageIds == null) {
+            seed = buildSeed(messages);
+        } else {
+            List<RequirementMessage> picked = selectMessagesForSeed(messages, selectedMessageIds);
+            seed = buildSeedFromSelected(picked);
+            forkedMessageIds = picked.stream().map(RequirementMessage::getId).toList();
+        }
         String title = "从助理对话创建：" + (source.getTitle() == null ? "" : source.getTitle());
         RequirementConversation target = new RequirementConversation();
         target.setTitle(title.length() <= TITLE_LIMIT ? title : title.substring(0, TITLE_LIMIT));
@@ -327,6 +344,8 @@ public class AssistantChatServiceImpl implements AssistantChatService {
         target.setOwnerId(userId);
         target.setParentConversationId(conversationId);
         target.setForkedFromMessageId(forkedFromMessageId);
+        // G-059：勾选集合落新会话，终稿建任务时搬运到 task.context.sourceMessageIds
+        target.setForkedMessageIds(forkedMessageIds == null ? List.of() : forkedMessageIds);
         conversationService.save(target);
         messageService.addMessage(target.getId(), ROLE_USER, seed);
         log.info("从助理对话创建需求会话: sourceId={}, targetId={}, forkedFromMessageId={}",
@@ -779,6 +798,45 @@ public class AssistantChatServiceImpl implements AssistantChatService {
             throw new BizException(401, "未登录");
         }
         return userId;
+    }
+
+    /**
+     * 工作台「转任务」的消息勾选：空 / 未知 id 直接 400（比生成一份缺少所选内容的需求更糟——
+     * 用户以为带上了，实际没有）。返回按会话顺序（seq 升序）排列的选中消息。
+     */
+    static List<RequirementMessage> selectMessagesForSeed(List<RequirementMessage> messages,
+                                                                  List<Long> selectedMessageIds) {
+        if (selectedMessageIds.isEmpty()) {
+            throw new BizException("至少选择一条助理对话消息后再转任务");
+        }
+        Set<Long> existing = new HashSet<>();
+        for (RequirementMessage message : messages) {
+            existing.add(message.getId());
+        }
+        Set<Long> wanted = new LinkedHashSet<>();
+        for (Long id : selectedMessageIds) {
+            if (id == null || !existing.contains(id)) {
+                throw new BizException("选中的消息不属于当前助理会话: messageId=" + id);
+            }
+            wanted.add(id);
+        }
+        List<RequirementMessage> picked = new ArrayList<>();
+        for (RequirementMessage message : messages) {
+            if (wanted.contains(message.getId())) {
+                picked.add(message);
+            }
+        }
+        return picked;
+    }
+
+    /** 显式勾选时的种子：所选每条都带上（不按「最近 N 条」截断），单条内容仍截断控长。 */
+    private static String buildSeedFromSelected(List<RequirementMessage> messages) {
+        StringBuilder sb = new StringBuilder("以下是我和助理此前的对话（我勾选的部分），请据此帮我创建一个任务需求：\n");
+        for (RequirementMessage m : messages) {
+            sb.append("- ").append(m.getRole()).append("：")
+                    .append(truncate(m.getContent(), SEED_SNIPPET_MAX)).append('\n');
+        }
+        return sb.toString().trim();
     }
 
     private static String buildSeed(List<RequirementMessage> messages) {
