@@ -88,6 +88,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -138,8 +139,12 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
             - 不要安排依赖 `internal_*` 工具、平台工作区 `/workspace/repo` 或平台沙箱勘察的子任务。
             - `acceptanceCommand` 只用相对仓库根的路径（如 `./foo` 或 `foo`），不要写 `/workspace/repo` 绝对路径；
               **禁止任何 git 命令**（`git ls-files` / `git status` / `git branch -r` 等）：验收机沙箱镜像不提供 git，
-              出现 git 会被判「环境不可用」而卡住发布。命令只断言**文件存在与内容**；
-              「已提交 / 已跟踪 / 已推送到执行者分支」由平台按执行者分支自行校验，不要写进命令。
+              出现 git 会被判「环境不可用」而卡住发布；「已提交 / 已跟踪 / 已推送到执行者分支」由平台按执行者分支校验。
+              其余按子任务性质二选一：
+              · 需要跑测试：命令可执行且离线可跑（默认镜像无外网；`mvn` 类命令**必须显式写 `"spec": "java"`**
+                并带 `-DskipTests=false`，不要写 `-o`——java 规格只放行 Maven Central，首次需联网拉依赖，
+                `timeoutSeconds` 给足如 1800）；
+              · 无需跑测试：只断言文件存在与内容。
             - 平台会在 review 前校验远端执行者分支已推进；未 push 的提交会被拒绝（`executor_branch_not_ready`）。
             """;
 
@@ -1395,6 +1400,35 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
      * `GT-8`：验收命令里的 `/workspace/repo` 在 exec clone 上不存在，改成相对 cwd 的路径；
      * 显式 cwd 为平台默认目录时移除，交给 `ReviewVerificationService` 回落到执行者 workDir。
      */
+    /** Maven 调用（独立词），用于给缺省 spec 的验收命令补 `java` 规格。 */
+    private static final Pattern MAVEN_INVOCATION =
+            Pattern.compile("(^|[\\s;&|(])mvn(\\s|$)");
+
+    /**
+     * 给 `mvn` 验收命令补 `spec: java`（`GT-8` 硬约束的确定性兜底）。
+     *
+     * <p>全局默认镜像是 `python:3.12-nogit`（无 JDK/Maven），而验收命令省略 `spec` 时
+     * 会回落到它——命令必然以「找不到 mvn」失败，且失败原因形似「代码不合格」。
+     * 规划提示词已要求显式写 `"spec": "java"`，但落库前再兜一层：只要命令真的调用 `mvn`
+     * 且没有显式规格，就地补上；显式声明（含非 java 规格）一律尊重。</p>
+     */
+    static Map<String, Object> injectAcceptanceSpec(Map<String, Object> command) {
+        if (command == null) {
+            return null;
+        }
+        Object spec = command.get("spec");
+        if (spec instanceof String s && !s.isBlank()) {
+            return command;
+        }
+        Object rawCmd = command.get("cmd");
+        if (!(rawCmd instanceof String cmd) || !MAVEN_INVOCATION.matcher(cmd).find()) {
+            return command;
+        }
+        Map<String, Object> out = new LinkedHashMap<>(command);
+        out.put("spec", "java");
+        return out;
+    }
+
     static Map<String, Object> sanitizeAcceptanceCommand(TaskView task, Map<String, Object> command) {
         if (task == null || command == null
                 || !RepoDeclaration.fromContext(task.context()).hasRepoUrl()) {
@@ -1665,8 +1699,9 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
             // 这是该键唯一的写入方之一（另一处是任务域人工编辑），结构由 toMap() 保证与读侧同源。
             Map<String, Object> acceptanceCommand = resolveAcceptanceCommand(taskId, idx, item);
             if (acceptanceCommand != null) {
-                // GT-8：验收命令里的绝对平台仓路径在 exec clone 上必然找不到，改为相对执行者 cwd。
-                acceptanceCommand = sanitizeAcceptanceCommand(task, acceptanceCommand);
+                // GT-8：验收命令里的绝对平台仓路径在 exec clone 上必然找不到，改为相对执行者 cwd；
+                // 并对 mvn 命令补 spec: java（默认 python 镜像没有 Maven，见 injectAcceptanceSpec）。
+                acceptanceCommand = injectAcceptanceSpec(sanitizeAcceptanceCommand(task, acceptanceCommand));
                 context.put(SubTaskContextKeys.ACCEPTANCE_COMMAND, acceptanceCommand);
             }
             // TD-11：验收契约可满足性标注（**只标注，不改任何既有字段、不阻断落库**）。

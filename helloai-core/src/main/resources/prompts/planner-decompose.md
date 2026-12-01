@@ -140,23 +140,29 @@
     |---|---|---|
     | `cmd` | 要执行的命令（bash 语义） | **必填**；空白 = 未声明 |
     | `cwd` | 容器内工作目录 | 省略即 `/workspace/repo`（仓库根）。**只在需要子目录时写**（如 `packages/web`） |
-    | `spec` | 沙箱规格名 | 省略即平台默认规格。**普通命令不要填** |
+    | `spec` | 沙箱规格名 | 省略即平台默认规格（`python:3.12`，**没有 JDK/Maven、无外网**）。**`mvn` 类命令必须写 `"java"`**；其它命令省略 |
     | `timeoutSeconds` | 超时 | 省略即 300。纯离线单测可省略 |
     | `expectExitCode` | 期望退出码 | 省略即 0。**只有「非零也算通过」时才写** |
 
-    **写命令的五条硬约束**（写错不报错，只会让验收恒过或恒不过）：
-    - **必须离线可跑**：执行环境**无外网**。禁止 `npm install` / `mvn dependency:go-offline` /
-      `pip download` / `curl` 拉依赖——它们必然失败，且失败原因是网络而非代码。
+    **写命令的硬约束**（写错不报错，只会让验收恒过或恒不过）：
+    - **网络口径**：默认镜像（python）**无外网**；声明 `"spec": "java"` 时只放行 Maven Central，
+      `mvn` 首次会联网拉依赖 ⇒ `timeoutSeconds` 必须给足（如 1800），且**不要写 `-o`**
+      （java 镜像内 `.m2` 为空，离线必然失败）。其余 `npm install` / `pip download` / `curl` 拉依赖一律禁止。
     - **必须不依赖交互**：加 `-y` / `--batch` / `-o BatchMode=yes`；禁止等待 stdin。
     - **必须自证跑了东西**：末尾 `echo` 一句带计数的成功标记（如 `echo ACCEPTANCE_OK tests=$n`），
       否则「命令成功但一个用例都没跑」与「真跑过且都过」在退出码上无法区分。
     - **禁止改动受控文件**：不许 `git commit` / `git checkout` / 改 `pom.xml` / `package.json`；
       验收是**只读判定**，改了文件会让后续合并把验收动作混进产出。
+    - **`mvn` 跑测试必须带 `-DskipTests=false`**：根 POM 默认 `<skipTests>true</skipTests>`，
+      漏掉会打印 "Tests are skipped" 且退出 0（**假通过**，比失败更危险）。
+    - **禁止 git 命令**：验收沙箱镜像不提供 git（`git ls-files` / `git status` / `git branch -r`
+      会以 `command not found` 失败并被判「环境不可用」）；「已提交 / 已跟踪 / 已推送」由平台
+      按执行者分支自行校验，不要写进命令。
     - **cwd 必须是代码真正所在目录**：cwd 不存在时命令自己非零退出（平台不预判），
       会被记成「代码不合格」——排查方向就此偏掉。
 
-    示例（Java 单模块）：`{"cmd": "mvn -q -o test -Dtest=EnvUtilsTest && echo ACCEPTANCE_OK", "timeoutSeconds": 600}`
-    示例（前端）：`{"cmd": "npm run test -- --run && echo ACCEPTANCE_OK", "cwd": "web"}`
+    示例（Java 单模块）：`{"cmd": "mvn -B -pl helloai-core test -DskipTests=false && echo ACCEPTANCE_OK", "spec": "java", "timeoutSeconds": 1800}`
+    示例（前端，依赖须已在仓库内——node 规格禁网）：`{"cmd": "npm run test -- --run && echo ACCEPTANCE_OK", "cwd": "web", "spec": "node"}`
     示例（无需跑测试的静态断言）：`{"cmd": "test -s src/main/java/EnvUtils.java && echo ACCEPTANCE_OK"}`
 
     **不要填的情况**：`STRUCTURAL` / `REVIEWED` / `ATTESTED` 三类**一律不要填**

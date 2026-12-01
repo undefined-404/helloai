@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.helloai.common.config.AgentDispatchProperties;
 import com.helloai.common.constant.AgentRole;
+import com.helloai.common.constant.ManualInterventionReasons;
 import com.helloai.common.constant.SubTaskStatus;
 import com.helloai.common.constant.TaskStatus;
 import com.helloai.common.constant.TimelineEventCode;
@@ -71,6 +72,14 @@ public class TaskLifecycleServiceImpl implements TaskLifecycleService {
             }
         }
         if (effective == 0) {
+            return false;
+        }
+        // 审核通过 ≠ 交付已发布：合并 / 验收 / 发布失败会挂 git 边界人工标记，子任务仍是 DONE。
+        // 此时收尾会让「任务 DONE」被读成「产出已发布到远端」——真机出现过任务 DONE、
+        // 最终报告已生成，而远端任务分支不含该提交。先等人工把边界收口处理完。
+        String unsettled = findUnsettledGitDelivery(all);
+        if (unsettled != null) {
+            log.debug("任务暂不收尾：存在未收口的 git 交付，等人工处置: taskId={}, marker={}", taskId, unsettled);
             return false;
         }
         // 幂等 CAS：仅当当前状态仍非 DONE 时推进，避免并发重复收尾
@@ -142,6 +151,28 @@ public class TaskLifecycleServiceImpl implements TaskLifecycleService {
         // 父 SubTask 完成可能让父任务全部收尾——递归与派生链同深（depth ≤ 2，最多两级）
         tryCloseTask(parent.getTaskId());
         return true;
+    }
+
+    /**
+     * 找出「审核已过但交付未收口」的 git 子任务人工标记。
+     *
+     * <p>原因码口径见 {@link ManualInterventionReasons#UNSETTLED_GIT_DELIVERY}；
+     * 标记与写入方是 {@code GitBoundarySyncService}，由人工/自动审核入口在合并不成功时挂上。</p>
+     *
+     * @return 首个命中标记的 {@code subTaskId:reason}；无则 {@code null}
+     */
+    private static String findUnsettledGitDelivery(List<SubTask> all) {
+        for (SubTask st : all) {
+            Map<String, Object> ctx = st.getContext();
+            if (ctx == null || !(ctx.get("manualIntervention") instanceof Map<?, ?> mark)) {
+                continue;
+            }
+            Object reason = mark.get("reason");
+            if (reason instanceof String r && ManualInterventionReasons.UNSETTLED_GIT_DELIVERY.contains(r)) {
+                return st.getId() + ":" + r;
+            }
+        }
+        return null;
     }
 
     /**

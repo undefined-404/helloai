@@ -2,6 +2,7 @@ package com.helloai.core.agent.runtime.git;
 
 import com.helloai.common.config.GitProperties;
 import com.helloai.common.constant.AgentRole;
+import com.helloai.common.constant.ManualInterventionReasons;
 import com.helloai.common.constant.TimelineEventCode;
 import com.helloai.common.util.AcceptanceCommand;
 import com.helloai.core.agent.port.SubTaskCommandPort;
@@ -53,13 +54,14 @@ public class GitBoundarySyncService {
     private static final Logger log = LoggerFactory.getLogger(GitBoundarySyncService.class);
 
     /** 人工介入原因码（合并失败 / 发布失败 / 前进受阻，三条分开便于统计与处置）。 */
-    public static final String REASON_MERGE_FAILED = "git_merge_failed";
-    public static final String REASON_PUBLISH_FAILED = "git_publish_failed";
-    public static final String REASON_ADVANCE_BLOCKED = "git_workspace_advance_blocked";
+    public static final String REASON_MERGE_FAILED = ManualInterventionReasons.GIT_MERGE_FAILED;
+    public static final String REASON_PUBLISH_FAILED = ManualInterventionReasons.GIT_PUBLISH_FAILED;
+    public static final String REASON_ADVANCE_BLOCKED = ManualInterventionReasons.GIT_WORKSPACE_ADVANCE_BLOCKED;
     /** 合并后结构化验收未通过（`GT-8`）；与下一项分开：前者要改代码，后者要修环境。 */
-    public static final String REASON_ACCEPTANCE_FAILED = "git_acceptance_failed";
+    public static final String REASON_ACCEPTANCE_FAILED = ManualInterventionReasons.GIT_ACCEPTANCE_FAILED;
     /** 合并后验收机因环境不满足未能执行（`GT-8`）：命令可能一次都没真正跑起来。 */
-    public static final String REASON_ACCEPTANCE_ENV_UNAVAILABLE = "git_acceptance_env_unavailable";
+    public static final String REASON_ACCEPTANCE_ENV_UNAVAILABLE =
+            ManualInterventionReasons.GIT_ACCEPTANCE_ENV_UNAVAILABLE;
 
     /**
      * 审计基线在 {@code task.context} 里的键（`GT-6` 要求「前进后必须重算基线」）。

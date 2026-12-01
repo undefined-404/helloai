@@ -284,14 +284,16 @@ public class AgentExecutionProperties {
     private boolean pollerEnabled = true;
 
     /**
-     * §4.1：PENDING 孤儿阈值（分钟）。默认 5。
+     * §4.1：PENDING 孤儿阈值（分钟）。默认 1（2026-12-01 由 5 下调：外部 git 任务在
+     * confirm 时远端分支通常未就绪，首次自动派发被前置挡下后只能等孤儿巡检补派，
+     * 5 分钟等于白等；未就绪时派发只返回 REMOTE_BRANCH_NOT_READY，不消耗失败计数）。
      *
      * <p>子任务 status=PENDING 且 create_time 距今超过本阈值、且尚未创建 {@code agent_execution_record}
      * 的，视为「dispatch-mode=EVENT 主路径丢失」孤儿，由 {@code SubTaskPendingOrphanTask} 周期重派。
      * 依赖解锁瞬间「无空闲候选」致分发失败（pickPreferred 返回 null）的子任务同样呈现此态，需巡检兜底；
      * 扫描命中后循环内还有 {@code isReady} 依赖守卫跳过未就绪的合法 PENDING，故收窄阈值安全。</p>
      */
-    private int pendingOrphanThresholdMinutes = 5;
+    private int pendingOrphanThresholdMinutes = 1;
 
     /**
      * §4.1：PENDING 孤儿巡检周期（毫秒）。默认 60000ms=1 分钟。

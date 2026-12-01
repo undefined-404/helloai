@@ -1,5 +1,7 @@
 package com.helloai.common.constant;
 
+import java.util.Set;
+
 /**
  * 子任务人工介入标记（{@code sub_task.context.manualIntervention.reason}）的原因码。
  *
@@ -46,6 +48,36 @@ public final class ManualInterventionReasons {
      * 可独立统计——合成一个码会让「该补测试」与「该删密钥」混成一类。</p>
      */
     public static final String REVIEW_SPEC_VIOLATION = "review_spec_violation";
+
+    // ══════════════════════════════════════════════════════════════
+    //  git 边界收口失败（`GT-8`/`GT-12`）
+    // ══════════════════════════════════════════════════════════════
+
+    /**
+     * 审核已通过，但合并 / 验收 / 发布未完成。
+     *
+     * <p><b>语义</b>：审核结论（DONE）成立，但「交付已发布到远端」不成立——合并失败、
+     * 合并后验收未过、验收机环境不满足、工作区前进受阻或单向发布失败。写入方是
+     * {@code GitBoundarySyncService}（人工与自动两个审核入口共用）。</p>
+     *
+     * <p><b>为什么纳入自动收尾闸门</b>：这些标记存在时子任务仍可为 DONE（审核结论不因
+     * 搬运失败回滚），若任务照常自动收尾，"任务 DONE" 会被读成「产出已发布到远端」——
+     * 真机上出现过「任务 DONE、最终报告已生成，而远端任务分支不含该提交」。
+     * 故 {@code TaskLifecycleServiceImpl#tryCloseTask} 对它们 fail-close，等人工处置。</p>
+     */
+    public static final String GIT_MERGE_FAILED = "git_merge_failed";
+    public static final String GIT_PUBLISH_FAILED = "git_publish_failed";
+    public static final String GIT_WORKSPACE_ADVANCE_BLOCKED = "git_workspace_advance_blocked";
+    public static final String GIT_ACCEPTANCE_FAILED = "git_acceptance_failed";
+    public static final String GIT_ACCEPTANCE_ENV_UNAVAILABLE = "git_acceptance_env_unavailable";
+
+    /** 未收口的 git 交付原因集合：命中任一项时任务不得自动收尾。 */
+    public static final Set<String> UNSETTLED_GIT_DELIVERY = Set.of(
+            GIT_MERGE_FAILED,
+            GIT_PUBLISH_FAILED,
+            GIT_WORKSPACE_ADVANCE_BLOCKED,
+            GIT_ACCEPTANCE_FAILED,
+            GIT_ACCEPTANCE_ENV_UNAVAILABLE);
 
     // ══════════════════════════════════════════════════════════════
     //  阻塞来源（`sub_task.context.blockedSource`，`GT-5`）

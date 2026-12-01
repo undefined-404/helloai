@@ -65,6 +65,40 @@ class PlannerExternalDraftFilterTest {
     }
 
     @Test
+    @DisplayName("GT-8 验收规格兜底：mvn 命令缺 spec ⇒ 自动补 java（默认 python 镜像没有 Maven）")
+    void injectsJavaSpecForMavenCommand() {
+        Map<String, Object> command = new LinkedHashMap<>();
+        command.put("cmd", "mvn -q -o test -Dtest=EnvUtilsTest && echo ACCEPTANCE_OK");
+
+        Map<String, Object> out = PlannerDecomposeAsyncServiceImpl.injectAcceptanceSpec(command);
+
+        assertThat(out.get("spec")).isEqualTo("java");
+        assertThat(command).doesNotContainKey("spec");
+    }
+
+    @Test
+    @DisplayName("GT-8 验收规格兜底：显式规格（含非 java）一律尊重，不覆盖")
+    void keepsExplicitSpec() {
+        Map<String, Object> command = new LinkedHashMap<>();
+        command.put("cmd", "mvn -q test");
+        command.put("spec", "node");
+
+        assertThat(PlannerDecomposeAsyncServiceImpl.injectAcceptanceSpec(command)).isSameAs(command);
+    }
+
+    @Test
+    @DisplayName("GT-8 验收规格兜底：非 mvn 命令与 mvn 词片段都不加规格")
+    void leavesNonMavenCommandsUntouched() {
+        Map<String, Object> plain = new LinkedHashMap<>();
+        plain.put("cmd", "test -f a.txt && echo ACCEPTANCE_OK");
+        assertThat(PlannerDecomposeAsyncServiceImpl.injectAcceptanceSpec(plain)).isSameAs(plain);
+
+        Map<String, Object> fragment = new LinkedHashMap<>();
+        fragment.put("cmd", "cat amvn.txt");
+        assertThat(PlannerDecomposeAsyncServiceImpl.injectAcceptanceSpec(fragment)).isSameAs(fragment);
+    }
+
+    @Test
     @DisplayName("GT-9 验收命令：git 任务的 /workspace/repo 绝对路径改为相对 cwd，平台 cwd 移除")
     void sanitizesAcceptanceCommandForGitTask() {
         TaskView gitTask = task(Map.of("repoUrl", "https://gitee.com/org/repo"));

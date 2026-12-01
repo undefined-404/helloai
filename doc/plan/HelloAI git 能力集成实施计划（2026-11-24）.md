@@ -3,8 +3,8 @@
 > **状态**：Active
 > **范围**：git 能力集成专项（平台代 clone / 审计 / 执行者分支 / 渐进提交 / reviewer 验证 / 合并隔离 / 单向发布）；不含 worktree、PR 形态、页面运行时验收。
 > **差距锚点**：`G-033`（承载体）、`G-027⑤⑥`（Git 线）、`G-037`（`repoPath` 前置）。
-> **最后更新**：2026-11-30
-> **当前进度**：13 项中 **10 项已完成**（`GT-0` / `GT-1` / `GT-2` / `GT-3` / `GT-5` / `GT-6` / `GT-7` / `GT-8` / `GT-11` / `GT-12`），**3 项部分完成**（`GT-4` / `GT-9` / `GT-10`）。代码面基本落地，剩余以**真机证据**、**规划输出守卫**与**外部条件**为主。
+> **最后更新**：2026-12-01
+> **当前进度**：13 项中 **10 项已完成**（`GT-0` / `GT-1` / `GT-2` / `GT-3` / `GT-5` / `GT-6` / `GT-7` / `GT-8` / `GT-11` / `GT-12`），**3 项部分完成**（`GT-4` / `GT-9` / `GT-10`）。`GT-9③` 外部执行者上层编排已于 2026-12-01 真机闭环（规划出无 git 验收 → claim/start → push `b2b056a` → 取回 → 验收 `PASSED` → `MERGED + PUBLISHED`）；剩余以 **G-027 V1/V3/V4/V5**、**容器形态 `GT-10`** 与外部条件为主。
 > **历史记录**：[批次演进记录与真机证据（2026-11-30 归档）](<../archive/reference/HelloAI git 能力集成实施计划（2026-11-24）· 批次演进记录（2026-11-30 归档）.md>) —— 逐批次交付、订正、反证与真机日志都在该文件，只读。
 > **本文约定**：只保留**当前口径 / 验收判据 / 未完成动作**；新批次的过程证据追加到归档文件，不再回灌主文档。
 
@@ -70,7 +70,7 @@
 
 ## 2.3 需外部 agent 在线
 
-- `GT-9③`：**已真机通过**——Trae claim/start/submit、凭证签发、push → 平台按 `repoUrl` 取回 `9114d048` → reviewer `PASSED` → `MERGED + PUBLISHED`。
+- `GT-9③`：**已真机闭环（2026-12-01，`task 2127569508023607298`）**——新契约下规划只出 1 条自包含子任务且验收命令无 git；claim/start 通过（`gitDispatch` 留存）→ Trae push `b2b056a` → 提交门接受 → review 前取回执行者分支 → reviewer 通过 → 平台复验 `PASSED`（`ACCEPTANCE_OK`）→ `MERGED + PUBLISHED` → 子任务/任务 `DONE`。更早的 `9114d048` 那轮为人工放行路径。
 - `GT-9①`：G-027 中**凭证闭环**已真机；剩 V1 无头运行 / V3 验收机计时 / V4 touchedPaths 可用率 / V5 worker 中断接续。
 - 已知风险：RV-3 覆盖批评仍可能把「通过」判成 `INCONCLUSIVE`（外部链复跑时出现过，属独立整改项）。
 
@@ -78,6 +78,9 @@
 
 - `GT-12`：状态已按真机证据改为「已完成」；如需更严，可补一条「远端已前进」拒绝覆盖的真机反例。
 - `GT-6②`：已于 2026-11-30 裁定——以「平台复跑 `acceptanceCommand` + `ReviewSpecGuard`」等价关闭「reviewer 本体三问」；不要求 reviewer 自身在沙箱再跑编译/测试。
+- **收尾口径（2026-12-01 裁定，审核通过 ≠ 交付已发布）**：人工/自动审核通过后若合并、验收或发布未完成，`GitBoundarySyncService` 会挂 git 边界人工标记（`git_merge_failed` / `git_publish_failed` / `git_workspace_advance_blocked` / `git_acceptance_failed` / `git_acceptance_env_unavailable`）。子任务保持 `DONE`（审核结论不因「搬运」失败回滚），但 `TaskLifecycleServiceImpl#tryCloseTask` 对这些标记 **fail-close**：任务不收尾、不生成最终报告，停在 `IN_PROGRESS` 等人工处置；标记清除后由生命周期对账（`reconcileSettledTasks`）自动收尾。
+
+- **规划/验收一致性（2026-12-01 落）**：prompt §11.1 改为「默认镜像无外网；`mvn` 必须 `spec: java` + `-DskipTests=false`、不给 `-o`、`timeoutSeconds` 给足」并补「验收命令禁止 git」；新增确定性兜底 `injectAcceptanceSpec`（`mvn` 缺省规格 ⇒ 自动补 `java`）；`spec-presets.java`（Maven Central 白名单）上收到基础 `application.yml`，dev/服务器同样可用；外部执行者契约允许「`spec: java` + 离线/白名单可达命令」，不再只限文件断言；`helloai.execution.pending-orphan-threshold-minutes` 5→1（confirm 后分支未就绪的补派延迟从 ~5min 降到 ≤ ~1.5min）。`PlannerExternalDraftFilterTest` 8 例、`PlannerDecomposeAsyncServiceImplTest` 70 例、`SubTaskPendingOrphanTaskTest` 18 例全绿。
 
 ---
 
@@ -219,14 +222,14 @@
   - 验收命令硬约束：显式 `spec: java`（缺省回落全局 `python:3.12`，没有 mvn/java）、`-DskipTests=false`、timeout 给足、`cwd` 指执行方真实目录；`AcceptanceVerifier` 自动前置 `set -o pipefail`（管道吞退出码会假通过）；
   - 执行沙箱无 JDK / Maven / 网络，不要求「容器内跑 `mvn test`」；验收由验收机承担；
   - 执行镜像 `helloai/sandbox-python:3.12-nogit`（真机探针 `GIT_ABSENT`）；`.git` 保留 + 提示词/代提交守卫为终态。
-- **真机证据（2026-11-30）**：`git_boundary_synced` 得 `mergeStatus=MERGED`、`publishStatus=PUBLISHED`、`mergedSha=f380baf4…`；同轮阶段提交与审计工具均已跑通。该轮自动核验被 RV-3 拦截，合并/发布走的是人工通过；「自动核验通过 → 验收闸 → 发布」的同轮串联仍缺一条证据（GT-6 正向路径已单独验证自动核验与复验）。
+- **真机证据（2026-11-30）**：`git_boundary_synced` 得 `mergeStatus=MERGED`、`publishStatus=PUBLISHED`、`mergedSha=f380baf4…`；同轮阶段提交与审计工具均已跑通。该轮自动核验被 RV-3 拦截，合并/发布走的是人工通过；「自动核验通过 → 验收闸 → 发布」的同轮串联已于 2026-12-01 真机补齐（`task 2127569508023607298`：reviewer 通过 → 复验 `PASSED` → `MERGED + PUBLISHED`，见 `GT-9` 第十一轮）。
 - **2026-11-30 规划输出守卫（已落）**：对声明 `repoUrl` 的任务，在 planner 输出后把**正向写入** `/workspace/repo` 的指令改写为执行者实际工作目录（内部 `workDir` / 外部 clone 目录）；带「不要 / 禁止 / 只读」的负向句保持原样。与外部执行者过滤同批，`Planner*Test` 共 73 例全绿。
 - **2026-11-30 内部自动链真机（通过）**：代码子任务执行后平台仓 `git status` 为空（守卫生效）；reviewer `APPROVED`；`git_boundary_synced` 得 `MERGED + PUBLISHED`、`mergedSha=4f8b1a04…`。本轮勘察子任务被 RV-3 人工放行，属独立整改项。
 - **剩余**：容器形态随 `GT-10`。
 
 ### `GT-9` 分支集成测试（部分完成）
 
-> **状态**：部分完成 ｜ **剩余动作**：见 §2 剩余清单
+> **状态**：部分完成 ｜ **剩余动作**：G-027 V1/V3/V4/V5（外部链上层编排已于 2026-12-01 真机闭环）
 
 - **做什么**：平台侧取回外部 agent 的远端分支 → 本地 ref → 合并；G-027 V1~V5 前置逐项验证。
 - **关键口径**：
@@ -237,7 +240,7 @@
 - **2026-11-30 真机发现（外部 agent）**：Trae claim / start / submit / rework 全通；凭证签发事件 7 条；执行者分支远端确有提交 `22a946e1…`。但 ① 复验在 fetch 前执行 `acceptanceCommand` ⇒ exit 1；② 边界收口仍从 `exec` clone 取分支（得到 base `ce02f81e`）⇒ 合并无改动、验收失败、未发布。`git_boundary_synced` 结果 `ACCEPTANCE_FAILED` 并挂人工标记。⇒ 外部链需要「review 前把远端执行者分支取回并更新 exec 工作区」（或在外部链跳过确定性复验），边界收口复用同一取回结果。
 - **方案 A 已实现**：`GitRemoteGateway#fetchBranchForReview` + `GitBoundarySyncService#syncExecutorBranchForReview` + reviewer prompt 注入 `workDir`；84 例单测全绿。
 - **2026-11-30 第四轮真机**：取回与 `workDir` 注入均生效（`status=FETCHED`，reviewer Prompt 含 exec 路径），但 review 在 Trae push 前启动，取回到 base `ce02f81e`；远端分支随后才到 `6fbc63ea` ⇒ 复验 `exitCode=1`，仍 `INCONCLUSIVE`。⇒ 需在 review 前校验远端执行者分支 sha 存在且 ≠ base，未就绪则延后 review（或强制外部 agent push 后再 submitResult）。
-- **两者都做已实现（待重启真机复跑）**：`McpAgentReportServiceImpl#submitResult` 对带 `acceptanceCommand` 的外部 git 任务校验「远端执行者分支存在且 HEAD ≠ base」，未推进则拒绝提交（`executor_branch_not_ready`）；`prepareExternalExecutorBranchForReview` 增加 20s 等待窗口；`submitResult` 门也增加最多 30s 等待；门控仅对 `AcceptanceCommand#verifiesCode()` 的命令启用（纯 git/勘察命令不误拦）。相关 169 例单测全绿。
+- **两者都做已实现（2026-12-01 已复跑，见下方第十/十一轮）**：`McpAgentReportServiceImpl#submitResult` 对带 `acceptanceCommand` 的外部 git 任务校验「远端执行者分支存在且 HEAD ≠ base」，未推进则拒绝提交（`executor_branch_not_ready`）；`prepareExternalExecutorBranchForReview` 增加 20s 等待窗口；`submitResult` 门也增加最多 30s 等待；门控仅对 `AcceptanceCommand#verifiesCode()` 的命令启用（纯 git/勘察命令不误拦）。相关 169 例单测全绿。
 - **2026-11-30 第五轮真机**：提交门按预期拒绝 3 次「分支仍为 base」的提交；Trae 的 push 在最后一次拒绝后才到达（远端 `1e0ebe32`），随后它 reportBlocked。⇒ 已把提交门改为最多 30s 等待窗口，避免「晚几秒的 push」被误判；待重启复跑。
 - **2026-11-30 第六轮真机**：平台提交门在 30s 窗口内反复取到 base 并拒绝 4 次；Trae 直到最后一次拒绝后才把远端分支推到 `e31745ad`，随后自行 `reportBlocked`。⇒ 平台门控行为正确，卡点是 **Trae 未按「先 push 再 submitResult」执行**；需让 Trae 重新下载/加载最新 SKILL.md（§1.2.bis），或切换遵守该契约的 Qoder agent。
 - **2026-11-30 第七轮真机（规划过滤 + claim 绕过）**：外部执行者感知过滤生效——`task 2127425575678423041` 只生成 1 条代码草案，勘察/内部工具条目被剔除且 `dependsOn` 重映射正确。但 Trae 在平台异步派发（建分支 + 写 `gitDispatch`）完成前就 claim 了 PENDING 子任务：claim 走 `claimAtomic` 绕过 `startSubTask` 的 git 前置，结果无执行者分支、`gitDispatch` 缺失、提交门不启用、平台仓库被脏写。⇒ 已补 **claim 准入闸门**：git 任务在 `gitDispatch` 未完整写入时返回 `claimed=false, reason=git_dispatch_not_ready`，不记拒绝、不消耗原子认领（`McpTaskClaimServiceImpl` + `gitTaskWithoutDispatchCannotBeClaimed` 单测，仅记录认领拒绝事件、不触发原子认领）。
@@ -246,7 +249,9 @@
 - **2026-12-01 第九轮真机（链路推进到 review，暴露 gitDispatch 被状态流转清掉）**：`task 2127438165100015618` 上验证：① claim 连续 6 次被 `git_dispatch_not_ready` 拦住，NPE 未再出现；② 远端任务分支就绪前**未创建 a1**，孤儿巡检后以 a1 正常派发；③ Trae 完成 clone/commit `8b1c15c5`/push/ls-remote，提交被接受。但 review 在 `/workspace/repo` 找不到文件并以“无改动”驳回：`sub_task.context.gitDispatch` 在 ASSIGNED→IN_PROGRESS 的整行回写中丢失（同一 SqlSession 的 L1 旧快照覆盖了 REQUIRES_NEW 刚写入的键）。修复：`SubTaskMapper.selectByIdFresh`（`flushCache=TRUE` 强制回源），`changeStatus` 一律用它读取后再整行回写。相关状态机 / claim 单测 113 例全绿。
 - **同批订正（第九轮的修复自身引入回归）**：首版 `selectByIdFresh` 写成 `@Select("SELECT * FROM sub_task ...")`，自定义语句不走 MP 的 `autoResultMap`，JSONB 列（`depends_on` / `context`）读成 null，整行回写即触发 `null value in column "depends_on" violates not-null constraint`——真机表现为手动 claim（traceId `319c14c1682649d5`）与 Trae 的 start/submit（`883246d2d21545cf`、`d8756e71f4104104`）全部 500，事务回滚，库内 `depends_on=[]` 未被破坏。改为 `flushSessionCache()`（`@Select("SELECT 1") + @Options(flushCache=TRUE)`）后调用标准 `selectById`；**不做成接口 default 方法**——Mockito 会拦截 default 方法而不执行真实逻辑，单测里 `stub(selectById)` 全部失效（实测 8 例报「子任务不存在」）。同批补 `SubTaskMapper.xml` 写侧兜底：`depends_on = COALESCE(#{et.dependsOn}::jsonb, depends_on)`，对齐 `required_skills` / `uncertainties` / `round_base` 既有范式（NOT NULL 列不允许整行回写写 NULL，清空依赖走显式空数组或 `updateDependsOn`）。新增 `shouldFlushSessionCacheBeforeReadingForStatusChange` 断言 flush 先于读。`SubTaskStateMachine*` + `McpToolServiceTest` + `GitTaskContextPortAdapterTest` 共 126 例全绿。
 - **2026-12-01 第十轮真机（链路走到 review 复验，暴露「验收命令依赖 git / 沙箱无 git」的平台侧冲突）**：`task 2127444239689494529` 在其上：① claim→start→submit 全通，`selectByIdFresh` 修复生效——`IN_PROGRESS` 后 `context.gitDispatch` 仍在、`depends_on=[]` 未被破坏（此前 500 的根因是自定义 `@Select *` 绕过 JSONB 映射，本批已改回 `flushSessionCache()+selectById`）；② Trae 推送 `a2ac0fd` 到执行者分支，review 前平台成功取回（`FETCHED, sha=a2ac0fd`）；③ reviewer 判通过，但平台复验命中 `exitCode=127`。定位：验收命令含 `git ls-files` / `git branch -r`，而全局默认沙箱镜像是 `helloai/sandbox-python:3.12-nogit`（架构约定沙箱内不执行 git）；`docker run` 探查确认镜像内 git 缺失、cat/grep/wc/tr/stat 均在。宿主工作区人工重放验收断言全部通过（HEAD `a2ac0fd`、文件 19 字节 1 行无 CR、`ls-files` 命中、远端分支包含 HEAD）⇒ 产物正确，属**平台侧声明越界**，不是代码不合格。修复：`AcceptanceVerifier` 执行前识别 git 调用（独立词匹配）并按 `ENVIRONMENT_UNAVAILABLE` 处置（不记 FAILED、不触发返工），提示把「已提交/已跟踪/已推送」交回平台；外部执行者契约改为**禁止 acceptanceCommand 出现任何 git 命令**，只断言文件与内容。发布闸门对 `ENVIRONMENT_UNAVAILABLE` 仍拒绝发布（口径不变：没跑过就不能声称验过），故本条命令需随新计划重生成——按约定**未改库**，保留 REVIEW + 人工标记证据。本批新增 2 例验收机单测，`AcceptanceVerifierTest` 24 / `PlannerDecomposeAsyncServiceImplTest` 70 / `GitDispatchPreparerTest` 25 / `PlannerExternalDraftFilterTest` 5 全绿。
-- **剩余**：用新契约重跑一条外部任务，确认规划器不再产出 git 验收命令、合并/发布闭环走通；G-027 V1/V3/V4/V5；上层编排完整闭环。
+- **2026-12-01 第十一轮真机（GT-9 外部执行者上层编排完整闭环）**：新任务 `2127569508023607298`（新契约生效）：① 规划只产出 1 条自包含子任务，`acceptanceCommand` 无任何 git 调用（仅 `test -f` / 内容相等 / `grep -c .`）；② confirm 后自动派发因远端任务分支未就绪被正确挡下，任务分支建好后孤儿巡检补派，写入 `gitDispatch` 并自动分配给 Trae；③ Trae `startSubTask` → `IN_PROGRESS`（`gitDispatch` 留存）→ 推送 `b2b056a` → submit；④ review 前取回执行者分支，reviewer 通过；⑤ 平台复验 `PASSED`（exit 0，输出 `ACCEPTANCE_OK gt9-gate-probe4`）；⑥ 合并 `MERGED` 到 `helloai/t2127569508023607298`，单向上传 `PUBLISHED`（`mergedSha=b2b056a`）；子任务 `DONE`、任务 `DONE`。远端任务分支本地复核包含 `b2b056a`，文件已跟踪。`GT-9③` 上层编排闭环完成。
+- **2026-12-01 收尾口径补丁（真机反例驱动）**：存量任务 `2127444239689494529` 在人工放行后合并成功、验收 `FAILED`（`bash: line 3: git: command not found`）⇒ 未发布，但子任务/任务仍记 `DONE` 并触发了最终报告，远端任务分支不含该提交。⇒ 新增 `tryCloseTask` 闸门（原因码见 §2.4「收尾口径」），单测 17 例通过（`TaskLifecycleServiceImplTest`，含「git 标记挡收尾 / 非 git 标记不挡」正反两例）。
+- **剩余**：G-027 V1/V3/V4/V5；存量任务 `2127444239689494529` 已于 2026-12-01 01:14 人工放行（历史误收尾为 `DONE`，远端任务分支不含 `a2ac0fd`，人工标记 `git_acceptance_failed` 仍在）——需人工处置或清理，新闸门只约束之后的任务。
 
 ## 第 5 步：单向发布（`GT-12`，已完成）
 

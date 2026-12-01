@@ -2,6 +2,7 @@ package com.helloai.core.task.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.helloai.common.config.AgentDispatchProperties;
+import com.helloai.common.constant.ManualInterventionReasons;
 import com.helloai.common.constant.SubTaskStatus;
 import com.helloai.common.constant.TaskStatus;
 import com.helloai.common.constant.TimelineEventCode;
@@ -88,6 +89,12 @@ class TaskLifecycleServiceImplTest {
         return st;
     }
 
+    private static SubTask subTaskWithManual(long id, long taskId, SubTaskStatus status, String reason) {
+        SubTask st = subTask(id, taskId, status);
+        st.setContext(Map.of("manualIntervention", Map.of("reason", reason, "message", "x")));
+        return st;
+    }
+
     // ══════════════════════════════════════════════════════════════
     //  收尾判据
     // ══════════════════════════════════════════════════════════════
@@ -109,6 +116,30 @@ class TaskLifecycleServiceImplTest {
         verify(applicationEventPublisher).publishEvent(any(TaskTerminalStateEvent.class));
         verify(taskTimelineService).recordEvent(eq(9L), eq(null),
                 eq(TimelineEventCode.TASK_AUTO_COMPLETED.code()), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("★子任务 DONE 但 git 交付未收口（验收失败标记）⇒ 不收尾：DONE 不能被读成「已发布」")
+    void shouldNotCloseWhenGitDeliveryUnsettled() {
+        when(taskMapper.selectById(9L)).thenReturn(task(9L, TaskStatus.IN_PROGRESS));
+        when(subTaskService.list(any(Wrapper.class))).thenReturn(List.of(
+                subTaskWithManual(1L, 9L, SubTaskStatus.DONE, ManualInterventionReasons.GIT_ACCEPTANCE_FAILED)));
+
+        assertThat(service.tryCloseTask(9L)).isFalse();
+        verify(taskMapper, never()).update(any(), any(Wrapper.class));
+        verify(applicationEventPublisher, never()).publishEvent(any());
+    }
+
+    @Test
+    @DisplayName("非 git 边界的人工标记不挡收尾（口径只收「未发布」，不扩大到所有人工介入）")
+    void shouldCloseWhenManualInterventionIsNotGitBoundary() {
+        when(taskMapper.selectById(9L)).thenReturn(task(9L, TaskStatus.IN_PROGRESS));
+        when(subTaskService.list(any(Wrapper.class))).thenReturn(List.of(
+                subTaskWithManual(1L, 9L, SubTaskStatus.DONE, ManualInterventionReasons.REVIEW_VERIFICATION_FAILED)));
+        when(taskMapper.update(any(), any(Wrapper.class))).thenReturn(1);
+
+        assertThat(service.tryCloseTask(9L)).isTrue();
+        verify(applicationEventPublisher).publishEvent(any(TaskAutoCompletedEvent.class));
     }
 
     @Test
