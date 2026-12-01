@@ -31,7 +31,6 @@ import com.helloai.core.planner.service.RequirementClarifyService.ChatStreamEven
 import com.helloai.core.shared.util.CurrentUser;
 import com.helloai.core.planner.service.RequirementClarifyService.ClarifyConversationDetail;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.helloai.core.planner.mapper.RequirementConversationMapper;
 import com.helloai.core.planner.entity.RequirementConversation;
 import com.helloai.core.task.port.TaskView;
 import jakarta.servlet.http.HttpServletResponse;
@@ -72,7 +71,6 @@ public class RequirementConversationController {
     private final GitCredentialProbeService gitCredentialProbeService;
     private final GitCredentialBindingService gitCredentialBindingService;
     private final RequirementConversationService requirementConversationService;
-    private final RequirementConversationMapper requirementConversationMapper;
     private final ObjectMapper objectMapper;
 
     /**
@@ -101,7 +99,6 @@ public class RequirementConversationController {
             GitCredentialProbeService gitCredentialProbeService,
             GitCredentialBindingService gitCredentialBindingService,
             RequirementConversationService requirementConversationService,
-            RequirementConversationMapper requirementConversationMapper,
             ObjectMapper objectMapper) {
         this.requirementClarifyService = requirementClarifyService;
         this.chatStreamExecutor = chatStreamExecutor;
@@ -117,7 +114,6 @@ public class RequirementConversationController {
         this.gitCredentialProbeService = gitCredentialProbeService;
         this.gitCredentialBindingService = gitCredentialBindingService;
         this.requirementConversationService = requirementConversationService;
-        this.requirementConversationMapper = requirementConversationMapper;
         this.objectMapper = objectMapper;
     }
 
@@ -638,7 +634,7 @@ public class RequirementConversationController {
                 gitCredentialProbeService.probe(repoUrl, id, conversation.getOwnerId());
         // G-059：预检结果落会话（不含 token）；finalize 在 decision=YES 时要求 success=true
         try {
-            requirementConversationMapper.updateGitGate(id, null, null,
+            requirementConversationService.updateGitGate(id, null, null,
                     objectMapper.writeValueAsString(result));
         } catch (Exception e) {
             log.warn("仓库预检结果落库失败（不影响本次返回）: conversationId={}, err={}", id, e.getMessage());
@@ -661,7 +657,7 @@ public class RequirementConversationController {
         }
         RequirementConversation conversation = requireConversation(id);
         String repoUrl = "YES".equals(decision) ? body.get("repoUrl") : null;
-        requirementConversationMapper.updateGitGate(id, decision, repoUrl, null);
+        requirementConversationService.updateGitGate(id, decision, repoUrl, null);
         if ("YES".equals(decision)) {
             // 用户默认凭据物化为会话绑定，供 clone / 建分支按会话解析
             gitCredentialBindingService.ensureConversationBinding(

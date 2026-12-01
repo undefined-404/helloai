@@ -58,4 +58,10 @@ public class RequirementConversationServiceImpl
                 .set(RequirementConversation::getStatus, RequirementClarifyService.STATUS_ABANDONED)
                 .update();
     }
+
+    @Override
+    public int updateGitGate(Long conversationId, String gitIntentDecision,
+                             String gitRepoUrl, String gitPreflightJson) {
+        return baseMapper.updateGitGate(conversationId, gitIntentDecision, gitRepoUrl, gitPreflightJson);
+    }
 }

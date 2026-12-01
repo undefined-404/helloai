@@ -42,6 +42,7 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
@@ -124,7 +125,7 @@ class SubTaskDispatchServiceTest {
         // 熔断默认禁用（现有测试不改动行为）
         lenient().when(agentDispatchProperties.getMaxReassignAttempts()).thenReturn(0);
         // 默认「非 git 任务」：不建仓库、不建分支、不写载荷
-        lenient().when(gitDispatchPreparer.prepare(any(), any(), any(), any(), any(), any()))
+        lenient().when(gitDispatchPreparer.prepare(any(), any(), any(), any(), any(), any(), anyBoolean()))
                 .thenReturn(new GitDispatchPreparer.Result(
                         GitDispatchPreparer.Status.NOT_GIT_TASK, null, 0, false, "测试默认：非 git 任务",
                         // 非 git 任务不存在「远端分支就绪」这回事；false 表示不参与该判据
@@ -857,7 +858,7 @@ class SubTaskDispatchServiceTest {
         preferred.setId(99L);
         when(agentSelector.pickPreferredWithSnapshot(AgentRole.EXECUTOR, null))
                 .thenReturn(selectionOf(preferred));
-        when(gitDispatchPreparer.prepare(any(), any(), any(), any(), any(), any()))
+        when(gitDispatchPreparer.prepare(any(), any(), any(), any(), any(), any(), anyBoolean()))
                 .thenReturn(new GitDispatchPreparer.Result(
                         // 默认装配（内部 LLM 也走这条路）不要求远端分支就绪 ⇒ remoteBranchReady=true
                         // 只有在显式声明 CLI_CLIENT 时才由 GT-7 判它，见专用用例
@@ -868,7 +869,7 @@ class SubTaskDispatchServiceTest {
 
         assertThat(result).isEqualTo(99L);
         // 前置拿到的必须是本子任务的身份，且首次派发「没有上一份载荷 / 没有显式起点」
-        verify(gitDispatchPreparer).prepare(eq(92L), eq(82L), isNull(), isNull(), isNull(), isNull());
+        verify(gitDispatchPreparer).prepare(eq(92L), eq(82L), isNull(), isNull(), isNull(), isNull(), eq(false));
         verify(subTaskService).updateContextInNewTx(82L, Map.of(GitDispatchPayload.KEY, payload.toMap()));
         verify(taskDispatchPort).assignNext(99L, 82L, null);
     }
@@ -889,7 +890,7 @@ class SubTaskDispatchServiceTest {
         preferred.setId(99L);
         when(agentSelector.pickPreferredWithSnapshot(AgentRole.EXECUTOR, null))
                 .thenReturn(selectionOf(preferred));
-        when(gitDispatchPreparer.prepare(any(), any(), any(), any(), any(), any()))
+        when(gitDispatchPreparer.prepare(any(), any(), any(), any(), any(), any(), anyBoolean()))
                 .thenReturn(new GitDispatchPreparer.Result(
                         GitDispatchPreparer.Status.START_POINT_UNDECIDED, null, 0, false,
                         "子任务已有执行者分支（下一次是 a2），但没有声明本次起点", false));
@@ -925,7 +926,7 @@ class SubTaskDispatchServiceTest {
         preferred.setId(99L);
         when(agentSelector.pickPreferredWithSnapshot(AgentRole.EXECUTOR, null))
                 .thenReturn(selectionOf(preferred));
-        when(gitDispatchPreparer.prepare(any(), any(), any(), any(), any(), any()))
+        when(gitDispatchPreparer.prepare(any(), any(), any(), any(), any(), any(), anyBoolean()))
                 .thenReturn(new GitDispatchPreparer.Result(
                         GitDispatchPreparer.Status.PREPARED, payload, 1, false, "ok", true));
 
@@ -1002,7 +1003,7 @@ class SubTaskDispatchServiceTest {
         preferred.setId(99L);
         when(agentSelector.pickPreferredWithSnapshot(AgentRole.EXECUTOR, null))
                 .thenReturn(selectionOf(preferred));
-        when(gitDispatchPreparer.prepare(any(), any(), any(), any(), any(), any()))
+        when(gitDispatchPreparer.prepare(any(), any(), any(), any(), any(), any(), anyBoolean()))
                 .thenReturn(new GitDispatchPreparer.Result(
                         GitDispatchPreparer.Status.ENV_UNSUPPORTED, null, 0, false,
                         "沙箱未启用工作区卷（volume-enabled=false）", false));

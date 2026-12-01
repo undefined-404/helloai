@@ -46,4 +46,12 @@ public interface RequirementConversationService extends IService<RequirementConv
      * @return true=确实关闭了会话
      */
     boolean abandonByDerivedTask(Long derivedTaskId);
+
+    /**
+     * `G-059` 仓库闸门字段定点写入（意图确认 / 绑定仓库 / 预检结果），只写非 null 列。
+     *
+     * @return 1 = 成功；0 = 会话不存在或已删除
+     */
+    int updateGitGate(Long conversationId, String gitIntentDecision,
+                      String gitRepoUrl, String gitPreflightJson);
 }

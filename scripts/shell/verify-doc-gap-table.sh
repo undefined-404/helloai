@@ -54,7 +54,11 @@ if [ ! -f "$DOC" ]; then
 fi
 
 # 解析 python 解释器（三平台标准件：linux/mac 为 python3，Windows 视安装而定）
-PY="$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)"
+# Windows 的 Store 存根 `python3` 会「存在但不可用」（rc≠0、无输出），直接用会把
+# ①b/①d 的 python 段渲染成空值 ⇒ 假 FAIL。先验证解释器真能跑，再退回 `python`。
+_py_ok() { [ -n "$1" ] && "$1" -I -c 'print(1)' 2>/dev/null | grep -qx 1; }
+PY="$(command -v python3 2>/dev/null || true)"
+_py_ok "$PY" || PY="$(command -v python 2>/dev/null || true)"
 if [ -z "$PY" ]; then
   printf '[FAIL] 未找到 python3 / python，无法执行正则类断言（③④）\n' >&2
   exit 1
