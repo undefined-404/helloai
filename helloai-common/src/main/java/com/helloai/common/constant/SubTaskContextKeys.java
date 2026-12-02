@@ -50,6 +50,9 @@ public final class SubTaskContextKeys {
      */
     public static final String ACCEPTANCE_KIND_DECLARED = "acceptanceKindDeclared";
 
+    /** 草案文件作用域（`SP-8`）：{@code {create:[...], modify:[...]}}；用于并行冲突预警。 */
+    public static final String FILE_SCOPE = "fileScope";
+
     /**
      * 执行期重构轮次（{@code Integer}，每次进入 {@code RESTRUCTURING} 递增，`ADR-008` §12.3）。
      *

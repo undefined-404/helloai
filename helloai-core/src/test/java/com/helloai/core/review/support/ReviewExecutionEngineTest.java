@@ -18,6 +18,7 @@ import com.helloai.core.task.entity.TaskTimeline;
 import com.helloai.core.task.port.ConstraintRefView;
 import com.helloai.core.task.port.SubTaskView;
 import com.helloai.core.task.service.SubTaskService;
+import com.helloai.core.task.service.TaskService;
 import com.helloai.core.task.service.TaskTimelineService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -71,6 +72,7 @@ class ReviewExecutionEngineTest {
     private TaskTimelineService taskTimelineService;
     private ReviewEvidenceAssembler reviewEvidenceAssembler;
     private SubTaskService subTaskService;
+    private TaskService taskService;
     private ReviewEvidenceMaterializer evidenceMaterializer;
     /**
      * 图片输入能力判据（`VU-2`）。
@@ -87,6 +89,7 @@ class ReviewExecutionEngineTest {
         taskTimelineService = mock(TaskTimelineService.class);
         reviewEvidenceAssembler = mock(ReviewEvidenceAssembler.class);
         subTaskService = mock(SubTaskService.class);
+        taskService = mock(TaskService.class);
         evidenceMaterializer = mock(ReviewEvidenceMaterializer.class);
         imageInputCapabilityPolicy = mock(ImageInputCapabilityPolicy.class);
         // 物化：默认「关闭」空结果，避免既有用例的 prompt 断言被物化段干扰
@@ -108,7 +111,7 @@ class ReviewExecutionEngineTest {
     private ReviewExecutionEngine newEngine(ReviewProperties properties) {
         return new ReviewExecutionEngine(platformAgentExecutionService, conversationService,
                 taskTimelineService, new VerdictParser(new ObjectMapper()),
-                reviewEvidenceAssembler, subTaskService, properties, evidenceMaterializer,
+                reviewEvidenceAssembler, subTaskService, taskService, properties, evidenceMaterializer,
                 // VU-2：默认 mock 返回 false ⇒ 媒体走「看不到图」降级分支，与既有用例的
                 // 「无媒体附件」前提一致（用例要测看图须显式 stub）
                 imageInputCapabilityPolicy);

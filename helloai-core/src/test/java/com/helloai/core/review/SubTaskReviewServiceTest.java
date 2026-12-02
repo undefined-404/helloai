@@ -36,6 +36,7 @@ import com.helloai.core.task.port.SubTaskView;
 import com.helloai.core.task.port.UncertaintyView;
 import com.helloai.core.review.service.ReviewService;
 import com.helloai.core.task.service.SubTaskService;
+import com.helloai.core.task.service.TaskService;
 import com.helloai.core.task.service.TaskTimelineService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -203,7 +204,7 @@ class SubTaskReviewServiceTest {
                 new ReviewExecutionEngine(platformAgentExecutionService, conversationService,
                         taskTimelineService, new VerdictParser(new ObjectMapper()),
                         new ReviewEvidenceAssembler(attachmentService, dispatchProperties),
-                        subTaskService, reviewProperties, mock(ReviewEvidenceMaterializer.class),
+                        subTaskService, mock(TaskService.class), reviewProperties, mock(ReviewEvidenceMaterializer.class),
                         // VU-2：本测不涉及媒体，能力判定按不支持（false）
                         mock(ImageInputCapabilityPolicy.class)),
                 taskTimelineService, executionCommandService, dispatchProperties,

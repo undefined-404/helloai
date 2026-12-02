@@ -167,6 +167,12 @@ public interface RequirementClarifyService {
         return create(firstMessage, plannerAgentId, webSearchEnabled);
     }
 
+    /**
+     * 显式「整理成方案」入口：直接以 CLARIFY 模式建会话并跑首轮，不经过 CHAT 意图决策/确认卡。
+     */
+    ClarifyConversationDetail createClarify(String firstMessage, Long plannerAgentId,
+                                            Boolean webSearchEnabled, String clientToken);
+
     /** 流式新建会话 + 附件认领，语义同 {@link #createWithClientToken}。 */
     default Flux<ChatStreamEvent> streamCreateWithClientToken(String message, Long plannerAgentId,
                                                               Boolean webSearchEnabled, String clientToken) {
@@ -336,8 +342,48 @@ public interface RequirementClarifyService {
     class ClarifyConversationDetail {
         private final RequirementConversation conversation;
         private final List<RequirementMessage> messages;
+        /**
+         * 终稿方案摘要（SP-2）：从 {@code final_package} 防御式解析，供终稿卡展示方案与来源。
+         *
+         * <p>只下发展示所需字段（反目标 / 候选方案 / 已选方案），不把完整需求包暴露给前端。</p>
+         */
+        private PackageSummary packageSummary;
         /** 会话关联任务是否仍存在（仅 detail 计算填充）；前端据此判断 FINALIZED 会话能否重新生成。 */
         private Boolean taskExists;
+
+        public ClarifyConversationDetail(RequirementConversation conversation,
+                                         List<RequirementMessage> messages) {
+            this.conversation = conversation;
+            this.messages = messages;
+            this.packageSummary = PackageSummary.from(conversation);
+        }
+
+        /** 终稿方案摘要（SP-2）。 */
+        @Data
+        public static class PackageSummary {
+            private List<String> antiGoals;
+            private List<com.helloai.core.planner.policy.RequirementPackage.Approach> approaches;
+            private com.helloai.core.planner.policy.RequirementPackage.SelectedApproach selectedApproach;
+
+            /** 从会话 final_package 解析；新字段全空时返回 null（老数据零变化）。 */
+            public static PackageSummary from(RequirementConversation conversation) {
+                if (conversation == null || conversation.getFinalPackage() == null) {
+                    return null;
+                }
+                com.helloai.core.planner.policy.RequirementPackage pkg =
+                        com.helloai.core.planner.policy.RequirementPackageParser.parse(
+                                conversation.getFinalPackage());
+                if (pkg.antiGoals().isEmpty() && pkg.approaches().isEmpty()
+                        && pkg.selectedApproach() == null) {
+                    return null;
+                }
+                PackageSummary summary = new PackageSummary();
+                summary.setAntiGoals(pkg.antiGoals());
+                summary.setApproaches(pkg.approaches());
+                summary.setSelectedApproach(pkg.selectedApproach());
+                return summary;
+            }
+        }
 
         /**
          * 本轮技能执行的运行记录 id（SKX-13）；非技能轮为 {@code null}。

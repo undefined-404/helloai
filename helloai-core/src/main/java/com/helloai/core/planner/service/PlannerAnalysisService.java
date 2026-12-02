@@ -169,6 +169,10 @@ public interface PlannerAnalysisService {
         @JsonProperty("constraintRefs")
         private JsonNode constraintRefsNode;
 
+        /** 文件作用域（`SP-8`，可选）：{@code {create:[...], modify:[...]}}；非法形态落库前过滤。 */
+        @JsonProperty("fileScope")
+        private JsonNode fileScopeNode;
+
         /**
          * 本子任务引用的会话附件序号（`G-042`，可选）：元素为「拆解期附件清单」里的 1-based 序号。
          *

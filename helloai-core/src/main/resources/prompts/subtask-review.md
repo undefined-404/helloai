@@ -19,6 +19,7 @@
 - 交付物要求：{{DELIVERABLE}}
 - 验收标准：{{ACCEPTANCE}}
 - 执行约束：{{CONSTRAINTS}}
+- 计划级审查焦点（只核与本子任务相关条目）：{{REVIEW_FOCUS}}
 - 约束文档引用：{{CONSTRAINT_REFS}}
 - 技能要求：{{REQUIRED_SKILLS}}
 - 不确定性申报：{{UNCERTAINTIES}}

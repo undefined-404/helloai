@@ -29,7 +29,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * 这在 LLM 上不可判定（同一输入两次输出本来就不同）。可判定的等价口径是两条：
  * ① 改造前「拆解原则」的<b>每一条通用规则逐字都在</b>（下面的 {@code buildKeepsAllOriginalPrinciples}）；
  * ② BUILD 的契约先行规则也逐字在位。只要这两条成立，BUILD 的规则集合没被改动过，
- * 剩余差异只来自模型随机性与 `TD-6` 的快照段（后者对六种原型一视同仁，不属 `TD-3` 的回归面）。</p>
+ * 剩余差异只来自模型随机性与 `TD-6` 的快照段（后者对六种原型一视同仁，不属 `TD-3` 的回归面）。
+ * 后续 `SP-5` 有意替换了首条通用规则（「最小可独立评审单元」），该测试已同步为新基准句；
+ * 其余通用规则仍按原句锁定。</p>
  */
 @DisplayName("拆解提示词原型分支契约（TD-3）")
 class ArchetypeDimensionsSectionTest {
@@ -107,11 +109,11 @@ class ArchetypeDimensionsSectionTest {
     // ══════════════════════════════════════════════════════════════
 
     @Test
-    @DisplayName("BUILD：改造前「拆解原则」的通用条目逐字在位（零行为变化的可验证口径）")
+    @DisplayName("BUILD：「拆解原则」的通用条目逐字在位（SP-5 已替换首条，其余保持原句）")
     void buildKeepsAllOriginalPrinciples() throws IOException {
         String rendered = ArchetypeDimensionsSection.select(loadTemplate(), TaskArchetype.BUILD);
         assertThat(rendered)
-                .contains("每个子任务应当能由一名执行者独立完成，粒度控制在一次专注工作可交付的范围。")
+                .contains("每个子任务必须是**最小可独立评审单元**：一名执行者能独立完成，且评审能单独驳回/放行它而不影响相邻项；环境准备 / 脚手架 / 配置 / 汇总说明折入真正需要它们的交付任务，不单独成项。")
                 .contains("按建议执行顺序排列（前置依赖在前）：dependsOn 只能引用比当前序号更小的元素。")
                 .contains("依赖关系不得成环，也不得引用不存在的序号或自身。")
                 .contains("每条验收标准必须至少含一个可观察验证点（判定动作 + 预期结果），与 VERIFICATION 围栏形成拆解侧 / 审查侧闭环。")
@@ -155,7 +157,9 @@ class ArchetypeDimensionsSectionTest {
                 "CONSTRAINT_DOC_CATALOG",
                 // `G-037` 第 1 项修复（声明环改为「默认契约集预选骨架 + LLM 只做减法」）新增；
                 // 渲染点：PlannerDecomposeAsyncServiceImpl 主拆解与单条重写两处 .replace
-                "CONSTRAINT_DEFAULT_SET");
+                "CONSTRAINT_DEFAULT_SET",
+                // `SP-4` 新增：平台级内联约束单源，主拆解与单条重写两处 .replace
+                "PLATFORM_INLINE_CONSTRAINTS");
         Set<String> found = new LinkedHashSet<>();
         Matcher matcher = PLACEHOLDER.matcher(loadTemplate());
         while (matcher.find()) {

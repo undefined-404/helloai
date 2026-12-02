@@ -98,7 +98,7 @@ public final class PlanDraftViewMapper {
         List<UncertaintyView> views = new ArrayList<>(drafts.size());
         for (UncertaintyDraft u : drafts) {
             if (u != null) {
-                views.add(new UncertaintyView(u.kind(), u.note(), u.ref(), u.blockedBy()));
+                views.add(new UncertaintyView(u.kind(), u.note(), u.ref(), u.blockedBy(), u.impact()));
             }
         }
         return views;

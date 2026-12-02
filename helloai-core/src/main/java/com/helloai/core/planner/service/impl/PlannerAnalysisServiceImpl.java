@@ -9,6 +9,8 @@ import com.helloai.common.constant.SubTaskStatus;
 import com.helloai.common.constant.TaskArchetype;
 import com.helloai.common.constant.TaskStatus;
 import com.helloai.common.constant.TimelineEventCode;
+import com.helloai.common.constant.UncertaintyImpact;
+import com.helloai.common.constant.UncertaintyKind;
 import com.helloai.core.agent.runtime.git.GitRemoteBranchPreparer;
 import com.helloai.core.planner.entity.PlanDraft;
 import com.helloai.core.planner.mapper.PlanDraftMapper;
@@ -23,6 +25,7 @@ import com.helloai.core.planner.service.PlannerAnalysisService;
 import com.helloai.core.planner.service.PlannerDecomposeAsyncService;
 import com.helloai.core.planner.service.RequirementConversationService;
 import com.helloai.core.planner.support.PlanGateRunner;
+import com.helloai.core.shared.util.CurrentUser;
 import com.helloai.core.task.entity.Uncertainty;
 import com.helloai.core.task.port.UncertaintyDraft;
 import com.helloai.core.task.port.UncertaintyView;
@@ -701,9 +704,92 @@ public class PlannerAnalysisServiceImpl implements PlannerAnalysisService {
             throw new BizException(400, "草案定位失败（可能已确认/已作废/非本任务）: taskId="
                     + taskId + ", code=" + code);
         }
+        List<Map<String, Object>> releaseAudits = collectUncertaintyReleaseAudits(
+                code, staged.uncertainties(), uncertainties);
         planDraftService.updateByCode(taskId, code, null, null, null, requiredSkills, constraints,
                 toUncertaintyDrafts(uncertainties), acceptanceKind);
+        for (Map<String, Object> payload : releaseAudits) {
+            taskTimelineService.recordEvent(taskId, null,
+                    TimelineEventCode.TASK_PLAN_UNCERTAINTY_RELEASED.code(),
+                    AgentRole.PLANNER, null, payload);
+        }
         log.info("草案修订（暂存区）: taskId={}, code={}", taskId, code);
+    }
+
+    /**
+     * `SP-9`：把 LOW 代价的 `UNCONFIRMED` 缺口降级为 `ASSUMPTION` 时做两件事——
+     * 先以暂存区旧值判定合法性（客户端回传的新 impact 不可信），再生成时间线审计载荷。
+     *
+     * <p>MEDIUM / HIGH 一律拒绝；放行理由必填。审计以旧条目为准（原 kind/ref/note/impact），
+     * 保证「改包把 impact 改成 LOW」不能绕过。</p>
+     */
+    private List<Map<String, Object>> collectUncertaintyReleaseAudits(
+            String code, List<UncertaintyDraft> staged, List<Uncertainty> incoming) {
+        if (incoming == null) {
+            return List.of();
+        }
+        List<Map<String, Object>> audits = new ArrayList<>();
+        for (int i = 0; i < incoming.size(); i++) {
+            Uncertainty u = incoming.get(i);
+            if (u == null
+                    || UncertaintyKind.parse(u.getKind()) != UncertaintyKind.ASSUMPTION) {
+                continue;
+            }
+            UncertaintyDraft original = findOriginalUncertainty(staged, u, i);
+            if (original == null || UncertaintyKind.parse(original.kind()) != UncertaintyKind.UNCONFIRMED) {
+                continue;
+            }
+            if (UncertaintyImpact.parse(original.impact()) != UncertaintyImpact.LOW) {
+                throw new BizException(400, String.format(
+                        "仅 LOW 代价的待确认缺口可按 ASSUMPTION 放行: ref=%s, impact=%s",
+                        original.ref(), UncertaintyImpact.normalize(original.impact())));
+            }
+            String reason = u.getReleaseReason();
+            if (reason == null || reason.isBlank()) {
+                throw new BizException(400, "按 ASSUMPTION 放行必须填写放行理由: ref=" + original.ref());
+            }
+            Map<String, Object> payload = new HashMap<>();
+            payload.put("draftCode", code);
+            payload.put("ref", original.ref());
+            payload.put("note", original.note());
+            payload.put("fromKind", UncertaintyKind.UNCONFIRMED.name());
+            payload.put("toKind", UncertaintyKind.ASSUMPTION.name());
+            payload.put("impact", UncertaintyImpact.LOW.name());
+            payload.put("releaseReason", reason.trim());
+            payload.put("operatorId", CurrentUser.userId());
+            payload.put("releasedAt", OffsetDateTime.now().toString());
+            audits.add(payload);
+        }
+        return audits;
+    }
+
+    /** 释放审计的旧条目定位：优先 `ref`；无 `ref` 时按同下标 + 同 note / 双方均无 ref 回落。 */
+    private static UncertaintyDraft findOriginalUncertainty(
+            List<UncertaintyDraft> staged, Uncertainty incoming, int index) {
+        if (staged == null || staged.isEmpty()) {
+            return null;
+        }
+        String ref = incoming.getRef();
+        if (ref != null && !ref.isBlank()) {
+            for (UncertaintyDraft candidate : staged) {
+                if (candidate != null && ref.equals(candidate.ref())) {
+                    return candidate;
+                }
+            }
+        }
+        if (index >= staged.size()) {
+            return null;
+        }
+        UncertaintyDraft candidate = staged.get(index);
+        if (candidate == null) {
+            return null;
+        }
+        if ((ref == null || ref.isBlank())
+                && (candidate.ref() == null || candidate.ref().isBlank())) {
+            return candidate;
+        }
+        return incoming.getNote() != null && incoming.getNote().equals(candidate.note())
+                ? candidate : null;
     }
 
     @Override
@@ -724,7 +810,8 @@ public class PlannerAnalysisServiceImpl implements PlannerAnalysisService {
         List<UncertaintyDraft> drafts = new ArrayList<>(uncertainties.size());
         for (Uncertainty u : uncertainties) {
             if (u != null) {
-                drafts.add(new UncertaintyDraft(u.getKind(), u.getNote(), u.getRef(), u.getBlockedBy()));
+                drafts.add(new UncertaintyDraft(u.getKind(), u.getNote(), u.getRef(), u.getBlockedBy(),
+                        u.getImpact()));
             }
         }
         return drafts;

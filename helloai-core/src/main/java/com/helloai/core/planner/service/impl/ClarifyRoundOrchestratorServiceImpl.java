@@ -11,12 +11,17 @@ import com.helloai.core.planner.clarify.ChatRoundDecisionParser;
 import com.helloai.core.planner.clarify.ClarifyReplyParser;
 import com.helloai.core.planner.clarify.ClarifyStallGuard;
 import com.helloai.core.planner.clarify.ClarifyWebSearchOrchestrator;
+import com.helloai.core.planner.clarify.ChatRoundRouter;
 import com.helloai.core.planner.clarify.ConfirmCardProtocol;
 import com.helloai.core.planner.clarify.SkillDirective;
 import com.helloai.core.planner.entity.ChatSkillRun;
 import com.helloai.core.planner.entity.RequirementConversation;
 import com.helloai.core.planner.entity.RequirementMessage;
 import com.helloai.core.planner.picker.PlannerAgentPicker;
+import com.helloai.core.planner.policy.ApproachCardPolicy;
+import com.helloai.core.planner.policy.ApproachSelectionNormalizer;
+import com.helloai.core.planner.policy.RequirementPackage;
+import com.helloai.core.planner.policy.RequirementPackageParser;
 import com.helloai.core.planner.search.WebSearchOutcome;
 import com.helloai.core.planner.skill.SkillExecutionWorker;
 import com.helloai.core.planner.service.ChatAttachmentService;
@@ -375,31 +380,24 @@ public class ClarifyRoundOrchestratorServiceImpl implements ClarifyRoundOrchestr
         // 显式技能：用户在「＋→技能」里选了产出型技能包（[skill:name] 前缀）。
         // 语义是「这一轮就出文件」——当场注入技能包、跑 CLI、把产物落成会话附件，
         // **不建任务、不进拆解**（建任务派子任务是 /task 的语义，对「画一张图」全是噪声）。
-        if (skillDirective.isSkillCommand(userMessage)) {
+        ChatRoundRouter.Decision route = ChatRoundRouter.route(
+                commandSearch, skillDirective, conversation, userMessage, userPayload);
+        if (route.kind() == ChatRoundRouter.Kind.SKILL) {
             return runSkillRound(conversation, userMessage);
         }
-        // /task 直达拆解命令（任意模式优先）：切 CLARIFY + 终稿直出轮，
-        // LLM 产出 final 即自动建任务（信息严重不足自动降级追问，不建任务）
-        if (commandSearch.isTaskCommand(userMessage)) {
+        if (route.kind() == ChatRoundRouter.Kind.TASK_DIRECT) {
             return runTaskDirectRound(conversation, userMessage, selectedIds);
         }
-        // 转方案类斜杠命令检测（/planner|/plan，跳过决策）：直接进入澄清轮
-        if (commandSearch.isChatMode(conversation) && commandSearch.isPlannerCommand(userMessage)) {
-            String extraText = commandSearch.plannerCommandExtra(userMessage);
+        // 斜杠 /planner 在落消息前切换（附加文本由 enterClarify 落库）；自然语言显式词走 runRoundCore
+        if (route.kind() == ChatRoundRouter.Kind.EXPLICIT_CLARIFY && route.slashCommand()) {
             log.info("CHAT 会话斜杠命令触发转方案: conversationId={}, extraLen={}",
-                    conversationId, extraText.length());
-            return enterClarify(conversationId, extraText.isEmpty() ? null : extraText);
+                    conversationId, route.extra().length());
+            return enterClarify(conversationId, route.extra().isEmpty() ? null : route.extra());
         }
         // RC-1 每会话互斥：同步前置段（落 user 消息 + 自增轮数）持锁串行化，解锁后再进 runRoundCore。
         // 竞态全在前置段「读 roundCount → addMessage → setRoundCount(+1) → updateById」，
         // 抢占失败即抛 BizException；unlock 由 runLocked finally 保障（§4.1：不进 LLM 流段）。
-        roundLocker.runLocked(conversationId, () -> {
-            messageService.addMessage(conversationId, ClarifyCommandSearchServiceImpl.ROLE_USER, userMessage, userPayload);
-            // 锁内重读轮数（§7.2 读改写回写用最新行）：直接基于锁外快照 +1 会覆盖并发轮的自增
-            conversation.setRoundCount(latestRoundCount(conversationId, conversation) + 1);
-            conversationService.updateById(conversation);
-            return null;
-        });
+        doRoundPrelude(conversationId, conversation, userMessage, userPayload, 0);
         return runRoundCore(conversation, userMessage, userPayload, selectedIds);
     }
 
@@ -458,17 +456,19 @@ public class ClarifyRoundOrchestratorServiceImpl implements ClarifyRoundOrchestr
             log.warn("自动上下文压缩失败（不阻断澄清轮）: conversationId={}, err={}",
                     conversation.getId(), e.getMessage());
         }
-        if (commandSearch.isClarifyMode(conversation)) {
+        ChatRoundRouter.Decision route = ChatRoundRouter.route(
+                commandSearch, skillDirective, conversation, userMessage, userPayload);
+        if (route.kind() == ChatRoundRouter.Kind.CLARIFY_MODE) {
             return runClarifySearchRound(conversation, userMessage, userPayload, selectedIds);
+        }
+        if (route.kind() == ChatRoundRouter.Kind.EXPLICIT_CLARIFY) {
+            log.info("用户显式要求整理方案，切 CLARIFY: conversationId={}", conversation.getId());
+            return enterClarify(conversation.getId(), null);
         }
         RoundDecision roundDecision = makeRoundDecision(conversation, userMessage);
         if (roundDecision.decision().isClarify()) {
-            // 已被拒绝过（clarify_declined=1）时不弹确认卡，继续普通对话；
-            // applyClarifyDecision 返回 null 表示抑制（保持 CHAT 回复语义）
-            ClarifyConversationDetail suppressed = applyClarifyDecision(conversation, roundDecision.decision());
-            if (suppressed != null) {
-                return suppressed;
-            }
+            // 仅作提示信号：不弹确认卡、不切模式；由 requirement-chat.md 在回复末尾给轻提示。
+            log.info("CHAT 判 clarify，仅提示不切模式: conversationId={}", conversation.getId());
         }
         WebSearchOutcome webSearchOutcome = commandSearch.resolveChatSearchOutcome(conversation, userMessage, userPayload,
                 roundDecision.decision(), roundDecision.degraded());
@@ -737,34 +737,44 @@ public class ClarifyRoundOrchestratorServiceImpl implements ClarifyRoundOrchestr
         }
     }
 
+
+
     @Override
-    public ClarifyConversationDetail applyClarifyDecision(RequirementConversation conversation,
-                                                          ChatRoundDecisionParser.ChatRoundDecision decision) {
-        // 2026-10-27（V127 拒绝记忆）：用户已明确拒绝过转方案（clarify_declined=1）时，
-        // 即使 LLM 再次判 clarify 也不再弹确认卡——保持 CHAT 对话，防死循环。
-        // 用户后续显式输入 /planner 或再次表达转方案意图（经 switchToClarify）会重置该记忆。
-        if (Boolean.TRUE.equals(conversation.getClarifyDeclined())) {
-            log.info("确认卡已拒绝（clarify_declined=1），抑制再次弹卡，保持 CHAT: conversationId={}",
-                    conversation.getId());
+    public void doRoundPrelude(Long conversationId, RequirementConversation snapshot,
+                               String message, String payload, int maxRounds) {
+        roundLocker.runLocked(conversationId, () -> {
+            RequirementConversation latest = conversationService.getById(conversationId);
+            Integer latestRounds = latest != null ? latest.getRoundCount() : snapshot.getRoundCount();
+            int rounds = latestRounds != null ? latestRounds : 0;
+            if (maxRounds > 0 && rounds >= maxRounds) {
+                throw new BizException("对话轮数已达上限 " + maxRounds
+                        + "，可输入 /planner 转为方案模式，或新建会话");
+            }
+            messageService.addMessage(conversationId, ClarifyCommandSearchServiceImpl.ROLE_USER, message, payload);
+            RequirementConversation row = latest != null ? latest : snapshot;
+            row.setRoundCount(rounds + 1);
+            conversationService.updateById(row);
+            // 同步调用方快照的模式字段：整行回写旧快照会把并发 explicit-word 轮切好的 CLARIFY 冲回 CHAT
+            snapshot.setRoundCount(rounds + 1);
+            if (latest != null) {
+                snapshot.setMode(latest.getMode());
+                snapshot.setPendingClarifyConfirm(latest.getPendingClarifyConfirm());
+                snapshot.setClarifyDeclined(latest.getClarifyDeclined());
+            }
             return null;
-        }
-        Long conversationId = conversation.getId();
-        String question = decision.clarificationQuestion();
-        messageService.addMessage(conversationId, ClarifyCommandSearchServiceImpl.ROLE_ASSISTANT,
-                confirmCardProtocol.buildAskText(),
-                confirmCardProtocol.buildAskPayload());
-        conversation.setPendingClarifyConfirm(true);
-        // 定点写而非整行回写：本方法在锁释放后的流段执行，实体可能是早于并发轮的旧快照，
-        // 整行 updateById 会把并发轮刚写入的 round_count 覆盖掉。
-        conversationService.lambdaUpdate()
-                .eq(RequirementConversation::getId, conversationId)
-                // smallint 列：显式传 1（Boolean 会被 PG 拒绝：smallint vs boolean）
-                .set(RequirementConversation::getPendingClarifyConfirm, 1)
-                .update();
-        log.info("联合决策 intent=clarify，落库单条确认卡: conversationId={}, question(下一轮重新生成)={}",
-                conversationId, question);
-        return new ClarifyConversationDetail(conversation,
-                messageService.listByConversation(conversationId));
+        });
+    }
+
+    @Override
+    public RequirementConversation switchModeToClarify(Long conversationId) {
+        return roundLocker.runLocked(conversationId, () -> {
+            RequirementConversation latest = commandSearch.requireActive(conversationId);
+            latest.setMode(RequirementClarifyService.MODE_CLARIFY);
+            latest.setPendingClarifyConfirm(false);
+            latest.setClarifyDeclined(false);
+            conversationService.updateById(latest);
+            return latest;
+        });
     }
 
     /**
@@ -888,6 +898,35 @@ public class ClarifyRoundOrchestratorServiceImpl implements ClarifyRoundOrchestr
                                       WebSearchOutcome webSearchOutcome, RoundProcess process) {
         Long conversationId = conversation.getId();
         if ("final".equals(reply.getType())) {
+            Map<String, Object> finalPackage = replyParser.resolvePackage(reply);
+            List<RequirementMessage> messages = messageService.listByConversation(conversationId);
+            List<String> userApproachSelections = replyParser.latestApproachSelections(messages);
+            if (ApproachSelectionNormalizer.applyUserSelection(finalPackage, userApproachSelections)) {
+                if (reply.getDescription() != null) {
+                    reply.setDescription(reply.getDescription()
+                            .replace(ApproachSelectionNormalizer.INFERRED_MARKER, ""));
+                }
+                log.info("SP-2 方案来源归一化: conversationId={}, 用户选择快照命中现成方案，"
+                        + "selectedApproach 已改写为 USER_SELECTED", conversationId);
+            }
+            if (shouldForceApproachCard(finalPackage, messages, userApproachSelections)) {
+                RequirementPackage pkg = RequirementPackageParser.parse(finalPackage);
+                ClarifyReply card = replyParser.buildApproachCard(pkg);
+                // 先清旧终稿再落卡：清空失败则本轮报错且无卡，下轮重判门禁；
+                // 若先落卡后清空失败，既往卡会让后续终稿直接放行，旧终稿会留在会话上。
+                finalizeService.clearFinalDraftFields(conversationId);
+                conversation.setFinalTitle(null);
+                conversation.setFinalDescription(null);
+                conversation.setFinalPackage(null);
+                messageService.addMessage(conversationId, ClarifyCommandSearchServiceImpl.ROLE_ASSISTANT,
+                        replyParser.composeAssistantContent(card),
+                        replyParser.buildQuestionPayload(card, webSearchOutcome, process));
+                conversation.setFinalDescription(null);
+                conversation.setFinalPackage(null);
+                log.info("SP-2 D10 方案门禁：终稿含 {} 个候选方案但选择为推断/缺失，"
+                        + "已转方案卡并清空旧终稿: conversationId={}", pkg.approaches().size(), conversationId);
+                return;
+            }
             String note = reply.getMessage() != null && !reply.getMessage().isBlank()
                     ? reply.getMessage() : "已生成终稿";
             // 终稿轮同样落联网搜索查验信息（未发生搜索时保持原 3 参形态）
@@ -900,7 +939,6 @@ public class ClarifyRoundOrchestratorServiceImpl implements ClarifyRoundOrchestr
             conversation.setFinalTitle(reply.getTitle());
             conversation.setFinalDescription(reply.getDescription());
             // 终稿需求包防御式解析（G-011 S2）：缺失 / 非法形态 → null，行为零变化
-            Map<String, Object> finalPackage = replyParser.resolvePackage(reply);
             conversation.setFinalPackage(finalPackage);
             // 终稿字段定点写入：本轮实体是轮开始时的快照，全字段更新会盖掉期间并发
             // finalize 已写入的 status=FINALIZED / task_id（生产实际丢失更新竞态）
@@ -912,6 +950,26 @@ public class ClarifyRoundOrchestratorServiceImpl implements ClarifyRoundOrchestr
                     replyParser.composeAssistantContent(reply),
                     replyParser.buildQuestionPayload(reply, webSearchOutcome, process));
         }
+    }
+
+    /**
+     * SP-2 / D10：普通澄清终稿是否应转方案卡。
+     *
+     * <p>{@code /task} 直出走 {@code runFinalizeLlmRound}，不经过本方法；工作台直建无 package。
+     * 已有方案卡或用户已答卡时放行，避免无限拦截。</p>
+     */
+    private boolean shouldForceApproachCard(Map<String, Object> finalPackage,
+                                            List<RequirementMessage> messages,
+                                            List<String> userApproachSelections) {
+        RequirementPackage pkg = RequirementPackageParser.parse(finalPackage);
+        if (pkg.approaches().size() < 2) {
+            return false;
+        }
+        String source = pkg.selectedApproach() == null ? null : pkg.selectedApproach().source();
+        boolean hasUserSelection = !userApproachSelections.isEmpty();
+        boolean hasPriorCard = replyParser.hasApproachCard(messages);
+        return ApproachCardPolicy.decide(pkg.approaches().size(), source, hasUserSelection, hasPriorCard)
+                == ApproachCardPolicy.Decision.FORCE_CARD;
     }
 
     @Override

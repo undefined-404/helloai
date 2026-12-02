@@ -31,6 +31,19 @@ public final class TaskContextKeys {
     public static final String SOURCE_MESSAGE_IDS = "sourceMessageIds";
 
     /**
+     * 计划级审查焦点（`SP-3`，Map 数组，可选）。
+     *
+     * <p>写入：{@code PlannerDecomposeAsyncServiceImpl}（拆解成功后把模型输出的
+     * {@code draftRef} 序号映射成真实草案 code）。读取：review 域的
+     * {@code ReviewExecutionEngine}。**只是注意力清单，不改任何 {@code acceptance} 判定**；
+     * 缺键 = 未产出，渲染占位。</p>
+     *
+     * <p>读取方在 review 域，若常量只放这里会形成 review → planner 反向依赖，故值转发
+     * {@link com.helloai.common.constant.TaskContextKeys#REVIEW_FOCUS}。</p>
+     */
+    public static final String REVIEW_FOCUS = com.helloai.common.constant.TaskContextKeys.REVIEW_FOCUS;
+
+    /**
      * 期望的子任务条数（Integer，可选）。
      *
      * <p>`TD-3` 只做**渲染层支持**：传了就在提示词里渲染成「必须恰好 N 个」，

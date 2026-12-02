@@ -46,4 +46,11 @@ public interface ClarifyFinalizeService {
      */
     void updateFinalDraftFields(Long conversationId, String title, String description,
                                 Map<String, Object> finalPackage);
+
+    /**
+     * SP-2 / D10：清空终稿三列（门禁把终稿转方案卡时调用）。
+     *
+     * <p>只动 {@code final_title / final_description / final_package}，不碰 status / task_id。</p>
+     */
+    void clearFinalDraftFields(Long conversationId);
 }

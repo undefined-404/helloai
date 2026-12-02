@@ -365,6 +365,17 @@ public class RequirementConversationController {
                 req.getMessage(), req.getPlannerAgentId(), req.getWebSearchEnabled(), req.getClientToken()));
     }
 
+    /**
+     * 显式「整理成方案」入口：直接以 CLARIFY 模式建会话并跑首轮，**不**产生 CHAT 确认卡。
+     */
+    @SaCheckPermission("conversation:add")
+    @PostMapping("/createClarify")
+    public R<ClarifyConversationDetail> createClarify(@Valid @RequestBody ClarifyMessageRequest req) {
+        return R.ok(requirementClarifyService.createClarify(
+                req.getMessage(), req.getPlannerAgentId(), req.getWebSearchEnabled(), req.getClientToken()));
+    }
+
+
     /** Planner 下拉选数据源（平台内 PLANNER 可选 + 在班外部 Agent 置灰）。 */
     @GetMapping("/listPlannerOptions")
     public R<List<PlannerAgentPicker.PlannerOption>> listPlannerOptions() {

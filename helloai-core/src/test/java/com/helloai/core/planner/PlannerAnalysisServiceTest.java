@@ -22,6 +22,7 @@ import com.helloai.core.planner.service.impl.PlannerAnalysisServiceImpl;
 import com.helloai.common.util.DraftGateChecker;
 import com.helloai.core.agent.port.SemanticJudgePort;
 import com.helloai.core.planner.support.PlanGateRunner;
+import com.helloai.core.task.entity.Uncertainty;
 import com.helloai.core.task.support.SubTaskGateFindingsStore;
 import com.helloai.core.task.port.SubTaskView;
 import com.helloai.core.task.port.TaskView;
@@ -263,9 +264,15 @@ class PlannerAnalysisServiceTest {
 
     /** 暂存区行（`AD-5a-3b-2b`：新草案没有执行表副本，id 是 `task_plan_draft.id`）。 */
     private com.helloai.core.planner.port.PlanDraftView stagedView(long id, String code) {
+        return stagedView(id, code, List.of());
+    }
+
+    /** 暂存区行（可带不确定性，`SP-9` 放行审计用例）。 */
+    private com.helloai.core.planner.port.PlanDraftView stagedView(long id, String code,
+                                                                  List<UncertaintyDraft> uncertainties) {
         return new com.helloai.core.planner.port.PlanDraftView(id, TASK_ID, code, 1, 1,
                 "暂存区草案" + id, "内容描述", "交付物完整清单", "运行 X 命令输出预期 Y 且字段存在",
-                null, null, 0, List.of(), null, List.of(), List.of(), null, null);
+                null, null, 0, List.of(), null, uncertainties, List.of(), null, null);
     }
 
     /**
@@ -898,6 +905,102 @@ class PlannerAnalysisServiceTest {
 
         verify(planDraftService).updateByCode(eq(TASK_ID), eq("202611080003"), isNull(), isNull(), isNull(),
                 eq(List.of("skill-a")), eq("约束"), eq(List.of()), eq("STRUCTURAL"));
+    }
+
+    @Test
+    @DisplayName("updateDraftByCode：LOW 的 UNCONFIRMED 按 ASSUMPTION 放行 ⇒ 保留标注并记时间线审计")
+    @SuppressWarnings("unchecked")
+    void shouldReleaseLowUnconfirmedWithAudit() {
+        when(planDraftService.getByCode(TASK_ID, "202611080003"))
+                .thenReturn(stagedView(9L, "202611080003", List.of(
+                        new UncertaintyDraft("UNCONFIRMED", "目标表是否含已归档分区", "U1", null, "LOW"))));
+        Uncertainty incoming = new Uncertainty("ASSUMPTION", "目标表是否含已归档分区", "U1", null, "LOW");
+        incoming.setReleaseReason("分区缺失时回退全量查询，不改变统计口径");
+
+        plannerAnalysisService.updateDraftByCode(TASK_ID, "202611080003", null, null,
+                List.of(incoming), null);
+
+        ArgumentCaptor<List<UncertaintyDraft>> draftsCaptor = ArgumentCaptor.forClass(List.class);
+        verify(planDraftService).updateByCode(eq(TASK_ID), eq("202611080003"),
+                isNull(), isNull(), isNull(), isNull(), isNull(), draftsCaptor.capture(), isNull());
+        assertThat(draftsCaptor.getValue()).singleElement().satisfies(d -> {
+            assertThat(d.kind()).isEqualTo("ASSUMPTION");
+            assertThat(d.ref()).isEqualTo("U1");
+            assertThat(d.impact()).isEqualTo("LOW");
+        });
+
+        ArgumentCaptor<Map<String, Object>> payloadCaptor = ArgumentCaptor.forClass(Map.class);
+        verify(taskTimelineService).recordEvent(eq(TASK_ID), isNull(),
+                eq("task_plan_uncertainty_released"), eq(AgentRole.PLANNER), isNull(), payloadCaptor.capture());
+        assertThat(payloadCaptor.getValue())
+                .containsEntry("draftCode", "202611080003")
+                .containsEntry("ref", "U1")
+                .containsEntry("fromKind", "UNCONFIRMED")
+                .containsEntry("toKind", "ASSUMPTION")
+                .containsEntry("impact", "LOW")
+                .containsEntry("releaseReason", "分区缺失时回退全量查询，不改变统计口径")
+                .containsKey("operatorId")
+                .containsKey("releasedAt");
+    }
+
+    @Test
+    @DisplayName("updateDraftByCode：MEDIUM / HIGH 的 UNCONFIRMED 不允许按 ASSUMPTION 放行")
+    void shouldRejectReleaseWhenImpactIsNotLow() {
+        when(planDraftService.getByCode(TASK_ID, "202611080003"))
+                .thenReturn(stagedView(9L, "202611080003", List.of(
+                        new UncertaintyDraft("UNCONFIRMED", "核心口径是否含税", "U1", null, "MEDIUM"))));
+        Uncertainty incoming = new Uncertainty("ASSUMPTION", "核心口径是否含税", "U1", null, "MEDIUM");
+        incoming.setReleaseReason("先按不含税实现");
+
+        assertThatThrownBy(() -> plannerAnalysisService.updateDraftByCode(TASK_ID, "202611080003",
+                null, null, List.of(incoming), null))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("仅 LOW 代价");
+        verify(planDraftService, never()).updateByCode(anyLong(), anyString(),
+                isNull(), isNull(), isNull(), any(), any(), any(), any());
+        verify(taskTimelineService, never()).recordEvent(any(), any(), anyString(), any(), any(), anyMap());
+    }
+
+    @Test
+    @DisplayName("updateDraftByCode：LOW 放行缺少理由 ⇒ 400")
+    void shouldRejectReleaseWithoutReason() {
+        when(planDraftService.getByCode(TASK_ID, "202611080003"))
+                .thenReturn(stagedView(9L, "202611080003", List.of(
+                        new UncertaintyDraft("UNCONFIRMED", "展示顺序是否按创建时间", "U1", null, "LOW"))));
+        Uncertainty incoming = new Uncertainty("ASSUMPTION", "展示顺序是否按创建时间", "U1", null, "LOW");
+
+        assertThatThrownBy(() -> plannerAnalysisService.updateDraftByCode(TASK_ID, "202611080003",
+                null, null, List.of(incoming), null))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("放行理由");
+        verify(planDraftService, never()).updateByCode(anyLong(), anyString(),
+                isNull(), isNull(), isNull(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("updateDraftByCode：普通编辑必须回传 impact / ref / blockedBy，不得回落或丢失")
+    @SuppressWarnings("unchecked")
+    void shouldPreserveUncertaintyImpactAndAnnotationsOnEdit() {
+        when(planDraftService.getByCode(TASK_ID, "202611080003"))
+                .thenReturn(stagedView(9L, "202611080003", List.of(
+                        new UncertaintyDraft("UNCONFIRMED", "目标表是否含已归档分区", "U1",
+                                List.of(2), "MEDIUM"))));
+        Uncertainty incoming = new Uncertainty("TO_LOOK_UP", "目标表是否含已归档分区", "U1",
+                List.of(2), "MEDIUM");
+        incoming.setReleaseReason(null);
+
+        plannerAnalysisService.updateDraftByCode(TASK_ID, "202611080003", null, null,
+                List.of(incoming), null);
+
+        ArgumentCaptor<List<UncertaintyDraft>> draftsCaptor = ArgumentCaptor.forClass(List.class);
+        verify(planDraftService).updateByCode(eq(TASK_ID), eq("202611080003"),
+                isNull(), isNull(), isNull(), isNull(), isNull(), draftsCaptor.capture(), isNull());
+        assertThat(draftsCaptor.getValue()).singleElement().satisfies(d -> {
+            assertThat(d.kind()).isEqualTo("TO_LOOK_UP");
+            assertThat(d.ref()).isEqualTo("U1");
+            assertThat(d.blockedBy()).containsExactly(2);
+            assertThat(d.impact()).isEqualTo("MEDIUM");
+        });
     }
 
     @Test

@@ -25,28 +25,6 @@ public class AssistantSkillDirective {
     /** 产出型技能包前缀（{@code pkg:archify}）。 */
     public static final String PACKAGE_PREFIX = "pkg:";
 
-    /** 「方案整理」：逐轮问清边界与取舍，再产出可执行方案。 */
-    static final String PLANNER_INSTRUCTION = """
-
-            ## 本轮技能：方案整理（用户已在界面上选定）
-
-            本轮回答必须按「方案整理」的形态产出：先复述你理解的目标与关键约束，
-            再列出尚未明确、需要用户拍板的边界与取舍（不要替用户假设），
-            最后给出可执行方案（目标 / 实施步骤 / 验收标准 / 风险点）。
-            信息足够时直接给完整方案；信息不足时最多提出 3 个最关键的问题，不要长篇追问。
-            """;
-
-    /** 「直接拆解」：跳过澄清，按当前描述直接产出方案并派任务。 */
-    static final String TASK_INSTRUCTION = """
-
-            ## 本轮技能：直接拆解（用户已在界面上选定）
-
-            本轮回答必须按「直接拆解」的形态产出：跳过澄清，直接给出可执行的子任务清单，
-            每个子任务标明负责角色、产出物与验收标准，并给出整体推进顺序。
-            不要反问用户细节；确实缺失的前提用「假设」显式标注后继续。
-            本轮只产出拆解结果，不要声称已建任务或已派发（建任务由用户显式触发）。
-            """;
-
     private final SkillDirective skillDirective;
 
     /**
@@ -60,12 +38,7 @@ public class AssistantSkillDirective {
             return "";
         }
         String kind = skill.trim();
-        if ("planner".equals(kind)) {
-            return PLANNER_INSTRUCTION;
-        }
-        if ("task".equals(kind)) {
-            return TASK_INSTRUCTION;
-        }
+        // 2026-12-02 CR-9：planner/task 伪技能已从工作台移除；未知标识一律退回普通问答
         if (kind.startsWith(PACKAGE_PREFIX)) {
             String packageName = kind.substring(PACKAGE_PREFIX.length()).trim();
             if (packageName.isEmpty()) {

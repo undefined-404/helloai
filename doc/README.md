@@ -42,6 +42,9 @@
 | `Sandbox_Provider.md` | `Planned` | G-005 |
 | `Planner_Capability_Awareness.md` | `Implemented` | G-010 |
 | `Requirement_Package_Uncertainty.md` | `Implemented` | G-011 |
+| `HelloAI 需求包方案选择与反目标契约设计（2026-12-02）.md` | `Planned` | `G-011` / `G-033`（`SP-1` / `SP-2`） |
+| `HelloAI 工作台与需求对话边界设计（2026-12-02）.md` | `Planned` | `G-059`（`CR-1`） |
+| `HelloAI 工作台转任务充分性分流设计（2026-12-02）.md` | `Implemented` | `G-059`（`SP-15`） |
 | `design/adr/ADR-001-run-turn-step-model.md` | （ADR） | — |
 | `design/adr/ADR-002-embedding-provider.md` | （ADR · Accepted 2026-10-11） | `G-019` |
 
@@ -87,6 +90,8 @@
 | `Agent 运行时开源选型参考（2026-10-12）.md` | `Analysis` | 外部 agent runtime（DSH / octop-harness）与 Java 等价物（LangGraph4j）选型；结论「借鉴 > 替换」（2026-10-12） |
 | `HelloAI 自建 java-harness 可行性分析（2026-10-12）.md` | `Analysis` | 照 DSH / octop-harness 自建可独立运行 Java harness 的可行性；结论：从零 ≈45k–50k 行 / 10–24 人月，改走「按 DSH 补半套」（2026-10-12） |
 | `HelloAI 内部 agent 内核收敛与借鉴思路（2026-10-12）.md` | `Analysis` | 内部内核收敛轴「可见面收敛」（L1 工具集 / L2 技能目录 / L3 上下文）+ `D1~D4`·`E1` 落点（引流 `REF-8`）；**§1.5~§1.7 追加**：DSH 调用链源码复核 / 角色形态与 LLM 全生命周期（14 节点 + 2 旁路）/ 抄袭影响面评估与两条红线；**只答「别人怎么做、会碰什么」，不含排期与进度**；非设计、非计划（2026-10-12，§1.5~§1.7 于 2026-10-13 补登） |
+| `HelloAI 对话式澄清与模式切换对照调研（2026-12-02）.md` | `Analysis` | superpowers / ZLAgent / Task Master / Dify / DeepSeek 网页版对照：clarify 应是回复路由而非模式门（2026-12-02） |
+| `HelloAI superpowers 规划链对照调研（2026-12-02）.md` | `Analysis` | superpowers 五技能源码对照（brainstorming / writing-plans / 执行评审）· 借鉴项按依赖与风险排序（不承载排期）· §6 为两份外部分析的复核与订正记录（2026-12-02） |
 
 ## 2.3 计划与方案（`plan/`）
 

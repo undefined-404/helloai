@@ -1,6 +1,8 @@
 package com.helloai.core.task.entity;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.helloai.common.constant.UncertaintyImpact;
 import com.helloai.common.constant.UncertaintyKind;
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -45,6 +47,15 @@ public class Uncertainty {
     /** 待推导事实（知道怎么算 / 怎么推；执行者应先推导再动手）。 */
     public static final String KIND_TO_DERIVE = UncertaintyKind.TO_DERIVE.name();
 
+    /** 低代价（猜错不改变交付结论，可事后修正；`SP-9`）。 */
+    public static final String IMPACT_LOW = UncertaintyImpact.LOW.name();
+
+    /** 中代价（猜错导致局部返工或部分验收不达标；`SP-9` 缺省值）。 */
+    public static final String IMPACT_MEDIUM = UncertaintyImpact.MEDIUM.name();
+
+    /** 高代价（猜错导致整体方向错误或核心验收失败；`SP-9`）。 */
+    public static final String IMPACT_HIGH = UncertaintyImpact.HIGH.name();
+
     /** 不确定性类别：ASSUMPTION / UNCONFIRMED / TO_LOOK_UP / TO_DERIVE（非法值由落库侧降级 UNCONFIRMED）。 */
     private String kind;
 
@@ -75,10 +86,49 @@ public class Uncertainty {
     private List<Integer> blockedBy;
 
     /**
+     * 猜错该缺口的代价（`SP-9`）：{@code LOW} / {@code MEDIUM} / {@code HIGH}，缺省 {@code MEDIUM}。
+     *
+     * <p><b>这是「猜错的代价」，不是「有多不确定」</b>：LOW 才允许确认页一键按 ASSUMPTION 放行；
+     * MEDIUM / HIGH 保持既有阻塞语义。字段是 JSONB 可选键、零迁移；存量行缺键由 getter
+     * 统一回落 {@code MEDIUM}，与拆解侧缺失值的缺省口径一致。</p>
+     */
+    private String impact = UncertaintyImpact.MEDIUM.name();
+
+    /**
+     * 按 ASSUMPTION 放行的理由（`SP-9`）。
+     *
+     * <p>这是<b>请求专用字段</b>：只从 {@code PUT .../updateDraftByCode} 反序列化，
+     * 由服务端写入时间线审计后丢弃，不落 JSONB（{@code WRITE_ONLY} 保证序列化时不出现）。
+     * 放行是否合法以服务端暂存区旧值为准，客户端无法通过改包绕过。</p>
+     */
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
+    private String releaseReason;
+
+    /**
+     * 归一化读取：存量 JSONB 缺键、人工编辑传 null、非法值一律回落 {@code MEDIUM}。
+     *
+     * <p>不交给 Lombok 生成 getter：Jackson 反序列化可能显式写入 null，
+     * 而「未标注 = MEDIUM」是跨写入 / 落库 / 读取三段的同一口径，只能在出口收口一次。</p>
+     */
+    public String getImpact() {
+        return UncertaintyImpact.normalize(impact);
+    }
+
+    /**
      * 不写 {@code ref} 的便捷构造（`TD-11` 之前的调用方沿用；{@code @AllArgsConstructor}
-     * 生成的四参构造与之并存，不冲突）。
+     * 生成的五参构造与之并存，不冲突）。
      */
     public Uncertainty(String kind, String note) {
         this(kind, note, null, null);
+    }
+
+    /** 兼容构造：`SP-9` 之前的调用方与测试沿用（impact 缺省 {@code MEDIUM}）。 */
+    public Uncertainty(String kind, String note, String ref, List<Integer> blockedBy) {
+        this(kind, note, ref, blockedBy, UncertaintyImpact.MEDIUM.name());
+    }
+
+    /** 兼容构造：不含请求专用 {@code releaseReason}（`SP-9` UI 专用字段上线前的调用方沿用）。 */
+    public Uncertainty(String kind, String note, String ref, List<Integer> blockedBy, String impact) {
+        this(kind, note, ref, blockedBy, impact, null);
     }
 }

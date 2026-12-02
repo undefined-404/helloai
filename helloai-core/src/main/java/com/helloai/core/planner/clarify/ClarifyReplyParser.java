@@ -4,6 +4,8 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helloai.common.base.BizException;
+import com.helloai.core.planner.entity.RequirementMessage;
+import com.helloai.core.planner.policy.RequirementPackage;
 import com.helloai.core.planner.search.WebModalCard;
 import com.helloai.core.planner.search.WebPageContent;
 import com.helloai.core.planner.search.WebSearchOutcome;
@@ -430,8 +432,132 @@ public class ClarifyReplyParser {
     }
 
     /**
-     * CHAT 轮结构化追问宽松解析：仅认可 type=question 且 mode=structured 且校验合法；
-     * 其余（freeform/final/非 JSON/解析失败）一律返回 null → 调用方按纯文本落库。
+     * 工作台转任务种子消息 payload（`SP-15`）：
+     * {@code {"seedSource":"workbench_selected","selectedCount":3,"seedChars":520}}。
+     *
+     * <p>只作创建时刻审计快照：用户编辑种子正文后 {@code seedChars} 会过期，澄清渲染
+     * 按会话当前血缘与正文实时推导，不读本 payload。序列化失败返回 null（降级纯文本消息）。</p>
+     */
+    public String buildSeedSourcePayload(String seedSource, int selectedCount, int seedChars) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("seedSource", seedSource);
+        payload.put("selectedCount", selectedCount);
+        payload.put("seedChars", seedChars);
+        try {
+            return objectMapper.writeValueAsString(payload);
+        } catch (Exception e) {
+            log.warn("工作台转任务来源 payload 序列化失败，降级无 payload", e);
+            return null;
+        }
+    }
+
+    /**
+     * SP-2 / D10：用终稿需求包里的候选方案合成一张方案卡。
+     *
+     * <p>选项 {@code value} 直接使用 {@code approach.id}，供用户选择快照做字符串级对账；
+     * {@code recommended} 至多一个（沿用终稿里的已选 id，即便来源是推断）。</p>
+     */
+    public RequirementClarifyService.ClarifyReply buildApproachCard(RequirementPackage pkg) {
+        RequirementClarifyService.ClarifyReply card = new RequirementClarifyService.ClarifyReply();
+        card.setType("question");
+        card.setMode(MODE_STRUCTURED);
+        card.setMessage("这个任务存在多个可行方案，需要先确认选哪一种，再出终稿与拆解。");
+        RequirementClarifyService.ClarifyQuestion question = new RequirementClarifyService.ClarifyQuestion();
+        question.setId("approach");
+        question.setText("选哪个方案进入拆解？");
+        question.setMultiple(false);
+        question.setAllowCustom(true);
+        question.setCustomPlaceholder("其他方案请补充说明");
+        String selectedId = pkg.selectedApproach() == null ? null : pkg.selectedApproach().id();
+        List<RequirementClarifyService.ClarifyOption> options = new ArrayList<>();
+        for (RequirementPackage.Approach approach : pkg.approaches()) {
+            RequirementClarifyService.ClarifyOption option = new RequirementClarifyService.ClarifyOption();
+            option.setValue(approach.id());
+            option.setLabel(approachLabel(approach));
+            option.setRecommended(selectedId != null && selectedId.equals(approach.id()));
+            options.add(option);
+        }
+        question.setOptions(options);
+        card.setQuestions(List.of(question));
+        return card;
+    }
+
+    /** 方案卡选项文案：id｜名称：做法（取舍：…；…）。 */
+    private String approachLabel(RequirementPackage.Approach approach) {
+        StringBuilder label = new StringBuilder(approach.id()).append("｜").append(approach.name());
+        if (approach.summary() != null && !approach.summary().isBlank()) {
+            label.append("：").append(approach.summary());
+        }
+        if (approach.tradeoffs() != null && !approach.tradeoffs().isEmpty()) {
+            label.append("（取舍：").append(String.join("；", approach.tradeoffs())).append("）");
+        }
+        return label.toString();
+    }
+
+    /** 最近一条 user 消息中 {@code questionId=approach} 的选择值；无则空列表。 */
+    public List<String> latestApproachSelections(List<RequirementMessage> messages) {
+        if (messages == null) {
+            return List.of();
+        }
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            RequirementMessage message = messages.get(i);
+            if (!"user".equals(message.getRole()) || message.getPayload() == null) {
+                continue;
+            }
+            try {
+                JsonNode selections = objectMapper.readTree(message.getPayload()).path("selections");
+                if (!selections.isArray()) {
+                    continue;
+                }
+                List<String> values = new ArrayList<>();
+                for (JsonNode selection : selections) {
+                    if (!"approach".equals(selection.path("questionId").asText())) {
+                        continue;
+                    }
+                    for (JsonNode value : selection.path("values")) {
+                        if (!value.asText().isBlank()) {
+                            values.add(value.asText());
+                        }
+                    }
+                }
+                if (!values.isEmpty()) {
+                    return values;
+                }
+            } catch (Exception e) {
+                log.debug("方案选择快照解析失败，跳过: err={}", e.getMessage());
+            }
+        }
+        return List.of();
+    }
+
+    /** 会话中是否已有方案卡（助手 payload 的 {@code questions[].id=approach}）。 */
+    public boolean hasApproachCard(List<RequirementMessage> messages) {
+        if (messages == null) {
+            return false;
+        }
+        for (RequirementMessage message : messages) {
+            if (!"assistant".equals(message.getRole()) || message.getPayload() == null) {
+                continue;
+            }
+            try {
+                JsonNode questions = objectMapper.readTree(message.getPayload()).path("questions");
+                if (!questions.isArray()) {
+                    continue;
+                }
+                for (JsonNode question : questions) {
+                    if ("approach".equals(question.path("id").asText())) {
+                        return true;
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("方案卡 payload 解析失败，跳过: err={}", e.getMessage());
+            }
+        }
+        return false;
+    }
+
+    /**
+     * CHAT 轮结构化追问宽松解析：仅认可 type=question 且 mode=structured 且校验合法；     * 其余（freeform/final/非 JSON/解析失败）一律返回 null → 调用方按纯文本落库。
      * 不抛异常：CHAT 是自由对话，LLM 输出 JSON 仅是引导型增强（需要用户回答时出推荐卡片），
      * 失败降级为普通聊天，与 CLARIFY 的 parseReply 严格路径完全隔离。
      */

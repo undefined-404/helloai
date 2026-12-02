@@ -1,6 +1,7 @@
 package com.helloai.core.task.port;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.helloai.common.constant.UncertaintyImpact;
 import com.helloai.common.constant.UncertaintyKind;
 
 import java.util.List;
@@ -38,14 +39,28 @@ import java.util.List;
  *             里真正被卡的 3 条草案一条标注都没拿到，根因就在这里。
  *             归一化（越界 / 自引用 / 去重）由落库侧统一做并留 WARN；服务端不据此改
  *             {@code dependsOn}（影响面 ≠ 依赖边，两者语义不同，不得互换）。
+ * @param impact 猜错该缺口的代价（`SP-9`）：`LOW` / `MEDIUM` / `HIGH`，缺失 / 非法值归一为
+ *             `MEDIUM`。这是拆解 Prompt 输出契约的可选键；只有 `UNCONFIRMED` 条目被要求必须标注。
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record UncertaintyDraft(
         String kind,
         String note,
         String ref,
-        List<Integer> blockedBy
+        List<Integer> blockedBy,
+        String impact
 ) {
+
+    /**
+     * 归一化 impact：模型缺失 / 写错 / 人工编辑传 null 一律回落 {@code MEDIUM}。
+     *
+     * <p>在紧凑构造器收口一次，保证「新建物料 / JSONB 反序列化 / 人工编辑」三条写入路径
+     * 不会各自产生不同的缺省口径；kind 不在此归一（非法 kind 要留 `task_plan_uncertainty_degraded`
+     * 审计，属于落库侧职责）。</p>
+     */
+    public UncertaintyDraft {
+        impact = UncertaintyImpact.normalize(impact);
+    }
 
     /** 已申报假设（= {@link UncertaintyKind#ASSUMPTION}）。 */
     public static final String KIND_ASSUMPTION = UncertaintyKind.ASSUMPTION.name();
@@ -67,7 +82,7 @@ public record UncertaintyDraft(
      * 生成**——生成规则只有一个事实源，否则两处都会各自编号。</p>
      */
     public UncertaintyDraft(String kind, String note) {
-        this(kind, note, null, null);
+        this(kind, note, null, null, null);
     }
 
     /**
@@ -77,7 +92,16 @@ public record UncertaintyDraft(
      * 空数组的语义是「模型明确声明不影响任何草案」，消费侧对两者的展示措辞不同。</p>
      */
     public UncertaintyDraft(String kind, String note, String ref) {
-        this(kind, note, ref, null);
+        this(kind, note, ref, null, null);
+    }
+
+    /**
+     * 不写 {@code impact} 的便捷构造（`SP-9` 之前的调用方与测试沿用）。
+     *
+     * <p>通过紧凑构造器把 {@code null} 归一为 {@code MEDIUM}，不在这里写第二份缺省逻辑。</p>
+     */
+    public UncertaintyDraft(String kind, String note, String ref, List<Integer> blockedBy) {
+        this(kind, note, ref, blockedBy, null);
     }
 }
 

@@ -48,6 +48,15 @@ export interface AssistantRoundOptions {
 }
 
 export const clarifyApi = {
+  // 显式「整理成方案」：直接以 CLARIFY 模式建会话并跑首轮，不产生 CHAT 确认卡
+  createClarify(message: string, plannerAgentId?: LongId | null, webSearchEnabled?: boolean | null,
+                clientToken?: string | null) {
+    return request.post<any, ClarifyConversationDetail>(
+      paths.clarifications.createClarify,
+      { message, plannerAgentId: plannerAgentId ?? null, webSearchEnabled: webSearchEnabled ?? null,
+        clientToken: clientToken ?? null },
+      { timeout: LLM_TIMEOUT_MS })
+  },
   // 新建会话（首条用户消息触发一轮 LLM；plannerAgentId 空=系统自动选择；新会话始终 CHAT 模式）
   create(message: string, plannerAgentId?: LongId | null, webSearchEnabled?: boolean | null,
          clientToken?: string | null) {

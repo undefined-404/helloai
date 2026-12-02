@@ -427,8 +427,8 @@
                   不确定性明细
                 </div>
                 <div
-                  v-for="(u, idx) in row.uncertainties"
-                  :key="idx"
+                  v-for="(u, idx) in principalUncertainties(row)"
+                  :key="'p' + idx"
                   class="dd-unc"
                 >
                   <el-tag
@@ -436,6 +436,13 @@
                     :type="u.kind === 'ASSUMPTION' ? 'info' : 'warning'"
                   >
                     {{ u.kind === 'ASSUMPTION' ? '假设' : '待确认' }}
+                  </el-tag>
+                  <el-tag
+                    size="small"
+                    class="dd-impact"
+                    :class="`is-${impactOf(u).toLowerCase()}`"
+                  >
+                    代价{{ impactLabel(u) }}
                   </el-tag>
                   <span
                     v-if="u.ref"
@@ -449,6 +456,56 @@
                     {{ blockedByText(u.blockedBy, row) }}
                   </span>
                 </div>
+                <div
+                  v-if="lowUncertainties(row).length"
+                  class="dd-low-toggle"
+                  @click="toggleLow(row)"
+                >
+                  <span>已折叠 {{ lowUncertainties(row).length }} 项低代价不确定性（LOW）</span>
+                  <span class="dd-low-toggle-action">{{ isLowExpanded(row) ? '收起' : '展开' }}</span>
+                </div>
+                <template v-if="isLowExpanded(row)">
+                  <div
+                    v-for="(u, idx) in lowUncertainties(row)"
+                    :key="'l' + idx"
+                    class="dd-unc"
+                  >
+                    <el-tag
+                      size="small"
+                      :type="u.kind === 'ASSUMPTION' ? 'info' : 'warning'"
+                    >
+                      {{ u.kind === 'ASSUMPTION' ? '假设' : '待确认' }}
+                    </el-tag>
+                    <el-tag
+                      size="small"
+                      class="dd-impact is-low"
+                    >
+                      代价低
+                    </el-tag>
+                    <span
+                      v-if="u.ref"
+                      class="dd-ref"
+                    >{{ u.ref }}</span>
+                    <span>{{ u.note }}</span>
+                    <span
+                      v-if="u.blockedBy?.length"
+                      class="dd-block"
+                    >
+                      {{ blockedByText(u.blockedBy, row) }}
+                    </span>
+                    <el-button
+                      v-if="canRelease(u)"
+                      link
+                      type="primary"
+                      size="small"
+                      class="dd-release"
+                      :loading="releasingKey === releaseKey(row, u, idx)"
+                      @click="releaseUncertainty(row, u)"
+                    >
+                      按 ASSUMPTION 放行
+                    </el-button>
+                  </div>
+                </template>
               </div>
             </div>
           </template>
@@ -819,6 +876,7 @@
                 <el-option
                   label="假设"
                   value="ASSUMPTION"
+                  :disabled="u.originalKind === 'UNCONFIRMED' && u.originalImpact !== 'LOW'"
                 />
                 <el-option
                   label="待检索"
@@ -829,9 +887,32 @@
                   value="TO_DERIVE"
                 />
               </el-select>
+              <el-select
+                v-model="u.impact"
+                class="ped-unc-impact"
+              >
+                <el-option
+                  label="代价低"
+                  value="LOW"
+                />
+                <el-option
+                  label="代价中"
+                  value="MEDIUM"
+                />
+                <el-option
+                  label="代价高"
+                  value="HIGH"
+                />
+              </el-select>
               <el-input
                 v-model="u.note"
                 placeholder="不确定性描述（如：目标表是否含已归档分区）"
+              />
+              <el-input
+                v-if="isReleaseInEdit(u)"
+                v-model="u.releaseReason"
+                class="ped-unc-reason"
+                placeholder="放行理由（必填，写入任务时间线审计）"
               />
               <button
                 type="button"
@@ -853,6 +934,9 @@
             <div class="ped-tip is-block">
               <div class="ped-tip-line">
                 <span>假设（ASSUMPTION）执行侧可自行验证、推翻即上报；待确认（UNCONFIRMED）须先验证再动手，无法验证则 BLOCKED 上报。保存时未填描述的条目会被丢弃。</span>
+              </div>
+              <div class="ped-tip-line">
+                <span>「猜错的代价」只决定能否一键放行：LOW 才可按键降级为假设并留痕，MEDIUM / HIGH 保持待确认。</span>
               </div>
             </div>
           </div>
@@ -1203,6 +1287,92 @@ function fmtUncertainties(uncertainties?: Uncertainty[] | null): string {
   return parts.length ? parts.join(' · ') : `${uncertainties.length} 项`
 }
 
+// SP-9：impact 三段归一（缺键/非法值按服务端口径回落 MEDIUM）
+function impactOf(u: Uncertainty): 'LOW' | 'MEDIUM' | 'HIGH' {
+  const value = String(u.impact || 'MEDIUM').trim().toUpperCase()
+  return value === 'LOW' || value === 'HIGH' ? value : 'MEDIUM'
+}
+
+function impactLabel(u: Uncertainty): string {
+  const impact = impactOf(u)
+  return impact === 'LOW' ? '低' : impact === 'HIGH' ? '高' : '中'
+}
+
+// SP-9：确认页默认折叠 LOW 项；MEDIUM / HIGH 始终摊开（阻塞语义不变）
+function principalUncertainties(row: SubTask): Uncertainty[] {
+  return (row.uncertainties ?? []).filter(u => impactOf(u) !== 'LOW')
+}
+
+function lowUncertainties(row: SubTask): Uncertainty[] {
+  return (row.uncertainties ?? []).filter(u => impactOf(u) === 'LOW')
+}
+
+// 仅 UNCONFIRMED + LOW 允许一键按 ASSUMPTION 放行
+function canRelease(u: Uncertainty): boolean {
+  return u.kind === 'UNCONFIRMED' && impactOf(u) === 'LOW'
+}
+
+const lowExpanded = ref<Set<string>>(new Set())
+
+function isLowExpanded(row: SubTask): boolean {
+  return lowExpanded.value.has(draftKey(row))
+}
+
+function toggleLow(row: SubTask) {
+  const key = draftKey(row)
+  const next = new Set(lowExpanded.value)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  lowExpanded.value = next
+}
+
+const releasingKey = ref<string | null>(null)
+
+function releaseKey(row: SubTask, u: Uncertainty, idx: number): string {
+  return `${draftKey(row)}#${u.ref ?? idx}`
+}
+
+async function releaseUncertainty(row: SubTask, u: Uncertainty) {
+  if (!props.task || !row.draftCode) {
+    ElMessage.error('草案缺少位置编号，请刷新后重试')
+    return
+  }
+  let reason = ''
+  try {
+    const res = await ElMessageBox.prompt(
+      `该缺口代价为 LOW（猜错不改变交付结论）。放行后按已申报假设处理，并写入任务时间线审计。`,
+      '按 ASSUMPTION 放行',
+      {
+        type: 'warning',
+        confirmButtonText: '放行',
+        cancelButtonText: '取消',
+        inputPlaceholder: '放行理由（必填）',
+        inputValidator: (value: string) => (value?.trim() ? true : '放行理由不能为空')
+      }
+    )
+    reason = (res.value || '').trim()
+  } catch {
+    return
+  }
+  const list = row.uncertainties ?? []
+  const targetIndex = list.indexOf(u)
+  if (targetIndex < 0) return
+  const next = list.map((item, idx) => idx === targetIndex
+    ? { ...item, kind: 'ASSUMPTION', releaseReason: reason }
+    : item)
+  releasingKey.value = releaseKey(row, u, lowUncertainties(row).indexOf(u))
+  try {
+    await subTaskApi.updateDraftByCode(props.task.id, row.draftCode, { uncertainties: next })
+    row.uncertainties = next.map((item) => {
+      const copy: Uncertainty = { ...item }
+      delete copy.releaseReason
+      return copy
+    })
+    ElMessage.success('已按 ASSUMPTION 放行，审计已记录')
+  } catch { /* 拦截器已弹错 */ }
+  finally { releasingKey.value = null }
+}
+
 /**
  * 草案自检结论（草案实体化）：挂在 `sub_task.context.gateFindings`，
  * 形状 `{ findings: [{ruleId, severity, evidence, subject}], ruleVersion, checkedAt|clearedAt }`。
@@ -1347,10 +1517,23 @@ const acceptanceKindOptions = [
 
 // --- G-010 草案人工修订（技能指派 + 执行约束） ---
 // --- G-011 扩展：不确定性逐条编辑（kind + note，空行保存时由服务端丢弃） ---
+// --- SP-9 扩展：impact / ref / blockedBy 随编辑回传，LOW 放行需填写理由 ---
+interface EditUncertainty {
+  kind: string
+  note: string
+  impact: string
+  ref?: string | null
+  blockedBy?: number[] | null
+  releaseReason?: string
+  /** 打开编辑弹窗时的原 kind / impact：用于判断「这是否是一次按假设放行」 */
+  originalKind?: string
+  originalImpact?: string
+}
+
 const editVisible = ref(false)
 const savingDraft = ref(false)
 const editingRow = ref<SubTask | null>(null)
-const editForm = ref<{ requiredSkills: string[]; constraints: string; acceptanceKind: string; uncertainties: { kind: string; note: string }[] }>(
+const editForm = ref<{ requiredSkills: string[]; constraints: string; acceptanceKind: string; uncertainties: EditUncertainty[] }>(
   { requiredSkills: [], constraints: '', acceptanceKind: 'AUTOMATED', uncertainties: [] }
 )
 
@@ -1388,29 +1571,63 @@ function openEdit(row: SubTask) {
     requiredSkills: [...(row.requiredSkills ?? [])],
     constraints: row.constraints ?? '',
     acceptanceKind: row.acceptanceKind ?? 'AUTOMATED',
-    uncertainties: (row.uncertainties ?? []).map(u => ({ kind: u.kind ?? 'UNCONFIRMED', note: u.note ?? '' }))
+    uncertainties: (row.uncertainties ?? []).map(u => ({
+      kind: u.kind ?? 'UNCONFIRMED',
+      note: u.note ?? '',
+      impact: impactOf(u),
+      ref: u.ref,
+      blockedBy: u.blockedBy,
+      originalKind: u.kind ?? 'UNCONFIRMED',
+      originalImpact: impactOf(u)
+    }))
   }
   editVisible.value = true
 }
 
 // 新增一条默认「待确认」空行（note 留空保存时服务端丢弃）
 function addUncertainty() {
-  editForm.value.uncertainties.push({ kind: 'UNCONFIRMED', note: '' })
+  editForm.value.uncertainties.push({
+    kind: 'UNCONFIRMED',
+    note: '',
+    impact: 'MEDIUM',
+    ref: null,
+    originalKind: '',
+    originalImpact: 'MEDIUM'
+  })
 }
 
 function removeUncertainty(idx: number) {
   editForm.value.uncertainties.splice(idx, 1)
 }
 
+// 编辑弹窗里把原 UNCONFIRMED 改成 ASSUMPTION = 一次放行（后端要求 LOW + 理由）
+function isReleaseInEdit(u: EditUncertainty): boolean {
+  return u.originalKind === 'UNCONFIRMED' && u.kind === 'ASSUMPTION'
+}
+
 async function saveEdit() {
   const row = editingRow.value
   if (!row) return
+  const missingReason = editForm.value.uncertainties.find(
+    u => u.note.trim() !== '' && isReleaseInEdit(u) && !(u.releaseReason ?? '').trim()
+  )
+  if (missingReason) {
+    ElMessage.error('按 ASSUMPTION 放行需填写放行理由')
+    return
+  }
   savingDraft.value = true
   try {
     // 保存前过滤空行（与服务端空白 note 丢弃口径一致），kind 下拉限定四值无需强校验
-    const uncertainties = editForm.value.uncertainties
+    // SP-9：impact / ref / blockedBy 必须随编辑回传，否则编辑一次就回落 MEDIUM 并丢标注
+    const uncertainties: Uncertainty[] = editForm.value.uncertainties
       .filter(u => u.note.trim() !== '')
-      .map(u => ({ kind: u.kind, note: u.note }))
+      .map((u) => {
+        const item: Uncertainty = { kind: u.kind, note: u.note, impact: u.impact }
+        if (u.ref) item.ref = u.ref
+        if (Array.isArray(u.blockedBy)) item.blockedBy = u.blockedBy
+        if (isReleaseInEdit(u)) item.releaseReason = (u.releaseReason ?? '').trim()
+        return item
+      })
     const payload = {
       requiredSkills: editForm.value.requiredSkills,
       constraints: editForm.value.constraints,
@@ -1427,7 +1644,11 @@ async function saveEdit() {
     row.requiredSkills = [...editForm.value.requiredSkills]
     row.constraints = editForm.value.constraints
     row.acceptanceKind = editForm.value.acceptanceKind as AcceptanceKind
-    row.uncertainties = uncertainties
+    row.uncertainties = uncertainties.map((item) => {
+      const copy: Uncertainty = { ...item }
+      delete copy.releaseReason
+      return copy
+    })
     ElMessage.success('草案已修订')
     editVisible.value = false
   } catch { /* 拦截器已弹错 */ }
@@ -2282,6 +2503,41 @@ function handleOpCommand(cmd: string, row: SubTask) {
   font-size: 12px;
   color: var(--ha-muted);
 }
+/* SP-9：猜错代价三档（LOW 才可一键按假设放行） */
+.dd-impact {
+  flex: none;
+}
+.dd-impact.is-low {
+  color: var(--ha-muted);
+}
+.dd-impact.is-medium {
+  color: var(--ha-warning-text, #B45309);
+}
+.dd-impact.is-high {
+  color: var(--ha-danger);
+}
+/* SP-9：LOW 条目默认折叠，点整行展开/收起 */
+.dd-low-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 6px 10px;
+  border: 1px dashed var(--ha-border);
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--ha-muted);
+  cursor: pointer;
+}
+.dd-low-toggle-action {
+  flex: none;
+  color: var(--ha-primary);
+}
+.dd-release {
+  flex: none;
+  margin-left: auto;
+}
 /* 说明性提示：解释「为什么这条要注意」，不参与状态色 */
 .dd-hint {
   margin-top: 4px;
@@ -2483,6 +2739,14 @@ function handleOpCommand(cmd: string, row: SubTask) {
 .ped-unc-row :deep(.el-select) {
   flex: none;
   width: 104px;
+}
+/* SP-9：代价档位与放行理由（理由仅当原 UNCONFIRMED 改为 ASSUMPTION 时出现） */
+.ped-unc-row :deep(.el-select.ped-unc-impact) {
+  width: 92px;
+}
+.ped-unc-row :deep(.el-input.ped-unc-reason) {
+  flex: none;
+  width: 220px;
 }
 /* 类型选项按语义着色（原型：待确认蓝 rgba(46,124,246,1) / 待检索橙 rgba(212,107,8,1)）；
    假设与待推导原型未给样本，沿用平台紫 / 弱化灰，不臆造新色 */

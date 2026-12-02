@@ -28,6 +28,7 @@ import com.helloai.core.task.port.SubTaskView;
 import com.helloai.core.task.service.AttachmentService;
 import com.helloai.core.review.service.ReviewService;
 import com.helloai.core.task.service.SubTaskService;
+import com.helloai.core.task.service.TaskService;
 import com.helloai.core.task.service.TaskTimelineService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -102,7 +103,7 @@ class ReviewRecheckExecutorTest {
                 platformAgentExecutionService, conversationService, taskTimelineService,
                 new VerdictParser(new ObjectMapper()),
                 evidenceAssembler,
-                subTaskService, new ReviewProperties(), mock(ReviewEvidenceMaterializer.class),
+                subTaskService, mock(TaskService.class), new ReviewProperties(), mock(ReviewEvidenceMaterializer.class),
                 // VU-2：复判不送图，能力判定按不支持（false）
                 mock(ImageInputCapabilityPolicy.class));
         executor = new ReviewRecheckExecutor(recordReviewService, subTaskService,

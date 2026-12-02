@@ -93,8 +93,36 @@ class SubTaskProjectionTest {
                 "MEDIUM", 0, List.of(), null, SubTaskStatus.PENDING,
                 Map.of(),
                 List.of(new UncertaintyDraft(UncertaintyDraft.KIND_UNCONFIRMED,
-                        "A/B/C 对应哪三款真实产品待拍板", "U1", blockedBy)),
+                        "A/B/C 对应哪三款真实产品待拍板", "U1", blockedBy, "HIGH")),
                 AcceptanceKind.REVIEWED, null, null);
+    }
+
+    @Test
+    @DisplayName("SP-9：猜错代价 impact 必须逐层保真（draft → entity → view）")
+    void shouldPreserveImpactRoundTrip() {
+        SubTaskView view = SubTaskProjection.toView(
+                SubTaskProjection.toEntity(draftWithBlockedBy(List.of(2))));
+
+        assertThat(view.uncertainties()).hasSize(1);
+        assertThat(view.uncertainties().get(0).impact()).isEqualTo("HIGH");
+        // 同一份模型输出经 JSONB 实体再投影，不能把 HIGH 掉回缺省 MEDIUM
+        assertThat(SubTaskProjection.toEntity(draftWithBlockedBy(List.of(2)))
+                .getUncertainties().get(0).getImpact()).isEqualTo("HIGH");
+    }
+
+    @Test
+    @DisplayName("SP-9：未标注 / 非法 impact 在实体与视图两层都回落 MEDIUM")
+    void shouldDefaultImpactToMedium() {
+        UncertaintyDraft draft = new UncertaintyDraft(
+                UncertaintyDraft.KIND_UNCONFIRMED, "缺口", "U1", null, "CRITICAL");
+
+        SubTaskView view = SubTaskProjection.toView(SubTaskProjection.toEntity(
+                new SubTaskDraft(1L, "草案", "content", "deliverable", "acceptance",
+                        "MEDIUM", 0, List.of(), null, SubTaskStatus.PENDING, Map.of(),
+                        List.of(draft), AcceptanceKind.REVIEWED, null, null)));
+
+        assertThat(draft.impact()).isEqualTo("MEDIUM");
+        assertThat(view.uncertainties().get(0).impact()).isEqualTo("MEDIUM");
     }
 
     @Test

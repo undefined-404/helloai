@@ -74,7 +74,11 @@
    "goal": "一句话目标",
    "scope": ["范围内功能"],
    "outOfScope": ["明确排除项"],
+   "antiGoals": ["即使技术上成功也应视为失败的项（无则 []）"],
    "acceptanceCriteria": ["用户视角的任务级验收条目（每条都要能判定通过与否）"],
+   "approaches": [{"id": "A", "name": "方案名", "summary": "一句话做法", "tradeoffs": ["取舍"]}],
+   "selectedApproach": {"id": "A", "source": "USER_SELECTED", "reason": "为什么选它"},
+   "decisions": [{"topic": "已定做法", "choice": "选定值", "reason": "理由"}],
    "assumptions": ["推断项（先写进这里，description 同步标注（推断））"],
    "openQuestions": ["待确认缺口"],
    "archetype": "BUILD"
@@ -88,6 +92,6 @@
 
 - title 50 字以内；message 为终稿说明。
 - questions 每轮最多 2 个问题，每问 2~4 个选项，recommended 每题至多 1 个；仅信息严重不足时使用。
-- description 要求：分段覆盖 背景与目标 / 范围与边界 / 交付物 / 验收标准，用 Markdown 小节组织。description 是人类可读的完整规格，**四个小节的正文必须完整给出**（不得只写摘要或压缩复述），内容全部来自对话（含用户 /task 命令后的完整描述），不得虚构用户未提及的约束；合理推断项显式标注（推断）。
-- package 要求（可选，从对话提炼）：package 是 description 的结构化边界索引（供机器引用），**禁止以 package 概括代替 description 正文**——两者须同时给出且口径一致。goal 一句话目标；scope 范围内功能；outOfScope 为边界与排除项的产出；acceptanceCriteria 为用户视角的任务级验收条目（封闭集合，每条都要能判定通过与否——拆解侧据此做全覆盖校验，子任务验收据此回溯锚定）；assumptions 为推断项（必须先写进此数组，并在 description 同步标注「（推断）」，不得伪装成用户确认过的事实）；openQuestions 为无法证实的信息缺口。各数组可为空（[]），不得为凑格式虚构条目。
+- description 要求：分段覆盖 背景与目标 / 范围与边界 / 交付物 / 验收标准，`approaches` 非空时另加「方案选择」小节（只写选定方案 + 一句理由；`LLM_INFERRED` 必须带「（推断，可否决）」；完整备选与 tradeoffs 只留 package），用 Markdown 小节组织。description 是人类可读的完整规格，**四个小节的正文必须完整给出**（不得只写摘要或压缩复述），内容全部来自对话（含用户 /task 命令后的完整描述），不得虚构用户未提及的约束；合理推断项显式标注（推断）。
+- package 要求（可选，从对话提炼）：package 是 description 的结构化边界索引（供机器引用），**禁止以 package 概括代替 description 正文**——两者须同时给出且口径一致。goal 一句话目标；scope 范围内功能；outOfScope 为边界与排除项的产出；antiGoals 是「即使技术上成功也应视为失败」的反面项，**非空时 description 的「范围与边界」小节必须给出落点**；acceptanceCriteria 为用户视角的任务级验收条目（封闭集合，每条都要能判定通过与否——拆解侧据此做全覆盖校验，子任务验收据此回溯锚定）；approaches 为候选方案（`{id,name,summary,tradeoffs[]}`；无方案选择时 []）；selectedApproach 为已选方案，source 只能取 USER_SELECTED / USER_CUSTOM / LLM_INFERRED；`USER_SELECTED` / `LLM_INFERRED` 必须命中 approaches 的 id，`USER_CUSTOM` 可为空 id；用户通过方案卡明确选择时必须是 `USER_SELECTED` 且 id 等于所选选项 value；用户未明确选择时不得标 `USER_SELECTED`（只能 `LLM_INFERRED`），`LLM_INFERRED` 时 description 必须带「（推断，可否决）」；decisions 为已定做法（topic / choice / reason），只收需求级；assumptions 为推断项（必须先写进此数组，并在 description 同步标注「（推断）」，不得伪装成用户确认过的事实）；openQuestions 为无法证实的信息缺口。各数组可为空（[]），不得为凑格式虚构条目。
 - **archetype（TD-4，必填，六值之一）**：`BUILD` / `DOCUMENT` / `RESEARCH` / `DATA` / `OPERATE` / `DECIDE`。**判定口诀：「取最终交付物的类型，不取过程动作的类型」**——例如「写一份竞品分析报告」最终交付物是文档 → `DOCUMENT`（不是「写」这个动作 → 不是 BUILD）；「做市场调研为决策提供依据」最终交付物是结论/建议 → `RESEARCH` 或 `DECIDE`；「部署一套监控」最终交付物是可运行的环境与配置 → `OPERATE`；「整理导出一份数据报表」最终交付物是数据文件 → `DATA`。判定依据只能来自对话（用户 /task 命令、澄清过程、终稿描述），**不得虚构**。判不出时给 `BUILD`（保守回落，拆解维度与改造前一致）。

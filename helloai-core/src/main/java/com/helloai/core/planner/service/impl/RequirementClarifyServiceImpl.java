@@ -229,6 +229,21 @@ public class RequirementClarifyServiceImpl implements RequirementClarifyService 
         return orchestrator.doRound(conversation, firstMessage.trim());
     }
 
+    @Override
+    public ClarifyConversationDetail createClarify(String firstMessage, Long plannerAgentId,
+                                                   Boolean webSearchEnabled, String clientToken) {
+        RequirementConversation conversation =
+                orchestrator.createConversation(firstMessage, plannerAgentId, webSearchEnabled, clientToken);
+        conversationService.lambdaUpdate()
+                .eq(RequirementConversation::getId, conversation.getId())
+                .set(RequirementConversation::getMode, RequirementClarifyService.MODE_CLARIFY)
+                .set(RequirementConversation::getPendingClarifyConfirm, 0)
+                .set(RequirementConversation::getClarifyDeclined, 0)
+                .update();
+        return orchestrator.sendMessage(conversation.getId(), firstMessage.trim(), null);
+    }
+
+
     /** Planner 下拉选数据源（平台内 PLANNER 可选 + 在班外部 Agent 置灰）。 */
     @Override
     public List<PlannerAgentPicker.PlannerOption> listPlannerOptions() {

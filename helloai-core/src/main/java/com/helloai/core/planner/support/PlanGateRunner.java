@@ -62,7 +62,7 @@ public class PlanGateRunner {
         for (SubTaskView d : drafts) {
             result.add(new DraftGateChecker.DraftSnapshot(
                     d.id(), d.draftCode(), d.title(), d.content(), d.deliverable(), d.acceptance(),
-                    declaredKind(d), d.dependsOn()));
+                    declaredKind(d), d.dependsOn(), paths(d, "create"), paths(d, "modify")));
         }
         return result;
     }
@@ -71,6 +71,28 @@ public class PlanGateRunner {
     public static String refOf(SubTaskView d) {
         return d.draftCode() != null && !d.draftCode().isBlank()
                 ? d.draftCode() : String.valueOf(d.id());
+    }
+
+    /** 从草案 context 读取 fileScope 路径（`SP-8`）；类型异常回落空列表。 */
+    private static List<String> paths(SubTaskView draft, String key) {
+        if (draft.context() == null) {
+            return List.of();
+        }
+        Object raw = draft.context().get(SubTaskContextKeys.FILE_SCOPE);
+        if (!(raw instanceof Map<?, ?> scope)) {
+            return List.of();
+        }
+        Object paths = scope.get(key);
+        if (!(paths instanceof List<?> list)) {
+            return List.of();
+        }
+        List<String> result = new ArrayList<>();
+        for (Object item : list) {
+            if (item instanceof String s && !s.isBlank()) {
+                result.add(s.trim());
+            }
+        }
+        return result;
     }
 
     /** 显式声明的 kind 原文由拆解侧落在 {@code context}，见 {@code SubTaskContextKeys.ACCEPTANCE_KIND_DECLARED}。 */

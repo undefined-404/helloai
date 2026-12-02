@@ -89,7 +89,8 @@ public final class AcceptanceSatisfiabilityChecker {
             if (u == null) {
                 continue;
             }
-            out.add(new UncertaintyDraft(u.kind(), u.note(), resolveRef(u.ref(), i + 1, used), u.blockedBy()));
+            out.add(new UncertaintyDraft(u.kind(), u.note(), resolveRef(u.ref(), i + 1, used),
+                    u.blockedBy(), u.impact()));
         }
         return out;
     }

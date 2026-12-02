@@ -125,12 +125,37 @@ export interface GitPreflightResult {
   elapsedMs?: number | string | null
 }
 
+/** 终稿候选方案（SP-2，packageSummary.approaches[]） */
+export interface PackageApproach {
+  id: string
+  name: string
+  summary?: string | null
+  tradeoffs?: string[]
+}
+
+/** 终稿已选方案（SP-2） */
+export interface PackageSelectedApproach {
+  id?: string | null
+  /** USER_SELECTED / USER_CUSTOM / LLM_INFERRED */
+  source: string
+  reason?: string | null
+}
+
+/** 终稿方案摘要（SP-2，只下发展示所需字段） */
+export interface PackageSummary {
+  antiGoals?: string[]
+  approaches?: PackageApproach[]
+  selectedApproach?: PackageSelectedApproach | null
+}
+
 /** 会话 + 全部消息（create / send / detail 统一返回） */
 export interface ClarifyConversationDetail {
   conversation: import('./entities').RequirementConversation
   messages: import('./entities').RequirementMessage[]
   // 会话关联任务是否仍存在（仅 detail 返回）；FINALIZED 且为 false 时可重新生成
   taskExists?: boolean
+  /** SP-2：终稿方案摘要；老数据/无方案选择时为 undefined */
+  packageSummary?: PackageSummary | null
   /**
    * SKX-13：技能执行的运行记录 id。非空 ⇒ 本轮是技能执行且**尚未出结果**，
    * 前端据此启动轮询（skillRunStatus / skillRunPhase 显示进度）。

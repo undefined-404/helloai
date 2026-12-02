@@ -198,7 +198,7 @@ public class PlanDraftServiceImpl implements PlanDraftService {
                 normalized.add(u);
             } else {
                 normalized.add(new UncertaintyDraft(UncertaintyKind.UNCONFIRMED.name(),
-                        u.note(), u.ref(), u.blockedBy()));
+                        u.note(), u.ref(), u.blockedBy(), u.impact()));
             }
         }
         return normalized;

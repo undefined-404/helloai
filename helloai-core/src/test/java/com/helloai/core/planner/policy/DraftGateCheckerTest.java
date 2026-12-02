@@ -49,8 +49,8 @@ class DraftGateCheckerTest {
     @DisplayName("门 1：互相依赖成环 → G1_CYCLE 阻断，draftRef 为空（批次级问题）")
     void shouldBlockCycle() {
         DraftGateChecker.Result result = DraftGateChecker.check(List.of(
-                draft(201L, "交付物甲完整清单", "验收判据甲说明文字内容", null, List.of(202L)),
-                draft(202L, "交付物乙完整清单", "验收判据乙说明文字内容", null, List.of(201L))));
+                draft(201L, "交付物甲完整清单", "验收判据甲说明文字内容内容", null, List.of(202L)),
+                draft(202L, "交付物乙完整清单", "验收判据乙说明文字内容内容", null, List.of(201L))));
 
         assertThat(ruleIds(result)).containsExactly(DraftGateChecker.G1_CYCLE);
         assertThat(result.blocking().get(0).draftRef()).isNull();
@@ -60,8 +60,8 @@ class DraftGateCheckerTest {
     @DisplayName("门 1：依赖指向批次外草案 + 自引用分别命中，draftRef 指向真实草案 id")
     void shouldBlockUnknownAndSelfDependency() {
         DraftGateChecker.Result result = DraftGateChecker.check(List.of(
-                draft(301L, "交付物甲完整清单", "验收判据甲说明文字内容", null, List.of(999L)),
-                draft(302L, "交付物乙完整清单", "验收判据乙说明文字内容", null, List.of(302L))));
+                draft(301L, "交付物甲完整清单", "验收判据甲说明文字内容内容", null, List.of(999L)),
+                draft(302L, "交付物乙完整清单", "验收判据乙说明文字内容内容", null, List.of(302L))));
 
         assertThat(ruleIds(result)).containsExactly(
                 DraftGateChecker.G1_DEP_OUT_OF_RANGE, DraftGateChecker.G1_SELF_DEP);
@@ -74,8 +74,8 @@ class DraftGateCheckerTest {
     @DisplayName("门 1：重复依赖同一草案不算缺陷（不报悬空/自引用/环）")
     void shouldTolerateDuplicateDependency() {
         DraftGateChecker.Result result = DraftGateChecker.check(List.of(
-                draft(401L, "交付物甲完整清单", "验收判据甲说明文字内容", null, null),
-                draft(402L, "交付物乙完整清单", "验收判据乙说明文字内容", null, List.of(401L, 401L))));
+                draft(401L, "交付物甲完整清单", "验收判据甲说明文字内容内容", null, null),
+                draft(402L, "交付物乙完整清单", "验收判据乙说明文字内容内容", null, List.of(401L, 401L))));
 
         assertThat(result.hasBlocking()).isFalse();
     }
@@ -94,6 +94,31 @@ class DraftGateCheckerTest {
             assertThat(f.ruleVersion()).isEqualTo(DraftGateChecker.RULE_VERSION);
             assertThat(f.draftRef()).isEqualTo("501");
         });
+    }
+
+    @Test
+    @DisplayName("门 2：acceptance 含空话 → G2_VAGUE_ACCEPTANCE warn，不加入阻断集")
+    void shouldWarnVagueAcceptance() {
+        DraftGateChecker.Result result = DraftGateChecker.check(List.of(
+                draft(601L, "接口实现代码文件", "交付后按需处理兼容性", null, null)));
+
+        assertThat(result.hasBlocking()).isFalse();
+        assertThat(result.warnings())
+                .anySatisfy(f -> {
+                    assertThat(f.ruleId()).isEqualTo(DraftGateChecker.G2_VAGUE_ACCEPTANCE);
+                    assertThat(f.severity()).isEqualTo(DraftGateChecker.SEVERITY_WARN);
+                    assertThat(f.disposition()).isEqualTo(DraftGateChecker.DISPOSITION_OPEN);
+                });
+    }
+
+    @Test
+    @DisplayName("门 2：可观察验收不命中空话词表")
+    void shouldNotWarnConcreteAcceptance() {
+        DraftGateChecker.Result result = DraftGateChecker.check(List.of(
+                draft(602L, "接口实现代码文件", "接口返回 200 且响应体含 taskId 字段", "AUTOMATED", null)));
+
+        assertThat(result.hasBlocking()).isFalse();
+        assertThat(result.warnings()).isEmpty();
     }
 
     @Test
@@ -171,8 +196,8 @@ class DraftGateCheckerTest {
     void checkFieldsShouldIgnoreDependencyStructure() {
         // 成环批次：整批门禁拦，单条复检不重复报环
         assertThat(DraftGateChecker.checkFields(List.of(
-                draft(1101L, "交付物甲完整清单", "验收判据甲说明文字内容", null, List.of(1102L)),
-                draft(1102L, "交付物乙完整清单", "验收判据乙说明文字内容", null, List.of(1101L))))
+                draft(1101L, "交付物甲完整清单", "验收判据甲说明文字内容内容", null, List.of(1102L)),
+                draft(1102L, "交付物乙完整清单", "验收判据乙说明文字内容内容", null, List.of(1101L))))
                 .hasBlocking()).isFalse();
 
         // 字段被改坏：必须能拦住
@@ -186,8 +211,8 @@ class DraftGateCheckerTest {
     @DisplayName("结论可按草案 id 分组；批次级问题键为 null（供落库侧绑到首条）")
     void shouldGroupFindingsByDraft() {
         DraftGateChecker.Result result = DraftGateChecker.check(List.of(
-                draft(1201L, "交付物甲完整清单", "验收判据甲说明文字内容", null, List.of(1202L)),
-                draft(1202L, "交付物乙完整清单", "验收判据乙说明文字内容", null, List.of(1201L))));
+                draft(1201L, "交付物甲完整清单", "验收判据甲说明文字内容内容", null, List.of(1202L)),
+                draft(1202L, "交付物乙完整清单", "验收判据乙说明文字内容内容", null, List.of(1201L))));
 
         var grouped = result.byDraft();
         assertThat(grouped).containsKey(null);
@@ -199,7 +224,7 @@ class DraftGateCheckerTest {
     @DisplayName("B2：draftRef 暴露稳定 code 而非行 id（有 code 时 code 优先）")
     void shouldExposeStableCodeAsDraftRef() {
         DraftGateChecker.Result result = DraftGateChecker.check(List.of(
-                draft(301L, "202611090301", "交付物甲完整清单", "验收判据甲说明文字内容", null, List.of(999L))));
+                draft(301L, "202611090301", "交付物甲完整清单", "验收判据甲说明文字内容内容", null, List.of(999L))));
 
         assertThat(result.blocking()).singleElement().satisfies(f -> {
             assertThat(f.ruleId()).isEqualTo(DraftGateChecker.G1_DEP_OUT_OF_RANGE);
@@ -212,7 +237,7 @@ class DraftGateCheckerTest {
     @DisplayName("B2：存量无 code 草案回落 id 字符串（fail-closed，判定不失效）")
     void shouldFallbackToIdStringWhenCodeMissing() {
         DraftGateChecker.Result result = DraftGateChecker.check(List.of(
-                draft(302L, "交付物乙完整清单", "验收判据乙说明文字内容", null, List.of(302L))));
+                draft(302L, "交付物乙完整清单", "验收判据乙说明文字内容内容", null, List.of(302L))));
 
         assertThat(result.blocking()).singleElement().satisfies(f -> {
             assertThat(f.ruleId()).isEqualTo(DraftGateChecker.G1_SELF_DEP);
@@ -224,7 +249,7 @@ class DraftGateCheckerTest {
     @DisplayName("B2：byDraft 按 code 分组（无 code 回落 id 字符串）")
     void shouldGroupFindingsByCode() {
         DraftGateChecker.Result result = DraftGateChecker.check(List.of(
-                draft(1201L, "202611091201", "交付物甲完整清单", "验收判据甲说明文字内容", null, List.of(999L)),
+                draft(1201L, "202611091201", "交付物甲完整清单", "验收判据甲说明文字内容内容", null, List.of(999L)),
                 draft(1202L, "", "接口实现代码文件", "接口返回 200 状态码", null, List.of(998L))));
 
         var grouped = result.byDraft();
@@ -242,8 +267,8 @@ class DraftGateCheckerTest {
     void shouldBlockDepthOverLimit() {
         // DECIDE 档上限 1：`-001` 是第 1 层（合法），`-001-001` 是第 2 层（超限）
         DraftGateChecker.Result result = DraftGateChecker.check(List.of(
-                draft(1301L, "202611091301", "交付物甲完整清单", "验收判据甲说明文字内容", null, null),
-                draft(1302L, "202611091301-001", "交付物乙完整清单", "验收判据乙说明文字内容", null, null),
+                draft(1301L, "202611091301", "交付物甲完整清单", "验收判据甲说明文字内容内容", null, null),
+                draft(1302L, "202611091301-001", "交付物乙完整清单", "验收判据乙说明文字内容内容", null, null),
                 draft(1303L, "202611091301-001-001", "交付物丙完整清单", "验收判据丙说明文字内容", null, null)
         ), 1);
 
@@ -258,8 +283,8 @@ class DraftGateCheckerTest {
     @DisplayName("G3：层级恰好等于上限 → 放行（边界不是越界）")
     void shouldAllowDepthAtLimit() {
         DraftGateChecker.Result result = DraftGateChecker.check(List.of(
-                draft(1311L, "202611091311", "交付物甲完整清单", "验收判据甲说明文字内容", null, null),
-                draft(1312L, "202611091311-001", "交付物乙完整清单", "验收判据乙说明文字内容", null, null)
+                draft(1311L, "202611091311", "交付物甲完整清单", "验收判据甲说明文字内容内容", null, null),
+                draft(1312L, "202611091311-001", "交付物乙完整清单", "验收判据乙说明文字内容内容", null, null)
         ), 1);
 
         assertThat(result.hasBlocking()).isFalse();
@@ -270,7 +295,7 @@ class DraftGateCheckerTest {
     void shouldSkipDepthForLegacyRowsWithoutCode() {
         // maxDepth 取 0 才会把「根层」也判出来；若把无 code 当根层，这里就会误报
         DraftGateChecker.Result result = DraftGateChecker.check(List.of(
-                draft(1321L, "交付物甲完整清单", "验收判据甲说明文字内容", null, null)
+                draft(1321L, "交付物甲完整清单", "验收判据甲说明文字内容内容", null, null)
         ), 0);
 
         assertThat(result.hasBlocking()).isFalse();
@@ -281,7 +306,7 @@ class DraftGateCheckerTest {
     void shouldSkipDepthWhenLimitNotProvided() {
         DraftGateChecker.Result result = DraftGateChecker.check(List.of(
                 draft(1331L, "202611091331-001-001-001", "交付物甲完整清单",
-                        "验收判据甲说明文字内容", null, null)
+                        "验收判据甲说明文字内容内容", null, null)
         ), DraftGateChecker.NO_DEPTH_LIMIT);
 
         assertThat(result.hasBlocking()).isFalse();
@@ -296,5 +321,32 @@ class DraftGateCheckerTest {
         assertThat(DraftGateChecker.depthOf("202611091341-001-001-001")).isEqualTo(3);
         assertThat(DraftGateChecker.depthOf(null)).isEqualTo(-1);
         assertThat(DraftGateChecker.depthOf("  ")).isEqualTo(-1);
+    }
+
+    @Test
+    @DisplayName("SP-8：可并行草案 modify 路径重叠 → FILE_SCOPE_OVERLAP warn（大小写/分隔符归一）")
+    void shouldWarnFileScopeOverlapForParallelDrafts() {
+        DraftGateChecker.Result result = DraftGateChecker.check(List.of(
+                new DraftSnapshot(701L, null, "甲", "内容", "交付甲", "验收判据甲说明文字内容", null, List.of(),
+                        List.of(), List.of("src/Feature.java")),
+                new DraftSnapshot(702L, null, "乙", "内容", "交付乙", "验收判据乙说明文字内容", null, List.of(),
+                        List.of(), List.of("./SRC/feature.java"))));
+
+        assertThat(result.hasBlocking()).isFalse();
+        assertThat(result.warnings()).anySatisfy(f ->
+                assertThat(f.ruleId()).isEqualTo(DraftGateChecker.FILE_SCOPE_OVERLAP));
+    }
+
+    @Test
+    @DisplayName("SP-8：存在依赖路径（直接或传递）不算并行，不报重叠")
+    void shouldNotWarnFileScopeWhenDependencyPathExists() {
+        DraftGateChecker.Result result = DraftGateChecker.check(List.of(
+                new DraftSnapshot(801L, null, "乙", "内容", "交付乙", "验收判据乙说明文字内容", null, List.of(),
+                        List.of(), List.of("src/Base.java")),
+                new DraftSnapshot(802L, null, "甲", "内容", "交付甲", "验收判据甲说明文字内容", null, List.of(801L),
+                        List.of(), List.of("src/Base.java"))));
+
+        assertThat(result.warnings().stream()
+                .noneMatch(f -> DraftGateChecker.FILE_SCOPE_OVERLAP.equals(f.ruleId()))).isTrue();
     }
 }

@@ -43,6 +43,17 @@ class ClarifyReplyParserProcessPayloadTest {
     }
 
     @Test
+    @DisplayName("工作台转任务种子 payload（SP-15）：来源 / 勾选条数 / 种子字数三字段")
+    void seedSourcePayload_carriesProvenance() throws Exception {
+        JsonNode node = objectMapper.readTree(
+                parser.buildSeedSourcePayload("workbench_selected", 3, 520));
+
+        assertThat(node.path("seedSource").asText()).isEqualTo("workbench_selected");
+        assertThat(node.path("selectedCount").asInt()).isEqualTo(3);
+        assertThat(node.path("seedChars").asInt()).isEqualTo(520);
+    }
+
+    @Test
     @DisplayName("空过程 + 无搜索 ⇒ 不写 payload（返回 null，避免给纯文本回复塞空对象）")
     void webSearchOnlyPayload_emptyProcessAndNoSearch_returnsNull() {
         assertThat(parser.buildWebSearchOnlyPayload(null, RoundProcess.EMPTY)).isNull();

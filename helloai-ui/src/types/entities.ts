@@ -231,7 +231,19 @@ export interface Uncertainty {
    * 缺键 = 未申报影响面；空数组 = 明确申报「只卡自己」——两者展示措辞不同，不要合并。
    */
   blockedBy?: number[] | null
+  /**
+   * 猜错该缺口的代价（SP-9）：LOW / MEDIUM / HIGH。
+   * 缺键 / 非法值由服务端统一回落 MEDIUM；仅 UNCONFIRMED + LOW 可在确认页按 ASSUMPTION 放行。
+   */
+  impact?: UncertaintyImpact | string | null
+  /**
+   * 按 ASSUMPTION 放行的理由：仅请求字段，服务端写入任务时间线审计后丢弃，不落 JSONB。
+   */
+  releaseReason?: string | null
 }
+
+// SP-9 不确定性「猜错的代价」三档（对齐后端 UncertaintyImpact）
+export type UncertaintyImpact = 'LOW' | 'MEDIUM' | 'HIGH'
 
 // G-011 / TD-7 不确定性类别（对齐后端 UncertaintyKind）
 export type UncertaintyKind = 'ASSUMPTION' | 'UNCONFIRMED' | 'TO_LOOK_UP' | 'TO_DERIVE'

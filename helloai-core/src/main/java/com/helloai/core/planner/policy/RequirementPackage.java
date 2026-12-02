@@ -27,21 +27,62 @@ public record RequirementPackage(
         String goal,
         List<String> scope,
         List<String> outOfScope,
+        List<String> antiGoals,
         List<String> acceptanceCriteria,
         List<String> assumptions,
-        List<String> openQuestions) {
+        List<String> openQuestions,
+        List<Approach> approaches,
+        SelectedApproach selectedApproach,
+        List<Decision> decisions) {
+
+    /** 方案选择来源：用户在卡上选中现成方案。 */
+    public static final String SOURCE_USER_SELECTED = "USER_SELECTED";
+    /** 方案选择来源：用户自定义输入，未命中现成方案。 */
+    public static final String SOURCE_USER_CUSTOM = "USER_CUSTOM";
+    /** 方案选择来源：模型推断（含 {@code /task} 直出）；必须显式标注「（推断，可否决）」。 */
+    public static final String SOURCE_LLM_INFERRED = "LLM_INFERRED";
+
+    /** 候选方案。 */
+    public record Approach(String id, String name, String summary, List<String> tradeoffs) {
+    }
+
+    /** 已选方案（id 为空仅允许 {@link #SOURCE_USER_CUSTOM}）。 */
+    public record SelectedApproach(String id, String source, String reason) {
+    }
+
+    /** 已定做法（需求级）。 */
+    public record Decision(String topic, String choice, String reason) {
+    }
 
     /** 全空需求包（无任何字段内容时的等价形态；渲染输出占位文案）。 */
     public static final RequirementPackage EMPTY =
-            new RequirementPackage(null, List.of(), List.of(), List.of(), List.of(), List.of());
+            new RequirementPackage(null, List.of(), List.of(), List.of(), List.of(), List.of(),
+                    List.of(), List.of(), null, List.of());
 
-    /** 是否为空需求包：六字段全无内容（goal 为空且五数组全空）。 */
+    /**
+     * 六字段兼容构造（旧调用方 / 存量测试）：新增四字段填空。
+     *
+     * @deprecated 新代码请用十字段主构造器；本构造器仅为存量调用点零改动保留。
+     */
+    @Deprecated
+    public RequirementPackage(String goal, List<String> scope, List<String> outOfScope,
+                              List<String> acceptanceCriteria, List<String> assumptions,
+                              List<String> openQuestions) {
+        this(goal, scope, outOfScope, List.of(), acceptanceCriteria, assumptions, openQuestions,
+                List.of(), null, List.of());
+    }
+
+    /** 是否为空需求包：十字段全无内容。 */
     public boolean isEmpty() {
         return (goal == null || goal.isBlank())
                 && scope.isEmpty()
                 && outOfScope.isEmpty()
+                && antiGoals.isEmpty()
                 && acceptanceCriteria.isEmpty()
                 && assumptions.isEmpty()
-                && openQuestions.isEmpty();
+                && openQuestions.isEmpty()
+                && approaches.isEmpty()
+                && selectedApproach == null
+                && decisions.isEmpty();
     }
 }

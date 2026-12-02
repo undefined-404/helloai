@@ -3,6 +3,7 @@ package com.helloai.core.review.support;
 import com.helloai.common.config.ReviewProperties;
 import com.helloai.common.constant.AgentRole;
 import com.helloai.common.constant.SubTaskContextKeys;
+import com.helloai.common.constant.TaskContextKeys;
 import com.helloai.common.constant.TimelineEventCode;
 import com.helloai.core.agent.domain.AgentResult;
 import com.helloai.core.agent.domain.AgentTask;
@@ -17,7 +18,9 @@ import com.helloai.core.task.entity.TaskTimeline;
 import com.helloai.core.task.port.ConstraintRefView;
 import com.helloai.core.task.port.SubTaskView;
 import com.helloai.core.task.port.UncertaintyView;
+import com.helloai.core.task.port.TaskView;
 import com.helloai.core.task.service.SubTaskService;
+import com.helloai.core.task.service.TaskService;
 import com.helloai.core.task.service.TaskTimelineService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -108,6 +111,7 @@ public class ReviewExecutionEngine {
     private final VerdictParser verdictParser;
     private final ReviewEvidenceAssembler reviewEvidenceAssembler;
     private final SubTaskService subTaskService;
+    private final TaskService taskService;
     private final ReviewProperties reviewProperties;
     private final ReviewEvidenceMaterializer evidenceMaterializer;
     /**
@@ -583,6 +587,7 @@ public class ReviewExecutionEngine {
                 .replace("{{DELIVERABLE}}", VerdictParser.nullToEmpty(subTask.deliverable()))
                 .replace("{{ACCEPTANCE}}", VerdictParser.nullToEmpty(subTask.acceptance()))
                 .replace("{{CONSTRAINTS}}", renderConstraints(subTask))
+                .replace("{{REVIEW_FOCUS}}", renderReviewFocus(subTask))
                 .replace("{{CONSTRAINT_REFS}}", renderConstraintRefs(subTask))
                 .replace("{{REQUIRED_SKILLS}}", renderRequiredSkills(subTask))
                 .replace("{{UNCERTAINTIES}}", renderUncertainties(subTask))
@@ -659,6 +664,32 @@ public class ReviewExecutionEngine {
     }
 
     /** D7：执行约束渲染——非空注入「执行约束：…」，空时「（无）」（G-010 缺口③清偿）。 */
+    /** `SP-3`：只注入 draftRef 命中当前草案的计划级审查焦点；无则显式占位。 */
+    private String renderReviewFocus(SubTaskView subTask) {
+        TaskView task = taskService.getView(subTask.taskId());
+        if (task == null || task.context() == null) {
+            return "（无计划级审查焦点）";
+        }
+        Object raw = task.context().get(TaskContextKeys.REVIEW_FOCUS);
+        if (!(raw instanceof List<?> list) || list.isEmpty()) {
+            return "（无计划级审查焦点）";
+        }
+        String ref = subTask.draftCode() != null && !subTask.draftCode().isBlank()
+                ? subTask.draftCode() : String.valueOf(subTask.id());
+        List<String> lines = new ArrayList<>();
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> map)) {
+                continue;
+            }
+            String draftRef = String.valueOf(map.get("draftRef"));
+            if (!ref.equals(draftRef)) {
+                continue;
+            }
+            lines.add("- 条件：" + map.get("condition") + " → 预期：" + map.get("expectedBehavior"));
+        }
+        return lines.isEmpty() ? "（本草案无计划级审查焦点）" : String.join("；", lines);
+    }
+
     private String renderConstraints(SubTaskView subTask) {
         return subTask.constraints() != null && !subTask.constraints().isBlank()
                 ? subTask.constraints() : "（无）";

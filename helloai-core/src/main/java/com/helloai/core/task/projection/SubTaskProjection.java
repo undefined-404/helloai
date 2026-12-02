@@ -48,7 +48,7 @@ public final class SubTaskProjection {
         List<UncertaintyView> uncertainties = st.getUncertainties() == null ? List.of()
                 : st.getUncertainties().stream()
                         .filter(u -> u != null)
-                        .map(u -> new UncertaintyView(u.getKind(), u.getNote(), u.getRef(), u.getBlockedBy()))
+                        .map(u -> new UncertaintyView(u.getKind(), u.getNote(), u.getRef(), u.getBlockedBy(), u.getImpact()))
                         .toList();
         return new SubTaskView(st.getId(), st.getTaskId(), st.getStatus(), st.getAssignedAgentId(),
                 st.getReworkCount(), st.getTitle(), st.getContent(), st.getDeliverable(),
@@ -92,6 +92,8 @@ public final class SubTaskProjection {
                     // TD-13 S2：「这个缺口卡住哪几条草案」。纯 JSONB 键、零迁移；
                     // 归一化（越界 / 自引用 / 去重）已在落库侧完成，这里只做逐字段投影。
                     entity.setBlockedBy(u.blockedBy());
+                    // SP-9：猜错代价——draft 侧紧凑构造器已归一为 MEDIUM，这里逐字段透传
+                    entity.setImpact(u.impact());
                     return entity;
                 })
                 .toList());

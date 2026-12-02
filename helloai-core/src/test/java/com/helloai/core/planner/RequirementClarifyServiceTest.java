@@ -30,6 +30,7 @@ import com.helloai.core.planner.clarify.SearchGapAssessor;
 import com.helloai.core.planner.clarify.SkillDirective;
 import com.helloai.core.planner.skill.ConversationSkillRunner;
 import com.helloai.core.planner.clarify.SystemTimeContextBuilder;
+import com.helloai.core.planner.policy.RequirementPackage;
 import com.helloai.core.planner.policy.RequirementPackageParser;
 import com.helloai.core.planner.policy.TaskContextKeys;
 import com.helloai.core.planner.entity.ChatSkillRun;
@@ -48,6 +49,7 @@ import com.helloai.core.planner.skill.SkillExecutionWorker;
 import com.helloai.core.planner.service.ChatSkillRunService;
 import com.helloai.core.planner.service.RequirementClarifyService;
 import com.helloai.core.planner.service.RequirementClarifyService.ClarifyConversationDetail;
+import com.helloai.core.planner.service.RequirementClarifyService.ClarifyReply;
 import com.helloai.core.planner.attachment.ChatAttachmentPromptRenderer;
 import com.helloai.core.planner.service.ChatAttachmentService;
 import com.helloai.core.planner.service.impl.ClarifyCommandSearchServiceImpl;
@@ -81,6 +83,13 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -179,6 +188,8 @@ class RequirementClarifyServiceTest {
     private ClarifyRoundOrchestratorServiceImpl orchestrator;
     private ClarifyFinalizeServiceImpl finalizeService;
     private ClarifyCommandSearchServiceImpl commandSearch;
+    /** 纯函数解析器（真实实例）：D10 方案门禁用例直接调用编排落库段。 */
+    private ClarifyReplyParser replyParser;
     /** `G-041`：会话删除要硬删附件，门面新增该依赖（默认无附件 ⇒ 返回 0，不影响存量用例）。 */
     private ChatAttachmentService chatAttachmentService;
 
@@ -206,7 +217,7 @@ class RequirementClarifyServiceTest {
         // 拆分组件 ClarifyReplyParser/ConfirmCardProtocol/ClarifyWebSearchOrchestrator/ChatRoundDecisionParser
         // 用真实实例直连（纯函数/编排可测，无需 mock）；搜索服务 mock 不变。
         // RM9-c：门面委托 5 个职责实现，测试按同一装配口径直连（装配变更，断言语义逐条保留）
-        ClarifyReplyParser replyParser = new ClarifyReplyParser(new ObjectMapper());
+        replyParser = new ClarifyReplyParser(new ObjectMapper());
         ConfirmCardProtocol confirmCard = new ConfirmCardProtocol(new ObjectMapper());
         ClarifyWebSearchOrchestrator webSearchOrchestrator = new ClarifyWebSearchOrchestrator(
                 toolExecutor, webSearchProperties, pageFetchService, searchQueryPlannerService,
@@ -295,6 +306,45 @@ class RequirementClarifyServiceTest {
         conversation.setStatus(RequirementClarifyService.STATUS_ACTIVE);
         conversation.setRoundCount(1);
         return conversation;
+    }
+
+    /** 模拟 DB 行的复制：并发用例让每次 getById 返回独立对象，避免 Mockito 返回同一实例。 */
+    private static RequirementConversation copyConversation(RequirementConversation src) {
+        RequirementConversation copy = new RequirementConversation();
+        copy.setId(src.getId());
+        copy.setTitle(src.getTitle());
+        copy.setStatus(src.getStatus());
+        copy.setKind(src.getKind());
+        copy.setMode(src.getMode());
+        copy.setRoundCount(src.getRoundCount());
+        copy.setPendingClarifyConfirm(src.getPendingClarifyConfirm());
+        copy.setClarifyDeclined(src.getClarifyDeclined());
+        return copy;
+    }
+
+    /** 把 Mock 的会话服务接成内存单行表：getById 读最新、updateById 整行覆盖。 */
+    private void useConversationStore(AtomicReference<RequirementConversation> store) {
+        when(conversationService.getById(CONV_ID))
+                .thenAnswer(inv -> copyConversation(store.get()));
+        doAnswer(inv -> {
+            store.set(copyConversation(inv.getArgument(0)));
+            return true;
+        }).when(conversationService).updateById(any());
+    }
+
+    /** 把 Mock 锁换成真正的互斥锁：验证临界区是否真的串行，而不是只断言终态。 */
+    private void useSerializedRoundLock() {
+        ReentrantLock lock = new ReentrantLock();
+        doAnswer(inv -> {
+            if (!lock.tryLock(30, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("并发用例等锁超时");
+            }
+            try {
+                return ((java.util.function.Supplier<?>) inv.getArgument(1)).get();
+            } finally {
+                lock.unlock();
+            }
+        }).when(roundLocker).runLocked(eq(CONV_ID), any());
     }
 
     private AgentProfileSnapshot llmPlanner() {
@@ -402,7 +452,10 @@ class RequirementClarifyServiceTest {
 
         // 基于最新行 5 → 6；沿用快照会写成 2，把并发那轮的自增覆盖掉
         assertThat(snapshot.getRoundCount()).isEqualTo(6);
-        verify(conversationService).updateById(snapshot);
+        ArgumentCaptor<RequirementConversation> captor =
+                ArgumentCaptor.forClass(RequirementConversation.class);
+        verify(conversationService).updateById(captor.capture());
+        assertThat(captor.getValue().getRoundCount()).isEqualTo(6);
     }
 
     @Test
@@ -487,6 +540,69 @@ class RequirementClarifyServiceTest {
         verify(conversationService, org.mockito.Mockito.times(1)).updateById(conversation);
         verify(requirementConversationMapper).updateFinalDraftFields(
                 CONV_ID, "搭建日报模块", "## 背景\n做日报", null);
+    }
+
+    @Test
+    @DisplayName("SP-2 D10：多方案终稿且为推断选择 → 转方案卡并清空旧终稿，不落终稿")
+    void shouldForceApproachCardForInferredMultiApproachFinal() {
+        RequirementConversation conversation = activeConversation();
+        conversation.setFinalTitle("旧终稿");
+        conversation.setFinalDescription("旧描述");
+        conversation.setFinalPackage(Map.of("goal", "旧目标"));
+        when(messageService.listByConversation(CONV_ID))
+                .thenReturn(List.of(message("user", "做一个报表", 1)));
+        ClarifyReply reply = replyParser.parseReply("{\"type\":\"final\",\"title\":\"报表终稿\","
+                + "\"description\":\"## 背景与目标\\n做报表\",\"message\":\"已生成终稿\","
+                + "\"package\":{\"approaches\":["
+                + "{\"id\":\"A\",\"name\":\"批处理\",\"summary\":\"夜间跑\",\"tradeoffs\":[\"延迟高\"]},"
+                + "{\"id\":\"B\",\"name\":\"实时\",\"summary\":\"流式处理\",\"tradeoffs\":[\"成本高\"]}],"
+                + "\"selectedApproach\":{\"id\":\"A\",\"source\":\"LLM_INFERRED\",\"reason\":\"实现简单\"}}}");
+
+        orchestrator.persistClarifyOutcome(conversation, reply, null);
+
+        verify(requirementConversationMapper, never()).updateFinalDraftFields(anyLong(), any(), any(), any());
+        verify(requirementConversationMapper).clearFinalDraftFields(CONV_ID);
+        assertThat(conversation.getFinalTitle()).isNull();
+        assertThat(conversation.getFinalDescription()).isNull();
+        assertThat(conversation.getFinalPackage()).isNull();
+        ArgumentCaptor<String> content = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
+        verify(messageService).addMessage(eq(CONV_ID), eq("assistant"), content.capture(), payload.capture());
+        assertThat(content.getValue()).contains("选哪个方案进入拆解").contains("批处理").contains("实时");
+        assertThat(payload.getValue()).contains("\"id\":\"approach\"")
+                .contains("\"value\":\"A\"").contains("\"value\":\"B\"");
+    }
+
+    @Test
+    @DisplayName("SP-2：用户已答方案卡 → 终稿来源确定性归一化为 USER_SELECTED")
+    void shouldNormalizeApproachSourceWhenUserSelected() throws Exception {
+        RequirementConversation conversation = activeConversation();
+        when(messageService.listByConversation(CONV_ID)).thenReturn(List.of(
+                messageWithSelections("user", "选 A", 1,
+                        "{\"selections\":[{\"questionId\":\"approach\",\"values\":[\"A\"]}]}")));
+        ClarifyReply reply = replyParser.parseReply("{\"type\":\"final\",\"title\":\"报表终稿\","
+                + "\"description\":\"## 背景\\n（推断，可否决）默认批处理\",\"message\":\"已生成终稿\","
+                + "\"package\":{\"approaches\":["
+                + "{\"id\":\"A\",\"name\":\"批处理\",\"summary\":\"夜间跑\",\"tradeoffs\":[\"延迟高\"]},"
+                + "{\"id\":\"B\",\"name\":\"实时\",\"summary\":\"流式处理\",\"tradeoffs\":[\"成本高\"]}],"
+                + "\"selectedApproach\":{\"id\":\"A\",\"source\":\"LLM_INFERRED\","
+                + "\"reason\":\"（推断，可否决）实现简单\"}}}");
+
+        orchestrator.persistClarifyOutcome(conversation, reply, null);
+
+        ArgumentCaptor<String> packageJsonCaptor = ArgumentCaptor.forClass(String.class);
+        verify(requirementConversationMapper).updateFinalDraftFields(
+                eq(CONV_ID), eq("报表终稿"),
+                argThat((String description) -> description != null
+                        && !description.contains("（推断，可否决）")),
+                packageJsonCaptor.capture());
+        Map<?, ?> packageMap = new ObjectMapper()
+                .readValue(packageJsonCaptor.getValue(), Map.class);
+        Map<?, ?> selected = (Map<?, ?>) packageMap.get("selectedApproach");
+        assertThat(selected.get("id")).isEqualTo("A");
+        assertThat(selected.get("source")).isEqualTo(RequirementPackage.SOURCE_USER_SELECTED);
+        assertThat((String) selected.get("reason")).isEqualTo("实现简单");
+        verify(requirementConversationMapper, never()).clearFinalDraftFields(CONV_ID);
     }
 
     @Test
@@ -1444,7 +1560,7 @@ class RequirementClarifyServiceTest {
             when(conversationService.getById(CONV_ID)).thenReturn(conversation);
             stubChatLlmRound("好的，我帮你梳理一下市场分析要点：");
 
-            clarifyService.sendMessage(CONV_ID, "帮我分析一下市场，然后整理成方案");
+            clarifyService.sendMessage(CONV_ID, "帮我分析一下市场，看看竞品");
 
             // 意图词不再触发 pendingClarifyConfirm（LLM auto 意图路由替代正则）
             assertThat(conversation.getPendingClarifyConfirm()).isNull();
@@ -1464,7 +1580,7 @@ class RequirementClarifyServiceTest {
             when(conversationService.getById(CONV_ID)).thenReturn(conversation);
             stubChatLlmRound("好的，帮你梳理一下方案思路：");
 
-            clarifyService.sendMessage(CONV_ID, "帮我整理方案吧");
+            clarifyService.sendMessage(CONV_ID, "帮我梳理一下方案思路");
 
             // 意图词不再触发 pendingClarifyConfirm
             assertThat(conversation.getPendingClarifyConfirm()).isNull();
@@ -1793,9 +1909,9 @@ class RequirementClarifyServiceTest {
             when(conversationService.getById(CONV_ID)).thenReturn(conversation);
             stubChatLlmRound("可以，继续聊。");
 
-            clarifyService.sendMessage(CONV_ID, "整理成方案");
+            clarifyService.sendMessage(CONV_ID, "继续聊聊");
 
-            // 再次意图词不再视为确认（LLM auto 意图路由替代），清标记继续 CHAT
+            // 非确认消息：清标记继续 CHAT（LLM auto 意图路由替代），清标记继续 CHAT
             assertThat(conversation.getPendingClarifyConfirm()).isFalse();
             assertThat(conversation.getMode()).isEqualTo(RequirementClarifyService.MODE_CHAT);
             verify(platformAgentExecutionService).executeSync(anyLong(),
@@ -1814,7 +1930,7 @@ class RequirementClarifyServiceTest {
             });
             stubChatLlmRound("好的，帮你梳理一下周报工具方案：");
 
-            clarifyService.create("帮我整理成方案：做一个周报工具", null);
+            clarifyService.create("帮我梳理一下：做一个周报工具", null);
 
             ArgumentCaptor<RequirementConversation> convCaptor =
                     ArgumentCaptor.forClass(RequirementConversation.class);
@@ -2063,120 +2179,35 @@ class RequirementClarifyServiceTest {
 
         @Test
         @DisplayName("联合决策 clarify 意图：单条确认卡落库（纯确认意图，题面=默认文案，不承载澄清问题），主回复 LLM 不调用")
-        void llmClarifyIntent_setsPendingConfirmAndSendsCard() {
+        void llmClarifyIntentNoLongerBlocksChat() {
             RequirementConversation conversation = chatConversation();
             conversation.setRoundCount(3);
             when(conversationService.getById(CONV_ID)).thenReturn(conversation);
             when(plannerAgentPicker.pick(isNull())).thenReturn(llmPlanner());
             when(messageService.listByConversation(CONV_ID))
                     .thenReturn(List.of(message("user", "新建个计划吧", 1)));
-            // 前置联合决策：intent=clarify + 澄清问题（只注册决策轮 stub；主回复轮若被调用将无 stub 而失败）
             stubDecisionRound("""
                     {"intent":"clarify","intent_reason":"task_oriented",
                      "clarification_question":"你希望这套方案覆盖哪些核心场景？",
                      "web_search":{"need_search":false,"search_query":null,"reason":"转入澄清无需搜索"}}
                     """);
+            when(platformAgentExecutionService.executeSync(anyLong(),
+                    argThat(task -> task != null
+                            && "requirement_chat".equals(task.getContext() == null
+                            ? null : task.getContext().get("scene")))))
+                    .thenReturn(AgentResult.success("好的，先聊聊你想解决什么问题。", "stop", "llm", 100));
 
             clarifyService.sendMessage(CONV_ID, "新建个计划吧");
 
-            assertThat(conversation.getPendingClarifyConfirm()).isTrue();
-            // 决策前置：轮数 +1 但不走主回复 LLM（确认卡单条落库即返回）
+            // 自动意图 clarify 只提示不切模式：不落确认卡、pending 保持空，正常 CHAT 回复
+            assertThat(conversation.getPendingClarifyConfirm()).isNull();
+            assertThat(conversation.getMode()).isEqualTo(RequirementClarifyService.MODE_CHAT);
             assertThat(conversation.getRoundCount()).isEqualTo(4);
-            // 决策轮恰一次；主回复轮零调用（intent=clarify 直接返回）
-            verify(platformAgentExecutionService, times(1)).executeSync(anyLong(),
-                    argThat(task -> task != null
-                            && DECISION_SCENE.equals(task.getContext() == null
-                            ? null : task.getContext().get("scene"))));
-            verify(platformAgentExecutionService, never()).executeSync(anyLong(),
+            verify(platformAgentExecutionService).executeSync(anyLong(),
                     argThat(task -> task != null
                             && "requirement_chat".equals(task.getContext() == null
                             ? null : task.getContext().get("scene"))));
-            // 确认卡单条落库：内容与 payload 题面均为默认确认文案（选项 A：不承载澄清问题，
-            // 澄清问题由 CLARIFY 模式下一轮正式生成，防止「只能点确认/取消却没法回答问题」）
-            ArgumentCaptor<String> payloadCaptor = ArgumentCaptor.forClass(String.class);
-            verify(messageService).addMessage(eq(CONV_ID), eq("assistant"),
-                    eq(ConfirmCardProtocol.CONFIRM_ASK_TEXT),
-                    payloadCaptor.capture());
-            assertThat(payloadCaptor.getValue())
-                    .contains("\"mode\":\"structured\"")
-                    .contains("\"confirm-switch\"")
-                    .contains(ConfirmCardProtocol.CONFIRM_QUESTION_TEXT)
-                    .contains("确认").contains("取消")
-                    .doesNotContain("recommended")
-                    // 澄清问题不得出现在确认卡 payload 中
-                    .doesNotContain("你希望这套方案覆盖哪些核心场景？");
-        }
-
-        @Test
-        @DisplayName("联合决策 clarify 意图确认卡 payload：仅 1 题 2 选项，题面=默认文案、allowCustom=false 且无 recommended 标记")
-        void llmClarifyIntent_confirmPayloadHasTwoOptionsWithoutRecommended() throws Exception {
-            RequirementConversation conversation = chatConversation();
-            when(conversationService.getById(CONV_ID)).thenReturn(conversation);
-            when(plannerAgentPicker.pick(isNull())).thenReturn(llmPlanner());
-            when(messageService.listByConversation(CONV_ID))
-                    .thenReturn(List.of(message("user", "给一个方案", 1)));
-            stubDecisionRound("""
-                    {"intent":"clarify","intent_reason":"need_clarification",
-                     "clarification_question":"方案的第一期范围怎么定？",
-                     "web_search":{"need_search":false,"search_query":null,"reason":"澄清轮不搜"}}
-                    """);
-
-            clarifyService.sendMessage(CONV_ID, "给一个方案");
-
-            assertThat(conversation.getPendingClarifyConfirm()).isTrue();
-            ArgumentCaptor<String> payloadCaptor = ArgumentCaptor.forClass(String.class);
-            verify(messageService).addMessage(eq(CONV_ID), eq("assistant"),
-                    eq(ConfirmCardProtocol.CONFIRM_ASK_TEXT),
-                    payloadCaptor.capture());
-            ObjectMapper mapper = new ObjectMapper();
-            com.fasterxml.jackson.databind.JsonNode root = mapper.readTree(payloadCaptor.getValue());
-            assertThat(root.get("mode").asText()).isEqualTo("structured");
-            com.fasterxml.jackson.databind.JsonNode questions = root.get("questions");
-            assertThat(questions).hasSize(1);
-            com.fasterxml.jackson.databind.JsonNode question = questions.get(0);
-            assertThat(question.get("id").asText()).isEqualTo("confirm-switch");
-            // 选项 A：题面恒为默认确认文案，LLM 澄清问题不得直通确认卡（否则用户无法回答）
-            assertThat(question.get("text").asText()).isEqualTo(ConfirmCardProtocol.CONFIRM_QUESTION_TEXT);
-            assertThat(question.get("multiple").asBoolean()).isFalse();
-            assertThat(question.get("allowCustom").asBoolean()).isFalse();
-            com.fasterxml.jackson.databind.JsonNode options = question.get("options");
-            assertThat(options).hasSize(2);
-            assertThat(options.get(0).get("label").asText()).isEqualTo("确认");
-            assertThat(options.get(1).get("label").asText()).isEqualTo("取消");
-            for (com.fasterxml.jackson.databind.JsonNode option : options) {
-                assertThat(option.has("recommended")).isFalse();
-            }
-        }
-
-        @Test
-        @DisplayName("联合决策 clarify 意图覆盖：多短语输入均触发决策轮并进入待确认（LLM 决策驱动，非正则匹配）")
-        void llmClarifyIntentPhrases_allEnterPendingConfirm() {
-            for (String phrase : List.of("给一个方案", "帮我总结一下", "新建个任务吧", "帮我生成计划", "来一个计划")) {
-                RequirementConversation conversation = chatConversation();
-                when(conversationService.getById(CONV_ID)).thenReturn(conversation);
-                when(plannerAgentPicker.pick(isNull())).thenReturn(llmPlanner());
-                when(messageService.listByConversation(CONV_ID))
-                        .thenReturn(List.of(message("user", phrase, 1)));
-                // 只注册决策轮 stub：clarify 意图直接返回，主回复轮若被调用将无 stub 而失败
-                stubDecisionRound("""
-                        {"intent":"clarify","intent_reason":"task_oriented",
-                         "clarification_question":"我们从这个方案的目标说起，你希望达成什么？",
-                         "web_search":{"need_search":false,"search_query":null,"reason":"澄清轮不搜"}}
-                        """);
-
-                clarifyService.sendMessage(CONV_ID, phrase);
-
-                assertThat(conversation.getPendingClarifyConfirm()).as(phrase).isTrue();
-            }
-            // 5 轮各触发一次决策调用；主回复轮零调用（全部 clarify 直接返回）
-            verify(platformAgentExecutionService, times(5)).executeSync(anyLong(),
-                    argThat(task -> task != null
-                            && DECISION_SCENE.equals(task.getContext() == null
-                            ? null : task.getContext().get("scene"))));
-            verify(platformAgentExecutionService, never()).executeSync(anyLong(),
-                    argThat(task -> task != null
-                            && "requirement_chat".equals(task.getContext() == null
-                            ? null : task.getContext().get("scene"))));
+            verify(messageService).addMessage(CONV_ID, "assistant", "好的，先聊聊你想解决什么问题。", null);
         }
 
         @Test
@@ -2252,7 +2283,7 @@ class RequirementClarifyServiceTest {
         @DisplayName("D：取消后（clarifyDeclined=1）下一条消息 LLM 判 clarify → 抑制再弹卡，保持 CHAT 普通回复")
         void doRound_afterCancel_clarifyDecisionSuppressed() {
             // 用户上次点「取消」（resolvePendingClarifyConfirm 已置 clarifyDeclined=true，V127），
-            // 本轮消息被 LLM 判 clarify——真实路径（makeRoundDecision 驱动）应被 applyClarifyDecision
+            // 本轮消息被 LLM 判 clarify——当前口径：只提示、不切模式、不落卡
             // 抑制（返回 null），退回普通 CHAT 主回复，不再弹确认卡。
             RequirementConversation conversation = chatConversation();
             conversation.setRoundCount(3);
@@ -2261,7 +2292,7 @@ class RequirementClarifyServiceTest {
             when(plannerAgentPicker.pick(isNull())).thenReturn(llmPlanner());
             when(messageService.listByConversation(CONV_ID))
                     .thenReturn(List.of(message("user", "再帮我看看怎么落地", 1)));
-            // 决策轮判 clarify（若不抑制，会走 applyClarifyDecision 弹卡并直接返回）
+            // 决策轮判 clarify（当前口径：仅日志，继续普通 CHAT 流式回复）
             stubDecisionRound("""
                     {"intent":"clarify","intent_reason":"task_oriented",
                      "clarification_question":"你想怎么落地？",
@@ -2289,7 +2320,7 @@ class RequirementClarifyServiceTest {
                     argThat(task -> task != null
                             && "requirement_chat".equals(task.getContext() == null
                             ? null : task.getContext().get("scene"))));
-            // 不落确认卡消息（applyClarifyDecision 被抑制）：assistant 只有主回复一条
+            // 不落确认卡消息：assistant 只有主回复一条
             verify(messageService).addMessage(CONV_ID, "assistant",
                     "好的，先继续聊，需要转方案时再告诉我。", null);
             verify(messageService, never()).addMessage(eq(CONV_ID), eq("assistant"),
@@ -2902,14 +2933,17 @@ class RequirementClarifyServiceTest {
 
         clarifyService.streamRound(CONV_ID, "你好", null).collectList().block();
 
-        // 前置段在流段之前完成：基于最新行 7 → 8
+        // 前置段在流段之前完成：基于最新行 7 → 8（回写的是锁内最新行，不是锁外旧快照）
         assertThat(snapshot.getRoundCount()).isEqualTo(8);
-        verify(conversationService).updateById(snapshot);
+        ArgumentCaptor<RequirementConversation> captor =
+                ArgumentCaptor.forClass(RequirementConversation.class);
+        verify(conversationService).updateById(captor.capture());
+        assertThat(captor.getValue().getRoundCount()).isEqualTo(8);
     }
 
     @Test
-    @DisplayName("流式轮决策=clarify：确认意图正文流式播放 + 落库 + done（主回复流式零调用；澄清问题不再播放）")
-    void streamRound_playQuestionWhenDecisionIsClarify() {
+    @DisplayName("流式轮判 clarify → 不弹确认卡，按普通 CHAT 主回复")
+    void streamRound_clarifyDecisionContinuesChatWithoutCard() {
         when(conversationService.getById(CONV_ID)).thenReturn(streamChatConversation());
         when(plannerAgentPicker.pick(isNull())).thenReturn(llmPlanner());
         when(messageService.listByConversation(CONV_ID))
@@ -2919,24 +2953,25 @@ class RequirementClarifyServiceTest {
                  "clarification_question":"方案的第一期范围怎么定？",
                  "web_search":{"need_search":false,"search_query":null,"reason":"澄清轮不搜"}}
                 """);
+        when(platformAgentExecutionService.executeStream(anyLong(), nullable(String.class), any(AgentTask.class)))
+                .thenReturn(Flux.just(
+                        com.helloai.core.agent.chat.LlmStreamChunk.content("先聊聊你想解决什么问题。")));
 
         List<RequirementClarifyService.ChatStreamEvent> events =
                 clarifyService.streamRound(CONV_ID, "你好", null).collectList().block();
 
         assertThat(events).isNotNull();
-        // 确认意图正文分片播放为 token 帧，最后 done
         assertThat(events.get(events.size() - 1).type())
                 .isEqualTo(RequirementClarifyService.ChatStreamEvent.Type.DONE);
         String joined = events.stream()
                 .filter(e -> e.type() == RequirementClarifyService.ChatStreamEvent.Type.TOKEN)
                 .map(RequirementClarifyService.ChatStreamEvent::data)
                 .reduce("", String::concat);
-        // 选项 A：播放的是确认意图默认正文，而非澄清问题（澄清问题待切 CLARIFY 后正式生成）
-        assertThat(joined).isEqualTo(ConfirmCardProtocol.CONFIRM_ASK_TEXT);
-        // 确认卡单条落库（applyClarifyDecision），主回复流式通道零调用
-        verify(messageService).addMessage(eq(CONV_ID), eq("assistant"), anyString(), anyString());
-        verify(platformAgentExecutionService, never())
+        assertThat(joined).isEqualTo("先聊聊你想解决什么问题。");
+        verify(platformAgentExecutionService, times(1))
                 .executeStream(anyLong(), nullable(String.class), any(AgentTask.class));
+        verify(messageService, never()).addMessage(eq(CONV_ID), eq("assistant"),
+                eq(ConfirmCardProtocol.CONFIRM_ASK_TEXT), any());
     }
 
     @Test
@@ -3149,5 +3184,167 @@ class RequirementClarifyServiceTest {
         verify(messageService).addMessage(eq(CONV_ID), eq("assistant"), eq("数据源用哪个？"), any());
         verify(requirementConversationMapper, never()).updateFinalDraftFields(anyLong(), any(), any(), any());
         verify(taskService, never()).createFromDraft(any(TaskDraft.class));
+    }
+
+    @Test
+    @DisplayName("CR-2：switchModeToClarify 锁内重读最新行，不回写旧 roundCount")
+    void switchModeToClarifyRereadsLatestRoundCount() {
+        RequirementConversation latest = activeConversation();
+        latest.setMode(RequirementClarifyService.MODE_CHAT);
+        latest.setRoundCount(7);
+        latest.setPendingClarifyConfirm(true);
+        when(conversationService.getById(CONV_ID)).thenReturn(latest);
+
+        RequirementConversation switched = orchestrator.switchModeToClarify(CONV_ID);
+
+        assertThat(switched.getMode()).isEqualTo(RequirementClarifyService.MODE_CLARIFY);
+        assertThat(switched.getRoundCount()).isEqualTo(7);
+        assertThat(switched.getPendingClarifyConfirm()).isFalse();
+        ArgumentCaptor<RequirementConversation> captor =
+                ArgumentCaptor.forClass(RequirementConversation.class);
+        verify(conversationService).updateById(captor.capture());
+        assertThat(captor.getValue().getRoundCount()).isEqualTo(7);
+        assertThat(captor.getValue().getMode()).isEqualTo(RequirementClarifyService.MODE_CLARIFY);
+    }
+
+    @Test
+    @DisplayName("CR-2/CR-4：doRoundPrelude 锁内重读最新轮数，基于并发后的 row 自增")
+    void doRoundPreludeRereadsLatestRoundCount() {
+        RequirementConversation snapshot = activeConversation();
+        snapshot.setRoundCount(1);
+        RequirementConversation latest = activeConversation();
+        latest.setRoundCount(5);
+        when(conversationService.getById(CONV_ID)).thenReturn(latest);
+
+        orchestrator.doRoundPrelude(CONV_ID, snapshot, "继续", null, 0);
+
+        ArgumentCaptor<RequirementConversation> captor =
+                ArgumentCaptor.forClass(RequirementConversation.class);
+        verify(conversationService).updateById(captor.capture());
+        assertThat(captor.getValue().getRoundCount()).isEqualTo(6);
+        assertThat(snapshot.getRoundCount()).isEqualTo(6);
+        verify(messageService).addMessage(CONV_ID, "user", "继续", null);
+    }
+
+    @Test
+    @DisplayName("CR-2 并发时序：显式词轮切模式后，普通轮前置段不回退 mode / round_count")
+    void explicitSwitchThenStaleOrdinaryPreludeKeepsLatestModeAndCount() {
+        RequirementConversation initial = streamChatConversation();
+        AtomicReference<RequirementConversation> store = new AtomicReference<>(initial);
+        useConversationStore(store);
+        useSerializedRoundLock();
+
+        // 两个通道都在显式词轮切模式之前读到 CHAT 快照——普通轮的就是「旧快照」
+        RequirementConversation explicitSnapshot = copyConversation(store.get());
+        RequirementConversation staleOrdinarySnapshot = copyConversation(store.get());
+
+        orchestrator.doRoundPrelude(CONV_ID, explicitSnapshot, "整理成方案", null, 0);
+        orchestrator.switchModeToClarify(CONV_ID);
+        assertThat(store.get().getMode()).isEqualTo(RequirementClarifyService.MODE_CLARIFY);
+        assertThat(store.get().getRoundCount()).isEqualTo(2);
+
+        // 锁释放后、普通轮写之前插入的并发轮：旧快照整行回写会同时冲掉 round_count 与 mode
+        orchestrator.doRoundPrelude(CONV_ID, staleOrdinarySnapshot, "普通消息", null, 0);
+
+        assertThat(store.get().getRoundCount()).isEqualTo(3);
+        assertThat(store.get().getMode())
+                .as("显式词轮切好的 CLARIFY 不得被旧快照冲回 CHAT")
+                .isEqualTo(RequirementClarifyService.MODE_CLARIFY);
+        assertThat(staleOrdinarySnapshot.getMode())
+                .as("调用方快照也要同步锁内最新 mode，后续路由不得按旧 CHAT 走")
+                .isEqualTo(RequirementClarifyService.MODE_CLARIFY);
+    }
+
+    @Test
+    @DisplayName("CR-4 并发：两轮前置段真的串行，终态 round_count = 两轮之和")
+    void concurrentPreludeRoundsDoNotLoseIncrements() throws Exception {
+        RequirementConversation initial = streamChatConversation();
+        initial.setRoundCount(0);
+        AtomicReference<RequirementConversation> store = new AtomicReference<>(initial);
+        useConversationStore(store);
+        useSerializedRoundLock();
+
+        RequirementConversation snapshotA = copyConversation(store.get());
+        RequirementConversation snapshotB = copyConversation(store.get());
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> first = pool.submit(() -> {
+                awaitOrAbort(start);
+                orchestrator.doRoundPrelude(CONV_ID, snapshotA, "普通消息 A", null, 0);
+                return null;
+            });
+            Future<?> second = pool.submit(() -> {
+                awaitOrAbort(start);
+                orchestrator.doRoundPrelude(CONV_ID, snapshotB, "普通消息 B", null, 0);
+                return null;
+            });
+            start.countDown();
+            first.get(30, TimeUnit.SECONDS);
+            second.get(30, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(store.get().getRoundCount()).isEqualTo(2);
+        verify(roundLocker, times(2)).runLocked(eq(CONV_ID), any());
+    }
+
+    @Test
+    @DisplayName("CR-4 双通道并发：流式轮与同步轮共用同一把锁，终态 round_count = 两轮之和")
+    void concurrentStreamAndPreludeRoundsShareRoundLock() throws Exception {
+        RequirementConversation initial = streamChatConversation();
+        initial.setRoundCount(0);
+        AtomicReference<RequirementConversation> store = new AtomicReference<>(initial);
+        useConversationStore(store);
+        useSerializedRoundLock();
+        stubChatStreamRound("流式回答");
+
+        RequirementConversation syncSnapshot = copyConversation(store.get());
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> stream = pool.submit(() -> {
+                awaitOrAbort(start);
+                clarifyService.streamRound(CONV_ID, "你好", null).collectList().block();
+                return null;
+            });
+            Future<?> sync = pool.submit(() -> {
+                awaitOrAbort(start);
+                orchestrator.doRoundPrelude(CONV_ID, syncSnapshot, "普通消息", null, 0);
+                return null;
+            });
+            start.countDown();
+            stream.get(30, TimeUnit.SECONDS);
+            sync.get(30, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(store.get().getRoundCount()).isEqualTo(2);
+        verify(roundLocker, times(2)).runLocked(eq(CONV_ID), any());
+    }
+
+    @Test
+    @DisplayName("CR-3 流式：技能前缀与 /task 命令仍拒绝流式（提示走普通发送）")
+    void streamRoundRejectsSkillAndTaskCommands() {
+        when(conversationService.getById(CONV_ID)).thenReturn(streamChatConversation());
+        for (String command : List.of("[skill:archify] 画图", "/task 做登录")) {
+            List<RequirementClarifyService.ChatStreamEvent> events =
+                    clarifyService.streamRound(CONV_ID, command, null).collectList().block();
+            assertThat(events).hasSize(1);
+            assertThat(events.get(0).type())
+                    .isEqualTo(RequirementClarifyService.ChatStreamEvent.Type.ERROR);
+            assertThat(events.get(0).data()).contains("命令与技能暂不支持流式");
+        }
+    }
+
+    private static void awaitOrAbort(CountDownLatch start) {
+        try {
+            start.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("并发用例启动被中断", e);
+        }
     }
 }

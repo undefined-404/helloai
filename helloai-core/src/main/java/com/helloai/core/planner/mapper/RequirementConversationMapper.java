@@ -26,6 +26,13 @@ public interface RequirementConversationMapper extends BaseMapper<RequirementCon
                                @Param("finalPackageJson") String finalPackageJson);
 
     /**
+     * SP-2 / D10：清空终稿三列（门禁把终稿转方案卡时调用，避免旧终稿卡在 UI 上绕过门禁）。
+     *
+     * <p>只动 {@code final_title / final_description / final_package}，不碰 status / task_id。</p>
+     */
+    int clearFinalDraftFields(@Param("conversationId") Long conversationId);
+
+    /**
      * `G-059` 仓库闸门字段定点写入：意图确认（YES/NO）/ 绑定仓库 / 预检结果。
      *
      * <p>只写传入的非 null 列，避免整行覆盖并发写入的 status / task_id；

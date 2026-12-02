@@ -11,7 +11,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 对话轮次联合决策的 LLM 输出解析（意图路由 + 联网搜索决策）。
+ * 对话轮次联合决策的 LLM 输出解析（下一步动作建议 + 联网搜索决策）。
  *
  * <p>CHAT 轮主回复之前由 RequirementClarifyServiceImpl 做一次低预算前置决策调用
  * （prompts/requirement-decision.md），本类校验其 JSON 输出。设计对齐 ZLAgent
@@ -31,7 +31,7 @@ import java.util.Set;
 @Component
 public class ChatRoundDecisionParser {
 
-    /** intent 词表：chat 普通对话 / clarify 建议转入方案澄清模式。 */
+    /** intent 词表：chat 普通对话 / clarify 建议用户进入方案澄清（不自动切模式）。 */
     public static final String INTENT_CHAT = "chat";
     public static final String INTENT_CLARIFY = "clarify";
 

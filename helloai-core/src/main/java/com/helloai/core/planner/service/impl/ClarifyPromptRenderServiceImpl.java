@@ -89,6 +89,24 @@ public class ClarifyPromptRenderServiceImpl implements ClarifyPromptRenderServic
     private static final int HISTORY_WINDOW = 40;
 
     /**
+     * `SP-15`：工作台转任务来源与充分性分流占位符（仅澄清模板使用）。
+     *
+     * <p>渲染器按会话血缘（{@code parentConversationId} / {@code forkedMessageIds}）与种子正文
+     * **实时推导**，不读种子消息 payload——payload 是创建时刻快照，用户编辑种子后即过期。</p>
+     */
+    private static final String WORKBENCH_SEED_PLACEHOLDER = "{{WORKBENCH_SEED_CONTEXT}}";
+
+    /** 非工作台派生会话的占位正文（保持该节语义稳定，避免模型把「无内容」当成「信息不足」）。 */
+    private static final String WORKBENCH_SEED_NOT_APPLICABLE =
+            "（本会话非工作台转任务来源，本节分流规则不适用）";
+
+    /**
+     * `SP-15` 兜底阈值：种子正文（含约 45 字固定引导语）不超过 200 字且只勾选 1 条，
+     * 视为「一句话样本」，首轮强制 structured 追问。
+     */
+    private static final int WORKBENCH_MUST_CLARIFY_SEED_CHARS = 200;
+
+    /**
      * 终稿 description 四小节分组关键词（P1-3，宽容匹配）：每组命中任一关键词即视为该组齐全，
      * 四组全中才判定「四小节完整」。不硬编码「## 背景与目标」这类标题措辞——LLM 变体极多，
      * 硬匹配误判率高到会白耗重试额度。
@@ -285,6 +303,9 @@ public class ClarifyPromptRenderServiceImpl implements ClarifyPromptRenderServic
         ChatAttachmentPromptRenderer.RenderedWithMedia attachmentRendered =
                 chatAttachmentPromptRenderer.renderWithMedia(conversationId, currentUserInput, selectedIds,
                         attachmentTargets);
+        // SP-15：仅澄清模板需要工作台来源分流（CHAT / FINALIZE 模板无该占位符，跳过查询）
+        String workbenchSeedContext = template.contains(WORKBENCH_SEED_PLACEHOLDER)
+                ? resolveWorkbenchSeedContext(conversationId, messages) : "";
         String prompt = template
                 .replace("{{CONVERSATION_HISTORY}}", transcript.toString().trim())
                 .replace("{{CURRENT_USER_MESSAGE}}", currentUserInput != null ? currentUserInput : "")
@@ -294,6 +315,8 @@ public class ClarifyPromptRenderServiceImpl implements ClarifyPromptRenderServic
                 .replace("{{SYSTEM_TIME_CONTEXT}}", systemTimeContextBuilder.build())
                 // 长期记忆受控 recall（N-009，C5-S3）：有限条数 + 无结果占位 + 失败降级不阻断
                 .replace("{{LONG_TERM_MEMORY_CONTEXT}}", resolveMemoryContext(conversationId))
+                // 工作台转任务来源与首轮充分性分流（SP-15）
+                .replace(WORKBENCH_SEED_PLACEHOLDER, workbenchSeedContext)
                 // 会话附件两层注入（方案 §3.4）：清单恒注入（哪怕正文读不出，也要让模型知道有文件），
                 // 正文按 G-016 预算注入；一次查询同时供两层使用。
                 .replace("{{ATTACHMENT_MANIFEST}}", attachmentRendered.rendered().manifest())
@@ -448,6 +471,63 @@ public class ClarifyPromptRenderServiceImpl implements ClarifyPromptRenderServic
             log.warn("终稿小节缺失审计写入失败（不阻断）: conversationId={}, err={}",
                     conversationId, e.getMessage());
         }
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    //  工作台转任务来源与充分性分流（SP-15）
+    // ══════════════════════════════════════════════════════════════
+
+    /**
+     * `SP-15`：渲染工作台转任务来源与首轮充分性分流。
+     *
+     * <p>口径：勾选条数取会话血缘 {@code forkedMessageIds}；种子字数取首条 user 消息
+     * **当前正文**（用户编辑后自动跟随）。首轮判定 = 会话尚无 assistant 消息
+     * （种子会话由前端 {@code autoRunSeedRound} 走 retry 触发，此时 {@code roundCount} 仍为 0，
+     * 不能拿轮数当判据）。读取失败按「非派生会话」降级，不阻断本轮澄清。</p>
+     */
+    private String resolveWorkbenchSeedContext(Long conversationId, List<RequirementMessage> messages) {
+        RequirementConversation conversation;
+        try {
+            conversation = conversationService.getById(conversationId);
+        } catch (Exception e) {
+            log.warn("工作台转任务来源读取失败，跳过分流注入: conversationId={}, err={}",
+                    conversationId, e.getMessage());
+            return WORKBENCH_SEED_NOT_APPLICABLE;
+        }
+        if (conversation == null || conversation.getParentConversationId() == null) {
+            return WORKBENCH_SEED_NOT_APPLICABLE;
+        }
+        List<Long> forked = conversation.getForkedMessageIds();
+        int selectedCount = forked == null ? 0 : forked.size();
+        String seed = messages.isEmpty() || messages.get(0).getContent() == null
+                ? "" : messages.get(0).getContent();
+        int seedChars = seed.length();
+        boolean firstRound = messages.stream()
+                .noneMatch(m -> ClarifyCommandSearchServiceImpl.ROLE_ASSISTANT.equals(m.getRole()));
+        boolean mustClarify = firstRound && selectedCount == 1
+                && seedChars <= WORKBENCH_MUST_CLARIFY_SEED_CHARS;
+
+        StringBuilder sb = new StringBuilder("本会话由工作台「转任务」派生：");
+        sb.append(selectedCount > 0 ? "来源=勾选消息" : "来源=最近对话历史")
+                .append("，selectedCount=").append(selectedCount)
+                .append("，seedChars=").append(seedChars)
+                .append(mustClarify ? "，mustClarify=true（仅勾选 1 条且种子极短）" : "")
+                .append("。\n");
+        if (firstRound) {
+            sb.append("首轮分流规则：\n")
+                    .append("1. 勾选内容已完整覆盖目标 / 范围 / 验收 / 关键约束，且无未决取舍 ⇒ "
+                            + "直接产出 final（终稿即建任务），不得为追问而追问。\n")
+                    .append("2. 仅一句话或缺少上述任一关键维度 ⇒ 必须先给出 structured 追问，不得直接终稿。\n")
+                    .append("本节规则优先于 progress 自评：即使你的 progress 自评较高，"
+                            + "被判定缺关键维度时也必须先追问。");
+            if (mustClarify) {
+                sb.append("\n3. 本条样本判定 mustClarify：本轮**不得**产出 final，"
+                        + "必须以 structured 追问补齐关键维度。");
+            }
+        } else {
+            sb.append("已过首轮，按既有六维自检规则继续。");
+        }
+        return sb.toString();
     }
 
     // ══════════════════════════════════════════════════════════════

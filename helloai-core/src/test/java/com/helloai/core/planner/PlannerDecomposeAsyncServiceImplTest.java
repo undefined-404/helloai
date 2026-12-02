@@ -333,7 +333,7 @@ class PlannerDecomposeAsyncServiceImplTest {
         List<UncertaintyDraft> drafts = new ArrayList<>(views.size());
         for (UncertaintyView u : views) {
             if (u != null) {
-                drafts.add(new UncertaintyDraft(u.kind(), u.note(), u.ref(), u.blockedBy()));
+                drafts.add(new UncertaintyDraft(u.kind(), u.note(), u.ref(), u.blockedBy(), u.impact()));
             }
         }
         return drafts;
@@ -1281,8 +1281,8 @@ class PlannerDecomposeAsyncServiceImplTest {
                 AgentResult.success("""
                         [{"title":"第一步","content":"c","deliverable":"交付物说明文档清单","acceptance":"验收判据说明文字内容",
                           "uncertainties":[
-                            {"kind":"ASSUMPTION","note":"数据源可达"},
-                            {"kind":"UNCONFIRMED","note":"接口是否有存量调用方未确认"}
+                            {"kind":"ASSUMPTION","note":"数据源可达","impact":"LOW"},
+                            {"kind":"UNCONFIRMED","note":"接口是否有存量调用方未确认","impact":"HIGH"}
                           ]}]
                         """, "stop", "llm", 100));
         staged(draft(11L));
@@ -1299,6 +1299,9 @@ class PlannerDecomposeAsyncServiceImplTest {
                 .containsExactly(UncertaintyDraft.KIND_ASSUMPTION, UncertaintyDraft.KIND_UNCONFIRMED);
         assertThat(uncertainties).extracting(UncertaintyDraft::note)
                 .containsExactly("数据源可达", "接口是否有存量调用方未确认");
+        // SP-9：猜错代价逐条透传，不被 kind 归一或 ref 补齐覆盖
+        assertThat(uncertainties).extracting(UncertaintyDraft::impact)
+                .containsExactly("LOW", "HIGH");
     }
 
     @Test
@@ -1492,7 +1495,7 @@ class PlannerDecomposeAsyncServiceImplTest {
                 AgentResult.success("""
                         [{"title":"第一步","content":"c","deliverable":"交付物说明文档清单","acceptance":"验收判据说明文字内容",
                           "uncertainties":[
-                            {"kind":"MAYBE","note":"猜测性推断"},
+                            {"kind":"MAYBE","note":"猜测性推断","impact":"CRITICAL"},
                             {"kind":"UNCONFIRMED","note":"   "},
                             {"kind":"UNCONFIRMED","note":"正常缺口"}
                           ]}]
@@ -1512,6 +1515,9 @@ class PlannerDecomposeAsyncServiceImplTest {
         assertThat(uncertainties.get(0).note()).isEqualTo("猜测性推断");
         assertThat(uncertainties.get(1).kind()).isEqualTo(UncertaintyDraft.KIND_UNCONFIRMED);
         assertThat(uncertainties.get(1).note()).isEqualTo("正常缺口");
+        // SP-9：非法 impact 与未标注 impact 都回落 MEDIUM（不把缺口误降为 LOW）
+        assertThat(uncertainties).extracting(UncertaintyDraft::impact)
+                .containsExactly("MEDIUM", "MEDIUM");
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> payloadCaptor = ArgumentCaptor.forClass(Map.class);

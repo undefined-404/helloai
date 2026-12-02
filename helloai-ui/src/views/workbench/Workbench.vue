@@ -68,7 +68,7 @@
             描述你想做的事情，或直接向 AI 助手提问——它会解答疑问、帮你梳理思路。
           </p>
           <p class="wb-idle-desc">
-            说「整理成方案」可把讨论转成可落地方案；信息足够时可生成任务终稿并自动拆解。
+            选中对话内容后点「转为任务」，会派生到「新建对话」继续澄清与拆解。
           </p>
           <div class="wb-suggestions">
             <button
@@ -283,7 +283,7 @@
             type="textarea"
             :autosize="{ minRows: 4, maxRows: 8 }"
             resize="none"
-            placeholder="把拆解出来的任务直接派发给空闲 Agent，并同步到审查中心"
+            placeholder="描述你想做的事，或向 AI 助手提问；选中对话内容后可转为任务"
             @keydown.enter.exact.prevent="onEnter"
           />
           <div class="wb-toolbar">
@@ -303,36 +303,6 @@
                 </template>
                 <div class="wb-plus-menu">
                   <div class="wb-plus-group-title">技能</div>
-                  <button
-                    type="button"
-                    class="wb-plus-item"
-                    :class="{ 'is-active': activeSkill === 'planner' }"
-                    @click="pickSkill('planner')"
-                  >
-                    <span class="wb-plus-icon"><el-icon><EditPen /></el-icon></span>
-                    <span class="wb-plus-text">
-                      <span class="wb-plus-name">方案整理</span>
-                      <span class="wb-plus-desc">逐轮问清边界与取舍，再产出可执行方案</span>
-                    </span>
-                    <span v-if="activeSkill === 'planner'" class="wb-plus-check">
-                      <el-icon><Check /></el-icon>
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    class="wb-plus-item"
-                    :class="{ 'is-active': activeSkill === 'task' }"
-                    @click="pickSkill('task')"
-                  >
-                    <span class="wb-plus-icon"><el-icon><MagicStick /></el-icon></span>
-                    <span class="wb-plus-text">
-                      <span class="wb-plus-name">直接拆解</span>
-                      <span class="wb-plus-desc">跳过澄清，按当前描述直接产出方案并派任务</span>
-                    </span>
-                    <span v-if="activeSkill === 'task'" class="wb-plus-check">
-                      <el-icon><Check /></el-icon>
-                    </span>
-                  </button>
                   <button
                     v-for="pkg in packageSkills"
                     :key="pkg.name"
@@ -781,7 +751,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
   ArrowDown, ArrowUp, Bell, ChatDotRound, Check, CircleCheckFilled, CircleClose, Clock, Close, Connection,
-  CopyDocument, Cpu, Document, Download, EditPen, Grid, Histogram, Loading, MagicStick, Microphone,
+  CopyDocument, Document, Download, EditPen, Grid, Histogram, Loading, MagicStick, Microphone,
   MoreFilled, Plus, Refresh, Stamp, Tickets, Tools, User
 } from '@element-plus/icons-vue'
 import MarkdownView from '@/components/MarkdownView.vue'
@@ -844,16 +814,15 @@ const AUTO_MODEL = '__auto__'
 /** 活跃 Agent 的可见性规则说明（悬停可见；右栏高度固定，规则做提示而非正文）。 */
 const AGENT_ROSTER_RULE = '内部 LLM 常驻在线；外部 Agent 需心跳在线才计入'
 const SUGGESTIONS = [
-  { title: '整理成方案', desc: '把讨论沉淀为方案', icon: Document, prompt: '帮我把刚才讨论的内容整理成一份可落地的方案，包含目标、步骤与验收标准。' },
-  { title: '拆解任务', desc: '自动拆解可执行子任务', icon: Tickets, prompt: '请把这件事拆解成可执行的子任务清单，每个子任务标明负责角色与产出物。' },
-  { title: '生成文档', desc: '产出终稿与交付物', icon: Tickets, prompt: '请基于我们的讨论生成一份可交付的文档终稿。' },
-  { title: '指派 Agent', desc: '交给空闲 Agent 执行', icon: Cpu, prompt: '请把这些子任务指派给当前空闲的 Agent 执行。' }
+  { title: '总结讨论', desc: '提炼要点与结论', icon: Tickets, prompt: '帮我总结刚才讨论的要点与结论。' },
+  { title: '梳理思路', desc: '分析问题与可行方向', icon: Document, prompt: '帮我梳理一下这个问题，有哪些可行方向与关键取舍。' },
+  { title: '整理文稿', desc: '对话内整理成文（不建任务）', icon: Tickets, prompt: '请基于我们的讨论整理一份文档文本，只在对话里输出。' }
 ]
 
 // ── 「＋」面板：技能与文件 ──
 /** 「＋」面板展开态（点技能项后先收起，光标回到输入框）。 */
 const plusMenuVisible = ref(false)
-/** 已挂载的技能：planner / task / pkg:<技能包名>；发送时随本轮一起提交。 */
+/** 已挂载的技能：仅 `pkg:<技能包名>`；发送时随本轮一起提交。 */
 const activeSkill = ref<string | null>(null)
 /** 可选的产出型技能包（来自 /api/skills/chat-options，失败静默降级为空）。 */
 const packageSkills = ref<ChatSkillOption[]>([])
@@ -865,7 +834,7 @@ async function loadPackageSkills(): Promise<void> {
   try {
     packageSkills.value = await skillApi.chatOptions()
   } catch {
-    // 静默降级：菜单只剩两个流程技能，不打断对话
+    // 静默降级：菜单只剩产出型技能，不打断对话
   } finally {
     packageSkillsLoading = false
   }
@@ -883,19 +852,10 @@ function shortSkillDesc(desc: string | null | undefined): string {
 const activePackageName = computed(() => (activeSkill.value?.startsWith('pkg:')
   ? activeSkill.value.slice(4) : null))
 
-const activeSkillLabel = computed(() => {
-  if (activeSkill.value === 'planner') return '方案整理'
-  if (activeSkill.value === 'task') return '直接拆解'
-  if (activePackageName.value) return activePackageName.value
-  return ''
-})
-const activeSkillHint = computed(() => (activeSkill.value === 'planner'
-  ? '方案整理：逐轮问清边界与取舍，再产出可执行方案'
-  : activeSkill.value === 'task'
-    ? '直接拆解：跳过澄清，按当前描述直接产出方案'
-    : activePackageName.value
-      ? `${activePackageName.value}：按该技能当场生成文件`
-      : ''))
+const activeSkillLabel = computed(() => (activePackageName.value ?? ''))
+const activeSkillHint = computed(() => (activePackageName.value
+  ? `${activePackageName.value}：按该技能当场生成文件`
+  : ''))
 
 function pickSkill(kind: string) {
   plusMenuVisible.value = false
@@ -1164,7 +1124,7 @@ const chips = computed(() => {
     list.push({
       key: 'skill',
       kind: 'is-skill',
-      icon: activeSkill.value === 'task' ? MagicStick : activePackageName.value ? Grid : EditPen,
+      icon: activePackageName.value ? Grid : EditPen,
       name: activeSkillLabel.value,
       state: '',
       title: activeSkillHint.value,

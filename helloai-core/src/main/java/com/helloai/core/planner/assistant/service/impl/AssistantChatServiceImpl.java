@@ -76,7 +76,7 @@ import java.util.Objects;
  *
  * <p><b>建任务显式化</b>：{@link #createTaskFromContext} 新建 {@code kind=REQUIREMENT}
  * 会话并写血缘（{@code parent_conversation_id}/{@code forked_from_message_id}），
- * 不静默转模式。</p>
+ * 直接以 {@code mode=CLARIFY} 进入任务成案流程（2026-12-02 F-4 口径：工作台只交接，澄清在新建对话）。</p>
  */
 @Slf4j
 @Service
@@ -92,6 +92,12 @@ public class AssistantChatServiceImpl implements AssistantChatService {
     private static final int HIT_LIMIT = 5;
     private static final int SEED_MESSAGE_LIMIT = 6;
     private static final int SEED_SNIPPET_MAX = 300;
+
+    /** 种子来源（`SP-15`）：显式勾选消息转任务。 */
+    private static final String SEED_SOURCE_WORKBENCH_SELECTED = "workbench_selected";
+
+    /** 种子来源（`SP-15`）：未勾选、取最近对话历史。 */
+    private static final String SEED_SOURCE_WORKBENCH_HISTORY = "workbench_history";
 
     private final RequirementConversationService conversationService;
     private final RequirementMessageService messageService;
@@ -339,7 +345,8 @@ public class AssistantChatServiceImpl implements AssistantChatService {
         target.setStatus(RequirementClarifyService.STATUS_ACTIVE);
         target.setRoundCount(0);
         target.setPlannerAgentId(source.getPlannerAgentId());
-        target.setMode(RequirementClarifyService.MODE_CHAT);
+        // F-4：派生即进入任务成案流程——不再先以 CHAT 跑一轮普通回复
+        target.setMode(RequirementClarifyService.MODE_CLARIFY);
         target.setKind(RequirementClarifyService.KIND_REQUIREMENT);
         target.setOwnerId(userId);
         target.setParentConversationId(conversationId);
@@ -347,9 +354,15 @@ public class AssistantChatServiceImpl implements AssistantChatService {
         // G-059：勾选集合落新会话，终稿建任务时搬运到 task.context.sourceMessageIds
         target.setForkedMessageIds(forkedMessageIds == null ? List.of() : forkedMessageIds);
         conversationService.save(target);
-        messageService.addMessage(target.getId(), ROLE_USER, seed);
-        log.info("从助理对话创建需求会话: sourceId={}, targetId={}, forkedFromMessageId={}",
-                conversationId, target.getId(), forkedFromMessageId);
+        int selectedCount = forkedMessageIds == null ? 0 : forkedMessageIds.size();
+        // SP-15：种子来源只作创建时刻审计快照；澄清渲染按会话当前血缘与正文实时推导（编辑后不读旧值）
+        String seedPayload = replyParser.buildSeedSourcePayload(
+                selectedCount > 0 ? SEED_SOURCE_WORKBENCH_SELECTED : SEED_SOURCE_WORKBENCH_HISTORY,
+                selectedCount, seed.length());
+        messageService.addMessage(target.getId(), ROLE_USER, seed, seedPayload);
+        log.info("从助理对话创建需求会话: sourceId={}, targetId={}, forkedFromMessageId={}, "
+                        + "selectedCount={}, seedChars={}",
+                conversationId, target.getId(), forkedFromMessageId, selectedCount, seed.length());
         return target.getId();
     }
 

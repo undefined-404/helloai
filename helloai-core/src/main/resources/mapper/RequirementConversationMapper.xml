@@ -26,6 +26,15 @@
           AND deleted = 0
     </update>
 
+    <update id="clearFinalDraftFields">
+        UPDATE requirement_conversation
+        SET final_title = NULL,
+            final_description = NULL,
+            final_package = NULL
+        WHERE id = #{conversationId}
+          AND deleted = 0
+    </update>
+
     <update id="updateGitGate">
         UPDATE requirement_conversation
         <set>

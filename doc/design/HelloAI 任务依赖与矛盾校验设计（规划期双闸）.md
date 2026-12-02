@@ -1,9 +1,9 @@
 # HelloAI 任务依赖与矛盾校验设计（规划期双闸）
 
-> **Status：Planned**（机制已部分落地，本设计为系统化定案稿，实施立项与排期待用户拍板）
+> **Status：Planned**（机制已部分落地，本设计为系统化定案稿，实施立项与排期待用户拍板；`SP-7` 已按本文件 §2.2.1 输出契约落代码并完成真机正向/空集验收，`rows=0` 降级路径经用户裁定以单测覆盖为准（真机样本留观察期自然命中），`DV-1` / `DV-2` / `DV-3` 仍待立项）
 > **Scope**：把散落在 `DraftGateChecker` / `SemanticContractGate` / `RuntimeContractGate` 的既有校验机制系统化为「规划期双闸」专项——规则闸（确定性、可 block）+ 语义闸（LLM、只 warn），并定义扩展点（依赖方向正确性 / 矛盾检测 / 结果留痕）。**不含**：git 仓库集成（`GT-x` 承载）、执行期依赖就绪派发校验（既有 `SubTaskDispatchServiceImpl` 已承载）、前端校验结果可视化、`P0`~`P3` 架构重构主线阶段排期。
 > **差距表锚点**：`G-033`（调研结论 5 的差异化自研区落点）
-> 最后更新：2026-11-24
+> 最后更新：2026-12-02
 
 ---
 
@@ -37,7 +37,7 @@
 
 - 语义闸判定一次有界模型调用（30s），**超时/失败/输出不可解析均降级为 warn「语义门未执行」并留痕**——「规则存在」≠「路径上生效」（判据 1 原话），未执行必须可观测。
 - 语义矛盾检测是**概率性**的：模型说「可能矛盾」是 warn 不是判决；规则闸才是确定性防线。语义闸的召回率不做承诺，优先保证不误伤（fail-open）。
-- 规则闸 `RULE_VERSION = s5-3`，新增规则号后必须升版（`s5-4`）。
+- 规则闸 `RULE_VERSION = s5-5`（`s5-4` = 空话验收；`s5-5` = 语义闸扫描覆盖与自审），新增规则号后必须升版。
 
 ---
 
@@ -59,7 +59,7 @@
 
 ## 2.1 规则闸：`DraftGateChecker`（`helloai-common`，零外部依赖）
 
-- 判据唯一来源，`RULE_VERSION = s5-3`；`RULE_VERSION` 为**运行期强制版本**，落库时携带，版本不符即回滚/拒收。
+- 判据唯一来源，`RULE_VERSION = s5-5`；`RULE_VERSION` 为**运行期强制版本**，落库时携带，版本不符即回滚/拒收。
 - 常量即登记处：**所有 ruleId 只有一个登记处**（前端按 ruleId 分类展示时不两头找）。
 - 门 1 + 门 2 全量判定 `check(...)`；单条编辑走 `checkFields`（`dependsOn` 不在任何编辑白名单，单条编辑不可能改变批内依赖图 ⇒ 无需门 1）——**「双写单向」防线下的合理裁剪**。
 - block 权只给「结论与样本分布无关」的规则（判据 9：约束强弱看 fail-open/fail-close；本闸对结构类规则 fail-close）。
@@ -73,6 +73,36 @@
 - **只在确认前跑一次**：`confirmPlan` 是唯一放行口，也是唯一值得付一次模型调用的时点。拆解 / 展开 / 编辑三条生成与改造路径不调模型（改造类另有回滚兜底）。
 - 判据纪律：`Node` 收集**传递上游**（`seen` 防环：门 1 判过环，这里只是防御脏数据）；跨批次依赖拿不到上游约束时规则门 G1 已单独报。
 - fail-open 全类包裹：模型不可用 / 超时 / 空正文 / 输出非约定 JSON / 判定异常 → 一律折算 warn「语义门未执行」并留痕。
+
+### 2.2.1 G4 输出契约与扫描覆盖（`SP-7` 落定，2026-12-02）
+
+语义闸的输出从「只有 `conflicts[]`」改为「逐对扫描表 + 冲突 + 自审」三部分，**同一次模型调用**产出：
+
+```json
+{
+  "rows": [
+    {"a": "上游或先出现的草案 Ref", "b": "下游或后出现的草案 Ref",
+     "produces": "a 提供给 b 的接口/文件/产物", "consumes": "b 从 a 消费的接口/文件/产物",
+     "verdict": "CONSISTENT | CONFLICT | UNSURE"}
+  ],
+  "conflicts": [
+    {"draftRef": "...", "upstreamRef": "...", "acceptanceQuote": "...",
+     "constraintQuote": "...", "reason": "..."}
+  ],
+  "selfReview": [
+    {"topic": "跨子任务命名/签名一致性等", "verdict": "PASS | ISSUE | UNSURE", "detail": "..."}
+  ]
+}
+```
+
+- **`rows` 的扫描对象由平台机械计算（expected pairs），不由模型自由发挥**：
+  - 依赖对：`dependsOn` 传递闭包得到的全部「祖先—后代」草案对（方向为 `a=祖先`、`b=后代`）；
+  - 共享文件对：两条草案的 `fileScope` 声明路径（`create ∪ modify`）交集非空，且二者之间不存在任一方向的依赖路径（可并行）；
+  - 两类按无序 Ref 对去重；判定窗口内最多 `MAX_SCAN_PAIRS=20` 对，按草案顺序稳定选取。
+- **扫描覆盖告警**：`conflicts[]` 为空并不等于「扫过且没冲突」。当 `expected pairs > 0` 而模型给出的可识别 `rows` 为 0 条时，落一条批次级 `warn` finding（ruleId `G4_CONTRACT_SCAN_MISSING`，文案「语义门未执行（扫描表缺失）」）；`expected=0 && rows=0` 视为合法空集，不告警。
+- **可缺失字段**：`rows` / `selfReview` 缺失或整体不可识别时**不把整轮判定判死**；`conflicts` 仍可正常采纳，缺失的扫描覆盖走上述 warn。`selfReview` 中 `verdict=ISSUE` 的条目落批次级 `warn`（ruleId `G4_SELF_REVIEW`，最多 5 条），只提示不阻断。
+- **权限不变**：`rows` / `selfReview` 均无 block 权；`conflicts[]` 仍按既有 `G4_UNSATISFIABLE_CONTRACT` 规则产出 block（`ADR-008` 决策 17 的既有例外仅限该确定性映射）。
+- **版本**：`RULE_VERSION` 升至 `s5-5`，新增两个 ruleId 统一登记在 `DraftGateChecker`。
 
 ## 2.3 运行期"第三闸"：`RuntimeContractGate`（`helloai-core/task`）
 
@@ -88,6 +118,7 @@
 | 依赖**方向**正确性 | G1 只判「图结构」（环/悬空/自引用），不判「方向是否合理」（如 `先调研后出方案` 实为可并行，被误标为依赖） | `DV-1` 方向规则：时序锚（接口→实现→调用）+ 可并行歧义提示（warn 不 block） |
 | 批内验收标准互相矛盾 | G4 只管「验收 × 上游约束」，**不管「验收 × 验收」**（两条验收标准互相排斥） | `DV-2` 语义扩展：批内互斥验收检测 |
 | 语义闸结论可复核性 | G4 只把 findings 落 `PlanDraftFindingsStore`，**不保留模型原始判断依据**（prompt 输入 / 原文引用） | `DV-3` judge 快照：原始 judging 上下文 + 冲突引文落库，人工复核可溯源 |
+| 扫描覆盖可观测性 | 空 `conflicts[]` 分不清「扫过没冲突」与「没扫」（守卫零条目假绿在语义闸的形态） | `SP-7`（`DV-3` 的输入格式）：逐对扫描表 `rows[]` + expected pairs + 缺失扫描 warn；不新增模型调用 |
 
 ---
 
@@ -100,7 +131,7 @@
 ├─ 规则闸 DraftGateChecker（确定性 · 可 block · fail-close on structure）
 │   G1 依赖图 / G2 字段写法 / G3 深度上限 /（DV-1 方向规则）
 └─ 语义闸 SemanticContractGate（概率性 · 只 warn · fail-open）
-    G4 验收×上游约束 /（DV-2 验收×验收互斥）
+    G4 验收×上游约束（含逐对扫描表 rows[]/selfReview，SP-7） /（DV-2 验收×验收互斥）
 运行期（requirement 改要求）
 └─ 语义闸 RuntimeContractGate（G5 改要求×下游/上游 · 只 warn · 确定性先断）
 ```
@@ -156,4 +187,4 @@
 - `research/HelloAI git 能力集成与外部代码任务调研（2026-11-24）.md` §3 结论 5（本专项立项依据）
 - `plan/HelloAI git 能力集成实施计划（2026-11-24）.md` §0.3（引用本设计文件名）
 - `ADR-008-task-decomposition-derivation.md`（决策 17「LLM 永无 block 权」、跨层依赖禁止、运行期上游向语义门）
-- 代码锚点：`helloai-common/.../DraftGateChecker.java`（`RULE_VERSION=s5-3`、G1/G2/G3、all-ruleId 登记处）；`helloai-core/planner/policy/SemanticContractGate.java`（G4）；`helloai-core/task/service/impl/RuntimeContractGateServiceImpl.java`（G5）；`PlannerAnalysisServiceImpl.java`（confirmPlan 前语义闸接线）；`PlanDraftServiceImpl.java`（checkOne 接线）；`PlannerDecomposeAsyncServiceImpl.java`（拆解路径）
+- 代码锚点：`helloai-common/.../DraftGateChecker.java`（`RULE_VERSION=s5-5`、G1/G2/G3/G4 扫描覆盖、all-ruleId 登记处）；`helloai-core/planner/policy/SemanticContractGate.java`（G4）；`helloai-core/task/service/impl/RuntimeContractGateServiceImpl.java`（G5）；`PlannerAnalysisServiceImpl.java`（confirmPlan 前语义闸接线）；`PlanDraftServiceImpl.java`（checkOne 接线）；`PlannerDecomposeAsyncServiceImpl.java`（拆解路径）

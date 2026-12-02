@@ -107,12 +107,24 @@ public interface ClarifyRoundOrchestratorService {
      */
     ClarifyConversationDetail enterClarify(Long conversationId, String extraMessage);
 
+    /**
+     * 锁内切换 CLARIFY（清 pending/declined）；供流式显式触发复用，避免锁外裸写覆盖 roundCount。
+     *
+     * @return 重读后的最新会话
+     */
+    RequirementConversation switchModeToClarify(Long conversationId);
+
+    /**
+     * 轮次同步前置段（RC-1 锁内）：校验上限 → 落 user 消息 → 重读轮数 → 自增 → 回写。
+     *
+     * <p>同步与流式共用；{@code maxRounds<=0} 表示不在本段校验上限（调用方另有守卫）。</p>
+     */
+    void doRoundPrelude(Long conversationId, RequirementConversation snapshot,
+                        String message, String payload, int maxRounds);
+
     /** CHAT 轮联合决策调用：低预算 executeSync 输出 intent + 澄清问题 + 搜索决策；异常/校验失败降级。 */
     RoundDecision makeRoundDecision(RequirementConversation conversation, String userMessage);
 
-    /** 应用 clarify 决策：落库单条纯确认意图卡并置待确认标记（不生成主回复）。 */
-    ClarifyConversationDetail applyClarifyDecision(RequirementConversation conversation,
-                                                   ChatRoundDecisionParser.ChatRoundDecision decision);
 
     /** CLARIFY 模式主回复落库（final 终稿 / question 追问卡），同步与流式共用。 */
     void persistClarifyOutcome(RequirementConversation conversation, ClarifyReply reply,

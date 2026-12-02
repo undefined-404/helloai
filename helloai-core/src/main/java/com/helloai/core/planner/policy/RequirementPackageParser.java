@@ -3,7 +3,12 @@ package com.helloai.core.planner.policy;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * {@code requirement_conversation.final_package} / {@code task.context.requirementPackage}
@@ -22,6 +27,8 @@ import java.util.Map;
  */
 public final class RequirementPackageParser {
 
+    private static final Logger log = LoggerFactory.getLogger(RequirementPackageParser.class);
+
     private RequirementPackageParser() {
     }
 
@@ -33,6 +40,18 @@ public final class RequirementPackageParser {
 
     /** 需求包键：明确不做项（字符串数组，拆解侧边界硬约束）。 */
     public static final String KEY_OUT_OF_SCOPE = "outOfScope";
+
+    /** 需求包键：反目标（做了也算失败的项，字符串数组）。 */
+    public static final String KEY_ANTI_GOALS = "antiGoals";
+
+    /** 需求包键：候选方案（对象数组，见 {@link RequirementPackage.Approach}）。 */
+    public static final String KEY_APPROACHES = "approaches";
+
+    /** 需求包键：已选方案（对象，见 {@link RequirementPackage.SelectedApproach}）。 */
+    public static final String KEY_SELECTED_APPROACH = "selectedApproach";
+
+    /** 需求包键：已定决策（对象数组，见 {@link RequirementPackage.Decision}）。 */
+    public static final String KEY_DECISIONS = "decisions";
 
     /** 需求包键：任务级验收条目（字符串数组，拆解侧封闭覆盖校验 + 子任务 acceptance 回溯锚点）。 */
     public static final String KEY_ACCEPTANCE_CRITERIA = "acceptanceCriteria";
@@ -64,13 +83,18 @@ public final class RequirementPackageParser {
         if (source == null || source.isEmpty()) {
             return RequirementPackage.EMPTY;
         }
+        List<RequirementPackage.Approach> approaches = parseApproaches(source.get(KEY_APPROACHES));
         return new RequirementPackage(
                 asString(source.get(KEY_GOAL)),
                 asStringList(source.get(KEY_SCOPE)),
                 asStringList(source.get(KEY_OUT_OF_SCOPE)),
+                asStringList(source.get(KEY_ANTI_GOALS)),
                 asStringList(source.get(KEY_ACCEPTANCE_CRITERIA)),
                 asStringList(source.get(KEY_ASSUMPTIONS)),
-                asStringList(source.get(KEY_OPEN_QUESTIONS)));
+                asStringList(source.get(KEY_OPEN_QUESTIONS)),
+                approaches,
+                parseSelectedApproach(source.get(KEY_SELECTED_APPROACH), approaches),
+                parseDecisions(source.get(KEY_DECISIONS)));
     }
 
     /**
@@ -111,6 +135,9 @@ public final class RequirementPackageParser {
         }
         appendList(sb, "范围", source.scope());
         appendList(sb, "明确不做（outOfScope）", source.outOfScope());
+        appendList(sb, "反目标（antiGoals：做了也算失败）", source.antiGoals());
+        appendApproaches(sb, source.approaches(), source.selectedApproach());
+        appendDecisions(sb, source.decisions());
         appendList(sb, "任务级验收标准（acceptanceCriteria）", source.acceptanceCriteria());
         appendList(sb, "关键假设（推断项，须标注）", source.assumptions());
         appendList(sb, "待确认事项（openQuestions）", source.openQuestions());
@@ -128,6 +155,161 @@ public final class RequirementPackageParser {
                 sb.append("  - ").append(item).append('\n');
             }
         }
+    }
+
+    /** 渲染候选方案与已选方案（无候选时不渲染；选中项做 source 标注）。 */
+    private static void appendApproaches(StringBuilder sb, List<RequirementPackage.Approach> approaches,
+                                         RequirementPackage.SelectedApproach selected) {
+        if (approaches == null || approaches.isEmpty()) {
+            return;
+        }
+        sb.append("- 候选方案：\n");
+        for (RequirementPackage.Approach a : approaches) {
+            sb.append("  - ").append(a.id()).append("｜").append(a.name());
+            if (a.summary() != null && !a.summary().isBlank()) {
+                sb.append("：").append(a.summary());
+            }
+            if (a.tradeoffs() != null && !a.tradeoffs().isEmpty()) {
+                sb.append("（取舍：").append(String.join("；", a.tradeoffs())).append("）");
+            }
+            sb.append('\n');
+        }
+        if (selected != null && ((selected.id() != null && !selected.id().isBlank())
+                || RequirementPackage.SOURCE_USER_CUSTOM.equals(selected.source()))) {
+            String label = selected.id() == null || selected.id().isBlank() ? "自定义" : selected.id();
+            sb.append("- 已选方案：").append(label).append("（")
+                    .append(sourceLabel(selected.source())).append("）");
+            if (selected.reason() != null && !selected.reason().isBlank()) {
+                sb.append("；理由：").append(selected.reason());
+            }
+            sb.append('\n');
+        }
+    }
+
+    /** 渲染已定决策（空不渲染）。 */
+    private static void appendDecisions(StringBuilder sb, List<RequirementPackage.Decision> decisions) {
+        if (decisions == null || decisions.isEmpty()) {
+            return;
+        }
+        sb.append("- 已定决策：\n");
+        for (RequirementPackage.Decision d : decisions) {
+            sb.append("  - ").append(d.topic()).append(" → ").append(d.choice());
+            if (d.reason() != null && !d.reason().isBlank()) {
+                sb.append("（理由：").append(d.reason()).append("）");
+            }
+            sb.append('\n');
+        }
+    }
+
+    private static String sourceLabel(String source) {
+        if (RequirementPackage.SOURCE_USER_SELECTED.equals(source)) {
+            return "用户选择";
+        }
+        if (RequirementPackage.SOURCE_USER_CUSTOM.equals(source)) {
+            return "用户自定义";
+        }
+        return "推断，可否决";
+    }
+
+    /** 候选方案解析：非对象元素丢弃；id 缺失/重复/非字符串按 A/B/C 回填（WARN）。 */
+    private static List<RequirementPackage.Approach> parseApproaches(Object value) {
+        if (!(value instanceof List<?> list)) {
+            return List.of();
+        }
+        List<RequirementPackage.Approach> result = new ArrayList<>(list.size());
+        Set<String> used = new HashSet<>();
+        int index = 0;
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> raw)) {
+                continue;
+            }
+            String name = asNonBlank(raw.get("name"));
+            if (name == null) {
+                continue;
+            }
+            int seq = index++;
+            String id = asNonBlank(raw.get("id"));
+            if (id == null || used.contains(id)) {
+                id = fallbackId(seq, used);
+                log.warn("需求包 approaches[{}] id 缺失或重复，回填为 {}（name={}）", seq, id, name);
+            }
+            used.add(id);
+            result.add(new RequirementPackage.Approach(
+                    id, name, asNonBlank(raw.get("summary")), asStringList(raw.get("tradeoffs"))));
+        }
+        return result;
+    }
+
+    private static String fallbackId(int seq, Set<String> used) {
+        for (int i = 0; i < 26; i++) {
+            char c = (char) ('A' + i);
+            if (!used.contains(String.valueOf(c))) {
+                return String.valueOf(c);
+            }
+        }
+        return "IDX-" + seq;
+    }
+
+    /** 已选方案解析：source fail-close 到 LLM_INFERRED；USER_* 必须命中候选 id。 */
+    private static RequirementPackage.SelectedApproach parseSelectedApproach(
+            Object value, List<RequirementPackage.Approach> approaches) {
+        if (!(value instanceof Map<?, ?> raw)) {
+            return null;
+        }
+        Set<String> ids = new HashSet<>();
+        for (RequirementPackage.Approach a : approaches) {
+            ids.add(a.id());
+        }
+        String source = normalizeSource(raw.get("source"));
+        String id = asNonBlank(raw.get("id"));
+        String reason = asNonBlank(raw.get("reason"));
+        if (!RequirementPackage.SOURCE_USER_CUSTOM.equals(source)
+                && (id == null || !ids.contains(id))) {
+            if (id != null) {
+                log.warn("需求包 selectedApproach.id={} 未命中候选方案，降级为 LLM_INFERRED 并清空 id", id);
+            }
+            source = RequirementPackage.SOURCE_LLM_INFERRED;
+            id = null;
+        }
+        return new RequirementPackage.SelectedApproach(id, source, reason);
+    }
+
+    private static String normalizeSource(Object raw) {
+        String s = asNonBlank(raw);
+        if (RequirementPackage.SOURCE_USER_SELECTED.equals(s)
+                || RequirementPackage.SOURCE_USER_CUSTOM.equals(s)
+                || RequirementPackage.SOURCE_LLM_INFERRED.equals(s)) {
+            return s;
+        }
+        return RequirementPackage.SOURCE_LLM_INFERRED;
+    }
+
+    /** 决策解析：缺 topic/choice 丢弃；reason 可空。 */
+    private static List<RequirementPackage.Decision> parseDecisions(Object value) {
+        if (!(value instanceof List<?> list)) {
+            return List.of();
+        }
+        List<RequirementPackage.Decision> result = new ArrayList<>(list.size());
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> raw)) {
+                continue;
+            }
+            String topic = asNonBlank(raw.get("topic"));
+            String choice = asNonBlank(raw.get("choice"));
+            if (topic == null || choice == null) {
+                continue;
+            }
+            result.add(new RequirementPackage.Decision(topic, choice, asNonBlank(raw.get("reason"))));
+        }
+        return result;
+    }
+
+    /** 非空白字符串读取：非 String 或空白回落 null。 */
+    private static String asNonBlank(Object value) {
+        if (value instanceof String s && !s.isBlank()) {
+            return s.trim();
+        }
+        return null;
     }
 
     /** 字符串读取：非 String 类型（数字/布尔/嵌套对象）回落 null。 */

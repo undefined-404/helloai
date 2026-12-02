@@ -40,9 +40,11 @@ public final class DraftGateChecker {
      * 规则版本：随判据口径变更而递增，历史 findings 可据此归因。
      * `s5-0` = 落库后 id 口径；`s5-1` = draftRef 换稳定 code；`s5-2` = 新增 {@link #G3_DEPTH_LIMIT}；
      * `s5-3` = 新增语义门 {@link #G4_UNSATISFIABLE_CONTRACT}（判据实现在
-     * {@code core.planner.policy.SemanticContractGate}，不在本类）。
+     * {@code core.planner.policy.SemanticContractGate}，不在本类）；`s5-4` = 新增
+     * {@link #G2_VAGUE_ACCEPTANCE}（空话验收，warn）；`s5-5` = 新增语义闸扫描覆盖
+     * {@link #G4_CONTRACT_SCAN_MISSING} 与自审提示 {@link #G4_SELF_REVIEW}（均 warn）。
      */
-    public static final String RULE_VERSION = "s5-3";
+    public static final String RULE_VERSION = "s5-5";
 
     /**
      * 阈值型规则持有 {@code block} 权的余量条件：**阈值 ≤ 存量分布最小值 / 本倍数**。
@@ -62,6 +64,18 @@ public final class DraftGateChecker {
     /** 验收写法与声明 {@code acceptanceKind} 矛盾（判据实现在 {@link AcceptanceKindValidator}）。 */
     public static final String G2_KIND_FORM_CONFLICT = "G2_KIND_FORM_CONFLICT";
     /**
+     * 验收含无具体动作的空话（TBD / 适当处理 / 考虑边界等）：只 warn，不阻断。
+     *
+     * <p>中文空泛没有可靠正则，命中样本必须可在 acceptance 原文中看见；升级 block 前须先跑
+     * 真实草案误报率统计（判据：「阈值型规则持 block 权」的余量条件）。</p>
+     */
+    public static final String G2_VAGUE_ACCEPTANCE = "G2_VAGUE_ACCEPTANCE";
+
+    /** 空话验收的保守词表；只做「原文可见」的机械命中，不做语义判断。 */
+    private static final java.util.regex.Pattern VAGUE_ACCEPTANCE_PATTERN = java.util.regex.Pattern.compile(
+            "TBD|TODO|待补充|待完善|适当处理|酌情处理|视情况处理|根据情况处理|按需处理|"
+                    + "考虑边界|考虑异常|做好异常|做好兼容|后续优化|后续完善");
+    /**
      * 草案层级超过该 {@code task_archetype} 的上限（设计 §7 分档）。
      *
      * <p><b>为什么保留这条判据</b>：派生入口按 {@code task.depth} 已经硬拒超深派生（ADR-008 §19.7），
@@ -69,6 +83,8 @@ public final class DraftGateChecker {
      * 展开留下的）仍可能超深，手工改库也无法拦住。缺了它，确认会放行一个违反深度契约的批次。</p>
      */
     public static final String G3_DEPTH_LIMIT = "G3_DEPTH_LIMIT";
+    /** 两条可并行草案的 modify 路径交集非空（`SP-8`，warn）。 */
+    public static final String FILE_SCOPE_OVERLAP = "FILE_SCOPE_OVERLAP";
 
     /**
      * 验收契约**不可满足**：某条草案的 {@code acceptance} 要求的事实，被其**上游任一草案的
@@ -80,6 +96,22 @@ public final class DraftGateChecker {
      * 常量放这里是为了让**所有 ruleId 只有一个登记处**，前端按 ruleId 分类展示时不至于两头找。</p>
      */
     public static final String G4_UNSATISFIABLE_CONTRACT = "G4_UNSATISFIABLE_CONTRACT";
+
+    /**
+     * 语义闸未给出可识别的逐对扫描行（`SP-7`，warn）。
+     *
+     * <p>空 {@code conflicts[]} 分不清「扫过没冲突」与「没扫」；平台会机械计算本应扫描的
+     * expected pairs，{@code expected>0 && rows=0} 时用本规则把「没扫」变成可见的 warn。
+     * 与 {@link #G4_UNSATISFIABLE_CONTRACT} 分开登记，前端可区分「有冲突」与「未扫描」。</p>
+     */
+    public static final String G4_CONTRACT_SCAN_MISSING = "G4_CONTRACT_SCAN_MISSING";
+
+    /**
+     * 拆解后自审（跨子任务命名 / 签名一致等）发现的问题（`SP-7`，warn）。
+     *
+     * <p>自审与冲突扫描挂同一次模型调用，不新增调用时点；只提示不阻断，处置走人工复核。</p>
+     */
+    public static final String G4_SELF_REVIEW = "G4_SELF_REVIEW";
 
     public static final String GATE_STRUCTURE = "gate1_structure";
     public static final String GATE_QUALITY = "gate2_quality";
@@ -117,11 +149,21 @@ public final class DraftGateChecker {
      *                        「显式 AUTOMATED」，普通文本立刻被判写法不匹配（`LOG-20261024-040` 踩过）
      */
     public record DraftSnapshot(Long id, String code, String title, String content, String deliverable,
-                               String acceptance, String declaredKindRaw, List<Long> dependsOn) {
+                               String acceptance, String declaredKindRaw, List<Long> dependsOn,
+                               List<String> createPaths, List<String> modifyPaths) {
+
+        /** 兼容构造：无文件作用域（旧调用方 / 旧草案）。 */
+        public DraftSnapshot(Long id, String code, String title, String content, String deliverable,
+                             String acceptance, String declaredKindRaw, List<Long> dependsOn) {
+            this(id, code, title, content, deliverable, acceptance, declaredKindRaw, dependsOn,
+                    List.of(), List.of());
+        }
 
         public DraftSnapshot {
             dependsOn = dependsOn == null ? List.of()
                     : dependsOn.stream().filter(Objects::nonNull).toList();
+            createPaths = createPaths == null ? List.of() : List.copyOf(createPaths);
+            modifyPaths = modifyPaths == null ? List.of() : List.copyOf(modifyPaths);
         }
 
         /** findings 定位身份：code 优先（稳定位置身份），存量无 code 回落 id 字符串（fail-closed）。 */
@@ -207,7 +249,79 @@ public final class DraftGateChecker {
         checkDependencyRules(drafts, findings);
         checkDepthRule(drafts, findings, maxDepth);
         checkFieldRules(drafts, findings);
+        checkFileScopeRules(drafts, findings);
         return new Result(findings);
+    }
+
+    /**
+     * 文件作用域重叠（`SP-8`）：两条可并行草案的 {@code modify} 交集非空 ⇒ warn。
+     *
+     * <p>可并行 = 二者之间不存在任一方向的依赖路径（按传递闭包判断），
+     * 「都没有直接 dependsOn」不等于可并行。</p>
+     */
+    private static void checkFileScopeRules(List<DraftSnapshot> drafts, List<Finding> findings) {
+        for (int i = 0; i < drafts.size(); i++) {
+            for (int j = i + 1; j < drafts.size(); j++) {
+                DraftSnapshot a = drafts.get(i);
+                DraftSnapshot b = drafts.get(j);
+                if (a.id() == null || b.id() == null) {
+                    continue;
+                }
+                if (dependsOnPath(a, b, drafts) || dependsOnPath(b, a, drafts)) {
+                    continue;
+                }
+                Set<String> overlap = new java.util.HashSet<>(normalizePaths(a.modifyPaths()));
+                overlap.retainAll(normalizePaths(b.modifyPaths()));
+                if (!overlap.isEmpty()) {
+                    findings.add(finding(GATE_STRUCTURE, FILE_SCOPE_OVERLAP, SEVERITY_WARN, a.ref(),
+                            "fileScope", "可并行草案 " + a.ref() + " / " + b.ref()
+                                    + " 的 modify 路径重叠：" + String.join(", ", overlap), FIX_B));
+                }
+            }
+        }
+    }
+
+    private static boolean dependsOnPath(DraftSnapshot from, DraftSnapshot to, List<DraftSnapshot> drafts) {
+        java.util.Map<Long, DraftSnapshot> byId = new java.util.HashMap<>();
+        for (DraftSnapshot d : drafts) {
+            if (d.id() != null) {
+                byId.put(d.id(), d);
+            }
+        }
+        java.util.Set<Long> seen = new java.util.HashSet<>();
+        java.util.ArrayDeque<Long> queue = new java.util.ArrayDeque<>();
+        if (from.dependsOn() != null) {
+            queue.addAll(from.dependsOn());
+        }
+        while (!queue.isEmpty()) {
+            Long next = queue.poll();
+            if (next == null || !seen.add(next)) {
+                continue;
+            }
+            if (next.equals(to.id())) {
+                return true;
+            }
+            DraftSnapshot node = byId.get(next);
+            if (node != null && node.dependsOn() != null) {
+                queue.addAll(node.dependsOn());
+            }
+        }
+        return false;
+    }
+
+    private static java.util.Set<String> normalizePaths(List<String> paths) {
+        java.util.Set<String> result = new java.util.HashSet<>();
+        for (String path : paths) {
+            if (path == null || path.isBlank()) {
+                continue;
+            }
+            String normalized = path.trim().replace('\\', '/');
+            while (normalized.startsWith("./")) {
+                normalized = normalized.substring(2);
+            }
+            result.add(normalized.toLowerCase(java.util.Locale.ROOT));
+        }
+        return result;
     }
 
     /**
@@ -371,6 +485,11 @@ public final class DraftGateChecker {
                 findings.add(finding(GATE_QUALITY, G2_LEN_MIN, SEVERITY_BLOCK, d.ref(),
                         "acceptance", "验收判据过短（acceptance=" + acceptance.length()
                                 + " 字符 < " + ACCEPTANCE_MIN_LENGTH + "）——空话型子任务", FIX_A));
+            }
+            if (VAGUE_ACCEPTANCE_PATTERN.matcher(acceptance).find()) {
+                findings.add(finding(GATE_QUALITY, G2_VAGUE_ACCEPTANCE, SEVERITY_WARN, d.ref(),
+                        "acceptance", "验收含无具体动作的空话（TBD/适当处理/考虑边界等），请改写成可观察的判定动作与预期结果",
+                        FIX_B));
             }
             AcceptanceKindValidator.Result kindCheck =
                     AcceptanceKindValidator.validate(parseDeclaredKind(d.declaredKindRaw()), acceptance);

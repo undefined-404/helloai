@@ -1,5 +1,7 @@
 package com.helloai.core.task.port;
 
+import com.helloai.common.constant.UncertaintyImpact;
+
 import java.util.List;
 
 /**
@@ -19,6 +21,9 @@ import java.util.List;
  * <p><b>`TD-13 S2` 增列 {@code blockedBy}</b>：只读消费方（review 记录 / 任务详情页）要能展示
  * 「这个缺口卡住哪几条草案」。与 {@code UncertaintyDraft#blockedBy()} / {@code Uncertainty#blockedBy}
  * 同名同形；存量行为 {@code null}（= 未申报影响面，与「申报为空数组」语义不同）。</p>
+ *
+ * <p><b>`SP-9` 增列 {@code impact}</b>：猜错该缺口的代价（`LOW` / `MEDIUM` / `HIGH`，缺省 `MEDIUM`）。
+ * 确认页与 review 侧只读展示；存量行缺键由本 record 紧凑构造器归一为 `MEDIUM`。</p>
  */
 public record UncertaintyView(
         String kind,
@@ -26,16 +31,27 @@ public record UncertaintyView(
         /** 缺口引用标签（`TD-11`，形如 {@code U1}；存量行可能为 {@code null}）。 */
         String ref,
         /** 该缺口卡住本批哪几条草案（`TD-13 S2`，1-based 草案序号；存量行可能为 {@code null}）。 */
-        List<Integer> blockedBy
+        List<Integer> blockedBy,
+        /** 猜错该缺口的代价（`SP-9`：`LOW` / `MEDIUM` / `HIGH`，缺省 `MEDIUM`）。 */
+        String impact
 ) {
 
-    /** 兼容构造：`TD-11` 之前的读取方与测试沿用（无 ref、无 blockedBy）。 */
-    public UncertaintyView(String kind, String note) {
-        this(kind, note, null, null);
+    public UncertaintyView {
+        impact = UncertaintyImpact.normalize(impact);
     }
 
-    /** 兼容构造：`TD-13 S2` 之前的读取方与测试沿用（无 blockedBy）。 */
+    /** 兼容构造：`TD-11` 之前的读取方与测试沿用（无 ref、无 blockedBy；impact 缺省 MEDIUM）。 */
+    public UncertaintyView(String kind, String note) {
+        this(kind, note, null, null, null);
+    }
+
+    /** 兼容构造：`TD-13 S2` 之前的读取方与测试沿用（无 blockedBy；impact 缺省 MEDIUM）。 */
     public UncertaintyView(String kind, String note, String ref) {
-        this(kind, note, ref, null);
+        this(kind, note, ref, null, null);
+    }
+
+    /** 兼容构造：`SP-9` 之前的读取方与测试沿用（impact 缺省 MEDIUM）。 */
+    public UncertaintyView(String kind, String note, String ref, List<Integer> blockedBy) {
+        this(kind, note, ref, blockedBy, null);
     }
 }

@@ -2,6 +2,7 @@ package com.helloai.core.planner.policy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helloai.common.base.BizException;
+import com.helloai.common.constant.SubTaskContextKeys;
 import com.helloai.common.constant.SubTaskStatus;
 import com.helloai.common.util.DraftGateChecker;
 import com.helloai.core.agent.port.SemanticJudgePort;
@@ -32,7 +33,17 @@ class SemanticContractGateTest {
     // ── 夹具 ─────────────────────────────────────────────────────
 
     private SubTaskView draft(long id, String code, String acceptance, String constraints, List<Long> dependsOn) {
-        return new SubTaskView(id, TASK_ID, SubTaskStatus.PENDING, null, null, "子任务" + id, "内容描述", "交付物完整清单", acceptance, null, constraints, Map.of("plannerAgentId", PLANNER_AGENT_ID), List.of(), dependsOn, null, null, null, List.of(), null, null, null, null, null, null, null, code);
+        return draft(id, code, acceptance, constraints, dependsOn, Map.of("plannerAgentId", PLANNER_AGENT_ID));
+    }
+
+    private SubTaskView draft(long id, String code, String acceptance, String constraints, List<Long> dependsOn,
+                              Map<String, Object> context) {
+        return new SubTaskView(id, TASK_ID, SubTaskStatus.PENDING, null, null, "子任务" + id, "内容描述", "交付物完整清单", acceptance, null, constraints, context, List.of(), dependsOn, null, null, null, List.of(), null, null, null, null, null, null, null, code);
+    }
+
+    private Map<String, Object> scope(String create, String modify) {
+        return Map.of("plannerAgentId", PLANNER_AGENT_ID,
+                SubTaskContextKeys.FILE_SCOPE, Map.of("create", List.of(create), "modify", List.of(modify)));
     }
 
     /** 单条上游 → 下游的最小 DAG：1（约束「不得引用外部资料」）← 2（验收「必须附 URL」）。 */
@@ -45,6 +56,12 @@ class SemanticContractGateTest {
 
     private SemanticContractGate gate(SemanticJudgePort port) {
         return new SemanticContractGate(port, objectMapper);
+    }
+
+    /** 走真实 expected pairs 计算链渲染材料（不另造测试专用入口）。 */
+    private String promptOf(SemanticContractGate g, List<SubTaskView> drafts) throws Exception {
+        List<SemanticContractGate.Node> nodes = g.buildNodes(drafts);
+        return g.renderUserPrompt(g.buildScanPairs(drafts, nodes));
     }
 
     // ── 解析 ─────────────────────────────────────────────────────
@@ -119,33 +136,102 @@ class SemanticContractGateTest {
     class Prompt {
 
         @Test
-        @DisplayName("只有「有上游」的草案进材料，且带上游约束原文与本人验收原文")
-        void shouldRenderOnlyDraftsWithUpstream() throws Exception {
+        @DisplayName("依赖对材料：A/B 双方 Ref、关系与两侧原文可见")
+        void shouldRenderDependencyPair() throws Exception {
             SemanticContractGate g = gate((a, s, u) -> "");
-            String prompt = g.renderUserPrompt(g.buildNodes(twoDrafts()));
+            String prompt = promptOf(g, twoDrafts());
 
-            assertThat(prompt).contains("### Ref: 202611090001-001");
-            assertThat(prompt).contains("上游 Ref 202611090001");
-            assertThat(prompt).contains("不得引用任何外部资料");
-            assertThat(prompt).contains("必须引用至少 3 条外部资料");
-            // 无上游的那条不进材料（它没有可比对的约束，进材料只会让模型发散）
-            assertThat(prompt).doesNotContain("### Ref: 202611090001 |");
-            // 模板占位符必须被替换掉，否则模型看到的是 {{DRAFTS}}
-            assertThat(prompt).doesNotContain("{{DRAFTS}}");
+            assertThat(prompt).contains("### Pair 1 | A: 202611090001");
+            assertThat(prompt).contains("B: 202611090001-001");
+            assertThat(prompt).contains("关系：依赖（A 为上游）");
+            assertThat(prompt).contains("A 约束：不得引用任何外部资料");
+            assertThat(prompt).contains("B 验收：必须引用至少 3 条外部资料");
+            // 模板占位符必须被替换掉，否则模型看到的是 {{PAIRS}}
+            assertThat(prompt).doesNotContain("{{PAIRS}}");
         }
 
         @Test
-        @DisplayName("传递上游：A ← B ← C 时，C 的材料里含 A 的约束（只看直接上游会漏）")
-        void shouldIncludeTransitiveUpstream() throws Exception {
+        @DisplayName("传递上游：A ← B ← C 时，A→C 也作为独立扫描对出现")
+        void shouldIncludeTransitivePair() throws Exception {
             List<SubTaskView> drafts = List.of(
                     draft(1L, "202611090001", "验收A", "不得引用外部资料", List.of()),
                     draft(2L, "202611090001-001", "验收B", "数据须来自内部台账", List.of(1L)),
                     draft(3L, "202611090001-001-001", "必须附 3 条外部 URL", "无", List.of(2L)));
             SemanticContractGate g = gate((a, s, u) -> "");
-            String prompt = g.renderUserPrompt(g.buildNodes(drafts));
+            String prompt = promptOf(g, drafts);
 
-            assertThat(prompt).contains("上游 Ref 202611090001《");
+            assertThat(prompt).contains("A: 202611090001");
+            assertThat(prompt).contains("B: 202611090001-001-001");
             assertThat(prompt).contains("不得引用外部资料");
+        }
+
+        @Test
+        @DisplayName("共享文件对：可并行且路径交集 → 进材料并标注共享路径")
+        void shouldRenderSharedFilePair() throws Exception {
+            List<SubTaskView> drafts = List.of(
+                    draft(1L, "202611090001", "验收A", "约束A", List.of(), scope("src/Foo.java", "pom.xml")),
+                    draft(2L, "202611090002", "验收B", "约束B", List.of(), scope("docs/readme.md", "POM.XML")));
+            SemanticContractGate g = gate((a, s, u) -> "");
+            String prompt = promptOf(g, drafts);
+
+            assertThat(prompt).contains("关系：共享文件（可并行）");
+            assertThat(prompt).contains("共享路径：pom.xml");
+        }
+    }
+
+    // ── Expected pairs ───────────────────────────────────────────
+
+    @Nested
+    @DisplayName("expected pairs 机械计算")
+    class ExpectedPairs {
+
+        @Test
+        @DisplayName("依赖传递闭包：A←B←C → (A,B)/(B,C)/(A,C) 三对")
+        void shouldComputeTransitiveDependencyPairs() {
+            List<SubTaskView> drafts = List.of(
+                    draft(1L, "202611090001", "验收A", "约束A", List.of()),
+                    draft(2L, "202611090001-001", "验收B", "约束B", List.of(1L)),
+                    draft(3L, "202611090001-001-001", "验收C", "约束C", List.of(2L)));
+            SemanticContractGate g = gate((a, s, u) -> "");
+            List<SemanticContractGate.ScanPair> pairs =
+                    g.buildScanPairs(drafts, g.buildNodes(drafts));
+
+            assertThat(pairs).hasSize(3);
+            assertThat(pairs.get(0).dependency()).isTrue();
+            assertThat(pairs.get(0).a().ref()).isEqualTo("202611090001");
+            assertThat(pairs.get(0).b().ref()).isEqualTo("202611090001-001");
+        }
+
+        @Test
+        @DisplayName("共享文件对：路径规范化后交集非空；有依赖路径的平行对不算共享文件对")
+        void shouldComputeSharedFilePairsOnlyWhenParallel() {
+            List<SubTaskView> drafts = List.of(
+                    draft(1L, "202611090001", "验收A", "约束A", List.of(), scope("src/Foo.java", "pom.xml")),
+                    draft(2L, "202611090002", "验收B", "约束B", List.of(), scope("docs/readme.md", "POM.XML")),
+                    draft(3L, "202611090003", "验收C", "约束C", List.of(1L), scope("src/Foo.java", "other.xml")));
+            SemanticContractGate g = gate((a, s, u) -> "");
+            List<SemanticContractGate.ScanPair> pairs =
+                    g.buildScanPairs(drafts, g.buildNodes(drafts));
+
+            // 1-2 可并行且 pom.xml 交集 → 共享文件对；1-3 有依赖路径，不再作为共享文件对
+            assertThat(pairs).anyMatch(p -> !p.dependency()
+                    && p.sharedPaths().contains("pom.xml")
+                    && p.a().ref().compareTo(p.b().ref()) <= 0);
+            assertThat(pairs.stream().filter(p -> !p.dependency())).hasSize(1);
+        }
+
+        @Test
+        @DisplayName("expected=0（无依赖、无共享文件）→ 不调模型、不给扫描缺失告警")
+        void shouldNotWarnWhenExpectedPairsEmpty() {
+            List<SubTaskView> drafts = List.of(
+                    draft(1L, "202611090001", "验收A", "约束A", List.of()),
+                    draft(2L, "202611090002", "验收B", "约束B", List.of()));
+            DraftGateChecker.Result result = gate((a, s, u) -> {
+                throw new AssertionError("expected=0 时不得调用模型");
+            }).judge(drafts, PLANNER_AGENT_ID);
+
+            assertThat(result.isEmpty()).isTrue();
+            assertThat(result.warnings()).isEmpty();
         }
     }
 
@@ -183,11 +269,62 @@ class SemanticContractGateTest {
         }
 
         @Test
-        @DisplayName("模型报无冲突 → 空结论")
-        void shouldReturnEmptyWhenNoConflict() {
+        @DisplayName("模型报无冲突但没给 rows → 无 block，但有「扫描表缺失」warn")
+        void shouldWarnWhenRowsMissing() {
             DraftGateChecker.Result result =
                     gate((a, s, u) -> "{\"conflicts\":[]}").judge(twoDrafts(), PLANNER_AGENT_ID);
-            assertThat(result.isEmpty()).isTrue();
+            assertThat(result.hasBlocking()).isFalse();
+            assertThat(result.warnings()).hasSize(1);
+            assertThat(result.warnings().get(0).ruleId())
+                    .isEqualTo(DraftGateChecker.G4_CONTRACT_SCAN_MISSING);
+            assertThat(result.warnings().get(0).evidence()).contains("扫描表缺失")
+                    .contains("expected=1");
+        }
+
+        @Test
+        @DisplayName("给出覆盖 expected pairs 的 rows → 不再告警扫描缺失")
+        void shouldNotWarnWhenRowsCoverExpectedPairs() {
+            String raw = "{\"rows\":[{\"a\":\"202611090001\",\"b\":\"202611090001-001\","
+                    + "\"produces\":\"资料\",\"consumes\":\"URL 引用\",\"verdict\":\"CONSISTENT\"}],"
+                    + "\"conflicts\":[]}";
+            DraftGateChecker.Result result =
+                    gate((a, s, u) -> raw).judge(twoDrafts(), PLANNER_AGENT_ID);
+
+            assertThat(result.hasBlocking()).isFalse();
+            assertThat(result.warnings()).isEmpty();
+        }
+
+        @Test
+        @DisplayName("rows 中未知任务对被丢弃；verdict 缺失/非法 → UNSURE")
+        void shouldNormalizeRowsAndDropUnknownPairs() {
+            SemanticContractGate g = gate((a, s, u) -> "");
+            String raw = "{\"rows\":["
+                    + "{\"a\":\"202611090001\",\"b\":\"202611090001-001\",\"verdict\":\"weird\"},"
+                    + "{\"a\":\"202611090001\",\"b\":\"209999999999\",\"verdict\":\"CONFLICT\"}"
+                    + "],\"conflicts\":[]}";
+            List<SubTaskView> drafts = twoDrafts();
+            List<SemanticContractGate.Node> nodes = g.buildNodes(drafts);
+            List<SemanticContractGate.ScanPair> pairs = g.buildScanPairs(drafts, nodes);
+            SemanticContractGate.Parsed parsed = g.parseOutput(raw, nodes, pairs);
+
+            assertThat(parsed.rows()).hasSize(1);
+            assertThat(parsed.rows().get(0).verdict()).isEqualTo("UNSURE");
+        }
+
+        @Test
+        @DisplayName("selfReview ISSUE → warn（G4_SELF_REVIEW）；PASS 不落 finding")
+        void shouldWarnOnSelfReviewIssue() {
+            String raw = "{\"rows\":[{\"a\":\"202611090001\",\"b\":\"202611090001-001\",\"verdict\":\"CONSISTENT\"}],"
+                    + "\"conflicts\":[],\"selfReview\":["
+                    + "{\"topic\":\"接口命名不一致\",\"verdict\":\"ISSUE\",\"detail\":\"A 叫 getUser，B 叫 fetchUser\"},"
+                    + "{\"topic\":\"其余一致\",\"verdict\":\"PASS\"}]}";
+            DraftGateChecker.Result result =
+                    gate((a, s, u) -> raw).judge(twoDrafts(), PLANNER_AGENT_ID);
+
+            assertThat(result.hasBlocking()).isFalse();
+            assertThat(result.warnings()).hasSize(1);
+            assertThat(result.warnings().get(0).ruleId()).isEqualTo(DraftGateChecker.G4_SELF_REVIEW);
+            assertThat(result.warnings().get(0).evidence()).contains("接口命名不一致");
         }
 
         @Test

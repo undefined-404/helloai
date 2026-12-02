@@ -206,6 +206,7 @@ export const paths = {
   },
   clarifications: {
     create: '/requirement-conversations',
+    createClarify: '/requirement-conversations/createClarify',
     send: (id: string | number) => `/requirement-conversations/sendMessageById/${enc(id)}`,
     // S1 Chat SSE 流式发送（fetch 流消费，不走 axios 拦截器）
     streamSend: (id: string | number) => `/requirement-conversations/streamSendById/${enc(id)}`,

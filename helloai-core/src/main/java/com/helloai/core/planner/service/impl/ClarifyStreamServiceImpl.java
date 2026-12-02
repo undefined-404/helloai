@@ -6,6 +6,7 @@ import com.helloai.core.agent.port.AgentProfileSnapshot;
 import com.helloai.core.agent.service.PlatformAgentExecutionService;
 import com.helloai.core.planner.clarify.ChatRoundDecisionParser;
 import com.helloai.core.planner.clarify.ClarifyReplyParser;
+import com.helloai.core.planner.clarify.ChatRoundRouter;
 import com.helloai.core.planner.clarify.ConfirmCardProtocol;
 import com.helloai.core.planner.clarify.SkillDirective;
 import com.helloai.core.planner.entity.RequirementConversation;
@@ -16,6 +17,7 @@ import com.helloai.core.planner.service.ClarifyPromptRenderService;
 import com.helloai.core.planner.service.ClarifyRoundOrchestratorService;
 import com.helloai.core.planner.service.ClarifyRoundOrchestratorService.RoundDecision;
 import com.helloai.core.planner.service.ClarifyStreamService;
+import com.helloai.core.planner.service.RequirementClarifyService;
 import com.helloai.core.planner.service.RequirementClarifyService.ChatStreamEvent;
 import com.helloai.core.planner.service.RequirementClarifyService.ClarifyReply;
 import com.helloai.core.planner.service.RequirementClarifyService.ClarifySelection;
@@ -110,45 +112,24 @@ public class ClarifyStreamServiceImpl implements ClarifyStreamService {
         // RC-1 每会话互斥：同步前置段（校验/落库/自增轮数）持锁串行化，解锁后再入 LLM 流段。
         // 竞态全在前置段「读 roundCount → addMessage → setRoundCount(+1) → updateById」，
         // 抢占失败即抛 BizException（前端可读）。unlock 由 runLocked finally 保障，异常不成对泄漏。
-        roundLocker.runLocked(conversationId, () -> {
-            doStreamRoundPrelude(conversation, trimmed, userPayload);
-            return null;
-        });
+        orchestrator.doRoundPrelude(conversationId, conversation, trimmed, userPayload,
+                ClarifyRoundOrchestratorServiceImpl.MAX_CHAT_ROUNDS);
         log.info("流式对话轮开始: conversationId={}, round={}, mode={}",
                 conversationId, conversation.getRoundCount(), conversation.getMode());
 
-        // CLARIFY 模式：绕过意图决策，规则搜索后真流式主回复（结构化 JSON 正文流式展示）
-        if (commandSearch.isClarifyMode(conversation)) {
-            // `G-044`：CLARIFY 流式段同样要带勾选集——此前这条分支连参数都没有，
-            // 导致「转入方案模式后勾选失效」在流式通道上也成立（同步侧同样缺，两处同批修）
+        ChatRoundRouter.Decision route = ChatRoundRouter.route(
+                commandSearch, skillDirective, conversation, trimmed, userPayload);
+        // CLARIFY 模式 / 显式整理词：绕过意图决策，走澄清流
+        if (route.kind() == ChatRoundRouter.Kind.CLARIFY_MODE) {
             return runClarifyStream(conversation, trimmed, userPayload, attachmentIds);
+        }
+        if (route.kind() == ChatRoundRouter.Kind.EXPLICIT_CLARIFY) {
+            RequirementConversation clarifyMode = orchestrator.switchModeToClarify(conversation.getId());
+            return runClarifyStream(clarifyMode, trimmed, userPayload, attachmentIds);
         }
 
         // CHAT 模式主回复段（决策 + 三态搜索 + 流式主回复），与 streamCreate 首轮共用
         return runChatStream(conversation, trimmed, userPayload, conversation.getRoundCount(), attachmentIds);
-    }
-
-    /** RC-1 流式轮同步前置段：轮数上限校验 → 落 user 消息 → 自增轮数（加锁保护，见 §4.1）。 */
-    private void doStreamRoundPrelude(RequirementConversation conversation, String trimmed,
-                                      String userPayload) {
-        Long conversationId = conversation.getId();
-        // 锁内重读轮数（§7.2 读改写回写用最新行）：conversation 是锁外快照，
-        // 并发轮次下直接基于它 +1 会把别人的自增覆盖掉（丢轮数）。
-        int rounds = latestRoundCount(conversationId, conversation);
-        if (rounds >= ClarifyRoundOrchestratorServiceImpl.MAX_CHAT_ROUNDS) {
-            throw new BizException("对话轮数已达上限 " + ClarifyRoundOrchestratorServiceImpl.MAX_CHAT_ROUNDS
-                    + "，可输入 /planner 转为方案模式，或新建会话");
-        }
-        messageService.addMessage(conversationId, ClarifyCommandSearchServiceImpl.ROLE_USER, trimmed, userPayload);
-        conversation.setRoundCount(rounds + 1);
-        conversationService.updateById(conversation);
-    }
-
-    /** 锁内取最新轮数；行被并发删除时退回调用方快照（不阻断本轮落库）。 */
-    private int latestRoundCount(Long conversationId, RequirementConversation fallback) {
-        RequirementConversation latest = conversationService.getById(conversationId);
-        Integer rounds = latest != null ? latest.getRoundCount() : fallback.getRoundCount();
-        return rounds != null ? rounds : 0;
     }
 
     /**
@@ -174,18 +155,19 @@ public class ClarifyStreamServiceImpl implements ClarifyStreamService {
         return Flux.concat(
                 Flux.just(ChatStreamEvent.progress("正在理解问题并规划检索…")),
                 Flux.defer(() -> {
+                    // 显式「整理方案」：直接切 CLARIFY 走澄清流，不落确认卡（streamCreate 首轮亦覆盖）
+                    ChatRoundRouter.Decision route = ChatRoundRouter.route(
+                            commandSearch, skillDirective, conversation, userMessage, userPayload);
+                    if (route.kind() == ChatRoundRouter.Kind.EXPLICIT_CLARIFY) {
+                        RequirementConversation clarifyMode =
+                                orchestrator.switchModeToClarify(conversation.getId());
+                        return runClarifyStream(clarifyMode, userMessage, userPayload, attachmentIds);
+                    }
                     // 联合决策（intent + 澄清问题 + 搜索决策）
                     RoundDecision roundDecision = orchestrator.makeRoundDecision(conversation, userMessage);
                     if (roundDecision.decision().isClarify()) {
-                        // 确认卡流式播放：question 分片打字机 → 落库确认卡 → done
-                        // 用户已拒绝过（clarify_declined=1）时不再弹卡，
-                        // 退回普通对话主回复（防「取消 → 再判 clarify → 再弹卡」死循环）。
-                        // ★抑制判断必须无副作用（不落库）：确认卡由 playClarifyQuestion 内
-                        //   applyClarifyDecision 唯一落库——这里再调一次会把确认卡消息落两条
-                        //   （曾发生：A 方案把判断改为 applyClarifyDecision()!=null 后双落库回归）。
-                        if (!Boolean.TRUE.equals(conversation.getClarifyDeclined())) {
-                            return playClarifyQuestion(conversation, roundDecision.decision());
-                        }
+                        // 自动意图 clarify 只提示不切模式：不落确认卡，继续普通 CHAT 流式回复
+                        log.info("CHAT 判 clarify，仅提示不切模式（流式）: conversationId={}", conversation.getId());
                     }
                     boolean webSearchEnabled = commandSearch.isWebSearchEnabled(conversation);
                     // ATT-8：先规划真实候选词，再用它发进度帧；检索阶段复用规划结果（不重跑）
@@ -403,23 +385,6 @@ public class ClarifyStreamServiceImpl implements ClarifyStreamService {
      * 确认卡流式播放（intent=clarify）：把<b>确认意图正文</b>按小块分片、小延时发射 token 帧，
      * 打字机效果；播放完成后落库确认卡并置待确认标记 → done。
      */
-    private Flux<ChatStreamEvent> playClarifyQuestion(RequirementConversation conversation,
-                                                      ChatRoundDecisionParser.ChatRoundDecision decision) {
-        String text = confirmCardProtocol.buildAskText();
-        List<String> chunks = new ArrayList<>();
-        for (int i = 0; i < text.length(); i += CLARIFY_PLAY_CHUNK_SIZE) {
-            chunks.add(text.substring(i, Math.min(text.length(), i + CLARIFY_PLAY_CHUNK_SIZE)));
-        }
-        return Flux.fromIterable(chunks)
-                .delayElements(Duration.ofMillis(CLARIFY_PLAY_DELAY_MS))
-                .map(ChatStreamEvent::token)
-                .concatWith(Flux.defer(() -> {
-                    orchestrator.applyClarifyDecision(conversation, decision);
-                    log.info("确认卡播放完成并落库: conversationId={}", conversation.getId());
-                    return Flux.just(ChatStreamEvent.done());
-                }));
-    }
-
     /** 流式错误事件文本：取根因 message（BizException 友好信息），缺失时回落类名。 */
     private String streamErrorMessage(Throwable e) {
         Throwable root = e;

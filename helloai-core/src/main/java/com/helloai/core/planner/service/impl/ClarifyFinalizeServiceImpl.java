@@ -1,5 +1,6 @@
 package com.helloai.core.planner.service.impl;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helloai.common.base.BizException;
 import com.helloai.common.constant.AgentRole;
@@ -13,6 +14,7 @@ import com.helloai.core.planner.entity.RequirementConversation;
 import com.helloai.core.planner.entity.RequirementMessage;
 import com.helloai.core.planner.mapper.RequirementConversationMapper;
 import com.helloai.core.planner.memory.service.LongTermMemoryService;
+import com.helloai.core.planner.policy.RequirementPackage;
 import com.helloai.core.planner.policy.RequirementPackageParser;
 import com.helloai.core.planner.policy.TaskArchetypeResolver;
 import com.helloai.core.planner.policy.TaskContextKeys;
@@ -420,6 +422,8 @@ public class ClarifyFinalizeServiceImpl implements ClarifyFinalizeService {
         if (conversation.getFinalPackage() != null && !conversation.getFinalPackage().isEmpty()) {
             context.put(RequirementPackageParser.CONTEXT_KEY_REQUIREMENT_PACKAGE,
                     conversation.getFinalPackage());
+            warnIfApproachContractIncomplete(conversationId, conversation.getFinalPackage());
+            warnIfSelectionMismatch(conversationId, conversation.getFinalPackage());
         }
         // 执行环境：终稿里**人工**声明了 executionEnv 时原样搬进 task.context，
         // 拆解链据此注入 {{EXECUTION_ENV}}（解析/渲染唯一实现在 common 的 ExecutionEnv）。
@@ -610,5 +614,78 @@ public class ClarifyFinalizeServiceImpl implements ClarifyFinalizeService {
         }
         requirementConversationMapper.updateFinalDraftFields(
                 conversationId, title, description, packageJson);
+    }
+
+    /** SP-2 / D10：清空终稿三列；只动终稿字段，不碰 status / task_id。 */
+    @Override
+    public void clearFinalDraftFields(Long conversationId) {
+        requirementConversationMapper.clearFinalDraftFields(conversationId);
+    }
+
+    /** SP-2：approaches 非空但 selectedApproach 缺失时告警（不阻断，拆解侧另有 WARN）。 */
+    private void warnIfApproachContractIncomplete(Long conversationId, Map<String, Object> finalPackage) {
+        RequirementPackage pkg = RequirementPackageParser.parse(finalPackage);
+        if (!pkg.approaches().isEmpty() && (pkg.selectedApproach() == null
+                || pkg.selectedApproach().id() == null || pkg.selectedApproach().id().isBlank())) {
+            log.warn("终稿方案契约不完整：approaches={} 条但 selectedApproach 缺失/未命中，"
+                    + "拆解侧将按 UNCONFIRMED 处理: conversationId={}", pkg.approaches().size(), conversationId);
+        }
+    }
+
+    /**
+     * SP-2：结构化选择 payload 与终稿 selectedApproach 对账（只 warn，不改写）。
+     *
+     * <p>防「LLM 把自己的推断标成 USER_SELECTED」：payload 是答卡时的持久化快照，
+     * 与终稿结果不一致时留痕，供人工判断。</p>
+     */
+    private void warnIfSelectionMismatch(Long conversationId, Map<String, Object> finalPackage) {
+        RequirementPackage pkg = RequirementPackageParser.parse(finalPackage);
+        RequirementPackage.SelectedApproach selected = pkg.selectedApproach();
+        if (selected == null) {
+            return;
+        }
+        List<String> values = latestApproachSelections(conversationId);
+        if (values.isEmpty()) {
+            return;
+        }
+        boolean matched = selected.id() != null && values.contains(selected.id());
+        if (!matched || !RequirementPackage.SOURCE_USER_SELECTED.equals(selected.source())) {
+            log.warn("终稿方案来源与用户选择快照不一致：selectedId={}, source={}, payloadValues={}, "
+                    + "conversationId={}", selected.id(), selected.source(), values, conversationId);
+        }
+    }
+
+    /** 读取最近一条含 questionId=approach 的用户选择快照值；无则空列表。 */
+    private List<String> latestApproachSelections(Long conversationId) {
+        List<RequirementMessage> messages = messageService.listByConversation(conversationId);
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            RequirementMessage message = messages.get(i);
+            if (!"user".equals(message.getRole()) || message.getPayload() == null) {
+                continue;
+            }
+            try {
+                JsonNode selections = objectMapper.readTree(message.getPayload()).path("selections");
+                if (!selections.isArray()) {
+                    continue;
+                }
+                List<String> values = new ArrayList<>();
+                for (JsonNode selection : selections) {
+                    if (!"approach".equals(selection.path("questionId").asText())) {
+                        continue;
+                    }
+                    for (JsonNode value : selection.path("values")) {
+                        if (!value.asText().isBlank()) {
+                            values.add(value.asText());
+                        }
+                    }
+                }
+                if (!values.isEmpty()) {
+                    return values;
+                }
+            } catch (Exception e) {
+                log.debug("选择快照解析失败，跳过对账: conversationId={}, err={}", conversationId, e.getMessage());
+            }
+        }
+        return List.of();
     }
 }

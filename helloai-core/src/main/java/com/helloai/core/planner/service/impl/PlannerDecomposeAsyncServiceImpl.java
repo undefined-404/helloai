@@ -39,9 +39,11 @@ import com.helloai.core.planner.support.DraftCode;
 import com.helloai.core.planner.support.DecomposeLeaseRenewer;
 import com.helloai.core.planner.support.PlanNodeId;
 import com.helloai.core.planner.policy.AcceptanceSatisfiabilityChecker;
+import com.helloai.core.planner.policy.DecomposeOutputParser;
 import com.helloai.core.planner.policy.PlannerGranularity;
 import com.helloai.core.planner.policy.PlannerGranularityResolver;
 import com.helloai.core.planner.policy.RequirementPackage;
+import com.helloai.core.planner.policy.PlatformInlineConstraints;
 import com.helloai.core.planner.policy.RequirementPackageParser;
 import com.helloai.core.planner.policy.TaskContextKeys;
 import com.helloai.core.planner.service.PlannerAnalysisService.PlanDraftItem;
@@ -82,6 +84,7 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -709,6 +712,7 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
                 .replace("{{SKILL_CATALOG}}", renderSkillCatalog())
                 .replace("{{CONSTRAINT_DOC_CATALOG}}", renderConstraintDocCatalog())
                 .replace("{{CONSTRAINT_DEFAULT_SET}}", renderConstraintDefaultSet(archetype))
+                .replace("{{PLATFORM_INLINE_CONSTRAINTS}}", PlatformInlineConstraints.render())
                 .replace("{{TASK_CONTEXT_SNAPSHOT}}", renderSnapshotSafely(task))
                 .replace("{{REQUIREMENT_PACKAGE}}", renderRequirementPackage(task))
                 .replace("{{EXECUTION_ENV}}", renderExecutionEnv(task));
@@ -834,7 +838,9 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
             throw new BizException("Planner LLM 调用失败: " + result.getErrorMessage());
         }
 
-        List<PlanDraftItem> items = parseDraftItems(taskId, planner, result.getOutput());
+        DecomposeOutputParser.Parsed parsed = parseDecomposeOutput(taskId, planner, result.getOutput());
+        List<PlanDraftItem> allItems = parsed.items();
+        List<PlanDraftItem> items = allItems;
         // GT-9：外部执行者没有 internal_* 工具，也不需要平台侧「勘察」子任务。
         // 规划器不感知执行者类型时会把这两类子任务混进来，导致外部链卡在无工具/证据不匹配。
         items = filterExternalExecutorDrafts(items, externalOnly);
@@ -856,6 +862,8 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
         if (outcome == null) {
             throw new BizException("拆解落库事务未返回结果（不应发生）: taskId=" + taskId);
         }
+        // `SP-3`：审查焦点是注意力清单，落库失败不得反过来报废已成功的拆解。
+        persistReviewFocus(taskId, planner, parsed.reviewFocus(), allItems, effectiveItems, drafts);
 
         // 以下是**审计与日志**：不参与事务。timeline 走 REQUIRES_NEW，放在事务内会额外占用一条
         // 连接（长事务 + 独立事务嵌套是连接池的常见打满方式）。
@@ -1113,6 +1121,7 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
                 .replace("{{SKILL_CATALOG}}", renderSkillCatalog())
                 .replace("{{CONSTRAINT_DOC_CATALOG}}", renderConstraintDocCatalog())
                 .replace("{{CONSTRAINT_DEFAULT_SET}}", renderConstraintDefaultSet(archetype))
+                .replace("{{PLATFORM_INLINE_CONSTRAINTS}}", PlatformInlineConstraints.render())
                 .replace("{{EXECUTOR_PROFILE}}", decision.profile())
                 .replace("{{TASK_DIFFICULTY}}", TaskAgentPolicy.difficulty(task.agentPolicy()).name())
                 .replace("{{GRANULARITY}}", decision.granularity().name())
@@ -1580,28 +1589,69 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
      * 可核，代价远高于拆解失败——失败已可经 republish / planById 重触发（入口既有）。
      * 与提示词 planner-decompose.md「字段全部必填」对齐，把提示词约定落到代码兜底。</p>
      */
-    private List<PlanDraftItem> parseDraftItems(Long taskId, PlannerAgentRef planner, String rawOutput) {
-        if (rawOutput == null || rawOutput.isBlank()) {
-            throw new BizException("Planner LLM 返回内容为空");
-        }
-        String cleaned = stripToJsonArray(rawOutput);
-        List<PlanDraftItem> items;
+    private DecomposeOutputParser.Parsed parseDecomposeOutput(Long taskId, PlannerAgentRef planner,
+                                                              String rawOutput) {
+        DecomposeOutputParser.Parsed parsed;
         try {
-            items = objectMapper.readValue(cleaned, new TypeReference<List<PlanDraftItem>>() {});
+            parsed = DecomposeOutputParser.parse(objectMapper, rawOutput);
         } catch (Exception e) {
             throw new BizException("Planner LLM 输出 JSON 解析失败: " + e.getMessage()
                     + "; 原始输出摘要: " + summarize(rawOutput));
         }
+        List<PlanDraftItem> items = parsed.items();
         if (items == null || items.isEmpty()) {
             throw new BizException("Planner LLM 未拆解出任何子任务");
         }
         if (items.size() > MAX_DRAFT_COUNT) {
             throw new BizException("拆解结果超过数量上限 " + MAX_DRAFT_COUNT + ": 实际 " + items.size());
         }
+        // `SP-3` 观察口径：模型是否照对象契约输出，直接决定 reviewFocus 的填写率。
+        if (!parsed.objectForm()) {
+            log.warn("拆解输出为旧数组形态（无 reviewFocus）: taskId={}, plannerAgentId={}", taskId, planner.id());
+        } else if (parsed.reviewFocus().isEmpty()) {
+            log.warn("拆解对象未给出 reviewFocus: taskId={}, plannerAgentId={}", taskId, planner.id());
+        }
         // 此方法只做「能不能解析成草案」——结构/字段/kind 三类判据统一由
         // DraftGateChecker 在**落库之后**判定，结论写进每条草案的 context.gateFindings。
         // 不再在解析期抛异常：一条草案的写法问题不该让整批草案拿不到（那正是「重试必复现」的来源）。
-        return items;
+        return parsed;
+    }
+
+    /**
+     * `SP-3`：把模型给的 1-based 序号映射成真实草案 code 后落 {@code task.context.reviewFocus}。
+     *
+     * <p>映射必须穿过外部执行者过滤：过滤后的草案顺序会变，序号直接当 code 用会钉错草案。
+     * 因此按「原始条目对象 → 最终草案 code」建身份映射，被过滤掉的条目对应 {@code null} 丢弃。</p>
+     */
+    private void persistReviewFocus(Long taskId, PlannerAgentRef planner,
+                                    List<DecomposeOutputParser.ReviewFocusItem> focus,
+                                    List<PlanDraftItem> originalItems, List<PlanDraftItem> effectiveItems,
+                                    List<SubTaskDraft> drafts) {
+        if (focus == null || focus.isEmpty()) {
+            return;
+        }
+        Map<PlanDraftItem, String> codeByItem = new IdentityHashMap<>();
+        int size = Math.min(effectiveItems.size(), drafts.size());
+        for (int i = 0; i < size; i++) {
+            if (effectiveItems.get(i) != null) {
+                codeByItem.put(effectiveItems.get(i), drafts.get(i).draftCode());
+            }
+        }
+        List<String> codeByOriginalSeq = originalItems.stream().map(codeByItem::get).toList();
+        List<Map<String, Object>> resolved =
+                DecomposeOutputParser.resolveDraftCodes(focus, codeByOriginalSeq);
+        if (resolved.isEmpty()) {
+            log.warn("计划级 reviewFocus 无有效 draftRef，未落库: taskId={}, plannerAgentId={}, raw={}",
+                    taskId, planner.id(), focus.size());
+            return;
+        }
+        try {
+            taskService.updateContextInNewTx(taskId, Map.of(TaskContextKeys.REVIEW_FOCUS, resolved));
+            log.info("计划级 reviewFocus 落库: taskId={}, kept={}, raw={}",
+                    taskId, resolved.size(), focus.size());
+        } catch (Exception e) {
+            log.warn("计划级 reviewFocus 落库失败（不影响拆解）: taskId={}, err={}", taskId, e.getMessage());
+        }
     }
 
     /**
@@ -1641,30 +1691,6 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
             return "acceptance";
         }
         return null;
-    }
-
-    /** 剥离 markdown 代码块围栏，并兜底截取首尾方括号之间的 JSON 数组。 */
-    private String stripToJsonArray(String raw) {
-        String cleaned = raw.trim();
-        if (cleaned.startsWith("```")) {
-            int firstNewline = cleaned.indexOf('\n');
-            if (firstNewline > 0) {
-                cleaned = cleaned.substring(firstNewline + 1);
-            }
-            int fenceEnd = cleaned.lastIndexOf("```");
-            if (fenceEnd >= 0) {
-                cleaned = cleaned.substring(0, fenceEnd);
-            }
-            cleaned = cleaned.trim();
-        }
-        if (!cleaned.startsWith("[")) {
-            int start = cleaned.indexOf('[');
-            int end = cleaned.lastIndexOf(']');
-            if (start >= 0 && end > start) {
-                cleaned = cleaned.substring(start, end + 1);
-            }
-        }
-        return cleaned;
     }
 
     /** 草案实体装配：status=PENDING（执行行；草案本身只落暂存区），context 记录拆解来源审计信息。
@@ -1715,6 +1741,10 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
             String declaredKind = explicitAcceptanceKind(item.getAcceptanceKind());
             if (declaredKind != null) {
                 context.put(SubTaskContextKeys.ACCEPTANCE_KIND_DECLARED, declaredKind);
+            }
+            Map<String, Object> fileScope = parseFileScope(item.getFileScopeNode());
+            if (!fileScope.isEmpty()) {
+                context.put(SubTaskContextKeys.FILE_SCOPE, fileScope);
             }
             // `GT-8` 验收机的声明通道 —— 此前 `AcceptanceCommand.toMap()` **全仓零调用点**
             //（判据 39 第二形态：读取侧写好了、没人写），后果是验收机恒判 NOT_APPLICABLE
@@ -1769,6 +1799,7 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
         }
         // D5 兜底审计：任务 openQuestions 非空但拆解产物无任何 UNCONFIRMED 继承 → WARN（不阻断）
         auditOpenQuestionsInheritance(task, drafts, planner);
+        auditSelectedApproachInheritance(task, planner);
         return drafts;
     }
 
@@ -1953,6 +1984,30 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
      * <p>{@code dependsOn} 存的是**本批草案的 1-based 序号**（不是 id），越界序号直接跳过——
      * 越界属于解析期问题，由 {@link #applyDependsOn} 在「序号 → id」映射时兜底并留痕。</p>
      */
+    /** `SP-8`：fileScope 归一（仅 create/modify 字符串数组；非法形态回落空）。 */
+    private Map<String, Object> parseFileScope(com.fasterxml.jackson.databind.JsonNode node) {
+        if (node == null || !node.isObject()) {
+            return Map.of();
+        }
+        Map<String, Object> result = new HashMap<>();
+        for (String key : List.of("create", "modify")) {
+            com.fasterxml.jackson.databind.JsonNode array = node.path(key);
+            if (!array.isArray()) {
+                continue;
+            }
+            List<String> paths = new ArrayList<>();
+            for (com.fasterxml.jackson.databind.JsonNode path : array) {
+                if (path.isTextual() && !path.asText().isBlank()) {
+                    paths.add(path.asText().trim());
+                }
+            }
+            if (!paths.isEmpty()) {
+                result.put(key, paths);
+            }
+        }
+        return result;
+    }
+
     private static List<String> upstreamTexts(List<PlanDraftItem> items, PlanDraftItem item) {
         if (item.getDependsOn() == null || item.getDependsOn().isEmpty()) {
             return List.of();
@@ -2080,7 +2135,7 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
             List<Integer> blockedBy = normalizeBlockedBy(taskId, ownSeq, batchSize, u, planner);
             // ref 原样透传：`ensureRefs` 的契约是「模型给了非空且未重复的 ref ⇒ 原样保留」，
             // 这里先丢掉再让 ensureRefs 重编号，等于把「模型可以起有语义的标签」这条能力作废。
-            kept.add(new UncertaintyDraft(kind, u.note(), u.ref(), blockedBy));
+            kept.add(new UncertaintyDraft(kind, u.note(), u.ref(), blockedBy, u.impact()));
         }
         // TD-11：ref 补齐走 `AcceptanceSatisfiabilityChecker#ensureRefs`（全项目唯一实现，
         // 判据侧读 ref 用的也是它——两处各写一份编号逻辑必然分叉）
@@ -2142,6 +2197,22 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
         }
         return List.copyOf(kept);
     }
+
+    /** SP-2 兜底审计：需求包含候选方案但终稿未选定方案时留痕（不阻断拆解）。 */
+    private void auditSelectedApproachInheritance(TaskView task, PlannerAgentRef planner) {
+        RequirementPackage pkg = RequirementPackageParser.fromContext(task.context());
+        if (pkg.approaches().isEmpty()) {
+            return;
+        }
+        RequirementPackage.SelectedApproach selected = pkg.selectedApproach();
+        if (selected != null && selected.id() != null && !selected.id().isBlank()) {
+            return;
+        }
+        taskTimelineService.recordEvent(task.id(), null,
+                TimelineEventCode.TASK_PLAN_APPROACH_UNSELECTED.code(), AgentRole.PLANNER, planner.id(),
+                Map.of("approachCount", pkg.approaches().size()));
+    }
+
 
     /**
      * G-011 D5 兜底审计：任务需求包 openQuestions 非空，但拆解产物无任何子任务携带

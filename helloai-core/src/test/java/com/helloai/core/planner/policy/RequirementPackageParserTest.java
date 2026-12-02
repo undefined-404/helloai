@@ -194,4 +194,69 @@ class RequirementPackageParserTest {
         assertThat(new RequirementPackage(null, List.of(), List.of(),
                 List.of("验收条目"), List.of(), List.of()).isEmpty()).isFalse();
     }
+
+    @Test
+    @DisplayName("SP-2：antiGoals/approaches/selectedApproach/decisions 解析与 id 回填")
+    void parseApproachContract() {
+        Map<String, Object> map = packageWith(null, List.of(), List.of(), List.of(), List.of(), List.of());
+        map.put(RequirementPackageParser.KEY_ANTI_GOALS, List.of("不得拖慢现有查询"));
+        map.put(RequirementPackageParser.KEY_APPROACHES, List.of(
+                Map.of("id", "A", "name", "方案甲", "summary", "做法甲", "tradeoffs", List.of("成本高")),
+                Map.of("id", "A", "name", "方案乙", "tradeoffs", List.of("周期短"))));
+        map.put(RequirementPackageParser.KEY_SELECTED_APPROACH,
+                Map.of("id", "A", "source", "USER_SELECTED", "reason", "选中甲"));
+        map.put(RequirementPackageParser.KEY_DECISIONS, List.of(
+                Map.of("topic", "存储", "choice", "复用现有表", "reason", "减少迁移"),
+                Map.of("topic", "缺少 choice 应丢弃")));
+
+        RequirementPackage pkg = RequirementPackageParser.parse(map);
+
+        assertThat(pkg.antiGoals()).containsExactly("不得拖慢现有查询");
+        assertThat(pkg.approaches()).extracting(RequirementPackage.Approach::id)
+                .containsExactly("A", "B");
+        assertThat(pkg.selectedApproach().source()).isEqualTo(RequirementPackage.SOURCE_USER_SELECTED);
+        assertThat(pkg.selectedApproach().id()).isEqualTo("A");
+        assertThat(pkg.decisions()).containsExactly(
+                new RequirementPackage.Decision("存储", "复用现有表", "减少迁移"));
+        assertThat(pkg.isEmpty()).isFalse();
+    }
+
+    @Test
+    @DisplayName("SP-2：selectedApproach 未命中候选 id ⇒ source fail-close 且清空 id")
+    void downgradeUnknownSelectedApproach() {
+        Map<String, Object> map = packageWith(null, List.of(), List.of(), List.of(), List.of(), List.of());
+        map.put(RequirementPackageParser.KEY_APPROACHES, List.of(
+                Map.of("id", "A", "name", "方案甲")));
+        map.put(RequirementPackageParser.KEY_SELECTED_APPROACH,
+                Map.of("id", "Z", "source", "USER_SELECTED", "reason", "选中未知"));
+
+        RequirementPackage pkg = RequirementPackageParser.parse(map);
+
+        assertThat(pkg.selectedApproach().source()).isEqualTo(RequirementPackage.SOURCE_LLM_INFERRED);
+        assertThat(pkg.selectedApproach().id()).isNull();
+    }
+
+    @Test
+    @DisplayName("SP-2：USER_CUSTOM 允许空 id；render 输出方案与 source 标注")
+    void userCustomAllowsEmptyIdAndRender() {
+        Map<String, Object> map = packageWith("目标", List.of(), List.of(), List.of(), List.of(), List.of());
+        map.put(RequirementPackageParser.KEY_APPROACHES, List.of(
+                Map.of("id", "A", "name", "方案甲", "tradeoffs", List.of("成本高"))));
+        map.put(RequirementPackageParser.KEY_SELECTED_APPROACH,
+                Map.of("source", "USER_CUSTOM", "reason", "用户自定"));
+
+        RequirementPackage pkg = RequirementPackageParser.parse(map);
+        String rendered = RequirementPackageParser.render(pkg);
+
+        assertThat(pkg.selectedApproach().id()).isNull();
+        assertThat(pkg.selectedApproach().source()).isEqualTo(RequirementPackage.SOURCE_USER_CUSTOM);
+        assertThat(rendered).contains("候选方案", "方案甲", "已选方案", "用户自定义");
+    }
+
+    @Test
+    @DisplayName("SP-2：仅新字段有内容时 isEmpty 判非空（防渲染占位吞内容）")
+    void newFieldsParticipateInIsEmpty() {
+        assertThat(new RequirementPackage(null, List.of(), List.of(), List.of("反目标"),
+                List.of(), List.of(), List.of(), List.of(), null, List.of()).isEmpty()).isFalse();
+    }
 }

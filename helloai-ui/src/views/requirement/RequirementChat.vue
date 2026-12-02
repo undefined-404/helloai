@@ -744,6 +744,25 @@
                   <!-- 终稿描述为 Markdown 小节组织（模板要求），渲染富文本而非原样裸露 -->
                   <MarkdownView :content="conversation.finalDescription" />
                 </div>
+                <div
+                  v-if="packageSummary?.selectedApproach || packageSummary?.antiGoals?.length"
+                  class="final-package"
+                >
+                  <div v-if="packageSummary?.selectedApproach" class="final-package-row">
+                    <span class="final-package-label">方案</span>
+                    <span>{{ selectedApproachText }}</span>
+                    <el-tag
+                      size="small"
+                      :type="packageSummary.selectedApproach.source === 'LLM_INFERRED' ? 'warning' : 'success'"
+                    >
+                      {{ approachSourceLabel }}
+                    </el-tag>
+                  </div>
+                  <div v-if="packageSummary?.antiGoals?.length" class="final-package-row">
+                    <span class="final-package-label">反目标</span>
+                    <span>{{ packageSummary.antiGoals.join('；') }}</span>
+                  </div>
+                </div>
                 <div class="final-actions">
                   <template v-if="conversation.status === 'ACTIVE'">
                     <el-button
@@ -1521,6 +1540,20 @@ const conversations = ref<RequirementConversation[]>([])
 const activeId = ref<LongId | null>(null)
 const detail = ref<ClarifyConversationDetail | null>(null)
 const conversation = computed(() => detail.value?.conversation ?? null)
+const packageSummary = computed(() => detail.value?.packageSummary ?? null)
+const selectedApproachText = computed(() => {
+  const selected = packageSummary.value?.selectedApproach
+  if (!selected) return ''
+  const approach = packageSummary.value?.approaches?.find((a) => a.id === selected.id)
+  const name = approach?.name || selected.id || '自定义方案'
+  return selected.reason ? `${name}（${selected.reason}）` : name
+})
+const approachSourceLabel = computed(() => {
+  const source = packageSummary.value?.selectedApproach?.source
+  if (source === 'USER_SELECTED') return '用户选择'
+  if (source === 'USER_CUSTOM') return '用户自定义'
+  return '推断，可否决'
+})
 /* 头部标题区（设计图）：标题 = 会话标题（去掉 [skill:xxx] 前缀），未选会话时回落「新对话」 */
 const headTitle = computed(() => {
   const t = displayTitle(conversation.value?.title)
@@ -1552,11 +1585,11 @@ const isChatMode = computed(() => conversation.value?.mode === 'CHAT')
 // 命令本身仍是同一套后端协议（/plan 与 /task），只作为高级别名保留、不再对外宣传。
 const inputPlaceholder = computed(() => {
   // 已挂载技能：占位直接说明「补需求 + Enter 会发生什么」，用户不用猜胶囊是什么意思
-  if (activeSkill.value === 'planner') return '写一句你想梳理的事，Enter 进入方案整理'
-  if (activeSkill.value === 'task') return '写一句需求，Enter 直接拆解并建任务'
+  if (activeSkill.value === 'planner') return '写一句话，Enter 进入方案澄清（逐轮问清边界与取舍）'
+  if (activeSkill.value === 'task') return '写一句需求，Enter 直接出终稿并建任务（跳过澄清）'
   if (activeSkill.value?.startsWith('pkg:')) return '写一句要画什么（越具体越准），Enter 直接生成文件，产物可在对话里下载'
   if (activeId.value == null) {
-    return '描述你想做的事，或直接提问；点左下角「＋」选技能可直接建任务，Enter 发送'
+    return '描述你想做的事；点左下角「＋」选「整理成方案」逐轮澄清，或「直接拆解」直接建任务'
   }
   return isChatMode.value
     ? '和 AI 助手自由对话；想成体系地梳理，点左下角「＋」→ 技能，Enter 发送'
@@ -3556,12 +3589,10 @@ async function handlePlannerCommand(extra: string) {
       // 首条消息已在 create 轮落库，切换时不再重复带 extra——否则同一段文本会落两条 user 消息
       // （旧版只在斜杠命令下暴露，技能入口上线后这条路径变成主入口，故一并修正）。
       const initMsg = extra || '请帮我整理一份技术方案'
-      result = await clarifyApi.create(initMsg, plannerId, webSearchEnabled.value)
+      // 显式入口直接以 CLARIFY 建会话：不跑 CHAT 意图决策，避免「确认卡被 toClarify 绕过」
+      result = await clarifyApi.createClarify(initMsg, plannerId, webSearchEnabled.value)
       activeId.value = String(result.conversation.id)
-      // 新 id 出现即迁移占位闸门：toClarify 首轮是同步 LLM（数百秒），
-      // 闸门留在占位键上会让新会话的发送按钮在整个切换轮期间都可点。
       migratePlaceholderState(activeId.value)
-      result = await clarifyApi.toClarify(activeId.value, null)
     } else {
       result = await clarifyApi.toClarify(activeId.value, extra || null)
     }
@@ -3641,7 +3672,9 @@ async function handleFinalize() {
   }
   try {
     await ElMessageBox.confirm(
-      `将以终稿「${conv.finalTitle}」创建任务，并提交 AI 拆解（草案在后台生成，通常需要一段时间：几十秒到几分钟不等，视任务复杂程度而定）。是否继续？`,
+      `将以终稿「${conv.finalTitle}」创建任务，并提交 AI 拆解（草案在后台生成，通常需要一段时间：几十秒到几分钟不等，视任务复杂程度而定）。`
+        + (packageSummary.value?.selectedApproach ? `\n方案：${selectedApproachText.value}（${approachSourceLabel.value}）。` : '')
+        + '是否继续？',
       '创建任务并自动拆解',
       { type: 'info', confirmButtonText: '创建并拆解', cancelButtonText: '取消' }
     )
@@ -4897,6 +4930,19 @@ onBeforeUnmount(() => {
   max-height: 320px;
   overflow-y: auto;
 }
+.final-package {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--el-fill-color-lighter);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.final-package-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.final-package-label { color: var(--el-text-color-secondary); flex: 0 0 auto; }
 .final-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .final-tip { font-size: 12px; color: var(--ha-muted); }
 
