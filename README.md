@@ -47,6 +47,24 @@ HelloAI 就是来替你当这个「项目经理」的：
 
 ---
 
+## 🧱 平台到底管了什么？五个概念
+
+平台不替你写代码，它管的是这五样东西：
+
+| 概念 | 是什么 | 为什么重要 |
+|---|---|---|
+| **Agent** | 可调度的执行者（内置模型，或你电脑上的外部 AI 软件） | 身份、能力、在线状态、并发与授权都由平台登记，不是一句「模型名」 |
+| **Task** | 独立于任何会话的任务资产 | 目标、依赖、验收标准、状态全部落库，换执行者也能接着做 |
+| **Team** | 围绕任务临时组织的协作关系 | 开任务时组队、结束即解散，不用长期维护固定编制 |
+| **Artifact** | 可传递、可审查的交付物 | 下游按引用取用上游产出，不靠人肉复制聊天记录 |
+| **Delivery** | 有验收门槛的交付过程（不是独立领域对象） | 跑完 ≠ 交付完；过质检、过合并、过发布才算数 |
+
+> **上下文可以重新组装，任务状态不能依赖某个 AI 的聊天记录才能恢复。**
+
+<sub>上表是给人看的概念视图；真实领域对象（`Task` / `SubTask` / `Agent` / `Team` / `Artifact` / `Review` …）以 [`doc/HelloAI 项目基线文档.md`](doc/HelloAI%20项目基线文档.md) §4 为准。</sub>
+
+---
+
 ## 🚀 快速开始
 
 两种方式，按「你想干什么」选：
@@ -66,25 +84,29 @@ HelloAI 就是来替你当这个「项目经理」的：
 
 ```bash
 curl -fsSL https://gitee.com/undefined_404/helloai/raw/master/deploy/install.sh \
-  | HELLOAI_REF=v0.2.1 bash
+  | HELLOAI_REF=v0.2.2 bash
 ```
 
-它会从 [Gitee 发行版](https://gitee.com/undefined_404/helloai/releases) 取 **28 KB** 的 quickstart 包，
+它会从 [Gitee 发行版](https://gitee.com/undefined_404/helloai/releases) 取 **37 KB** 的 quickstart 包，
 铺到 `./helloai`，然后拉起整套栈。`app` / `web` 用**公开 ACR** 上的预构建镜像，匿名可拉、不用登录。
 
+> 🔁 **已装旧版本**：先 `cd` 到原安装目录，再执行同一条命令（如 `cd /opt/helloai && … | HELLOAI_REF=v0.2.2 bash`）。安装器会就地覆盖脚本与 compose、只同步 `.env` 的两行镜像标签，数据卷与密钥保留。
+
 打开 <http://localhost:8080>（服务器上是 `http://<公网IP>:8080`），默认管理员 **admin / admin123**。
+
+> 📌 `v0.2.2`（2026-12-03）是目前最近发布版，**预构建镜像只随 release 发布**。本次把 `master` 上积累的能力打包：Git 交付闭环（**默认关闭**，开启需 `--with-sandbox`、`/workspace` 卷与仓库凭证）、Planner 草案暂存与方案选择、双域审核（他审 / 自审）、多模态附件、任务级沙箱与 `/workspace` 按任务隔离、站内消息等。`master` 仍会继续领先于该 tag。
 
 常用参数（都是环境变量，**必须放在管道右侧 `bash` 前面**）：
 
 ```bash
 # 装到指定目录（默认 ./helloai）
-curl -fsSL …/install.sh | HELLOAI_INSTALL_DIR=$HOME/helloai HELLOAI_REF=v0.2.1 bash
+curl -fsSL …/install.sh | HELLOAI_INSTALL_DIR=$HOME/helloai HELLOAI_REF=v0.2.2 bash
 
 # 带沙箱（画图 / 技能执行）；`--` 之后的一切原样传给 start.sh
-curl -fsSL …/install.sh | HELLOAI_REF=v0.2.1 bash -s -- --with-sandbox
+curl -fsSL …/install.sh | HELLOAI_REF=v0.2.2 bash -s -- --with-sandbox
 ```
 
-> ⚠️ `HELLOAI_REF=v0.2.1 curl … | bash` **是错的**——变量只作用于 `curl`，不会传给管道的接收端，结果会静默按默认分支安装。
+> ⚠️ `HELLOAI_REF=v0.2.2 curl … | bash` **是错的**——变量只作用于 `curl`，不会传给管道的接收端，结果会静默按默认分支安装。
 >
 > 🔒 **默认密码固定写在 Flyway 迁移里，启动前改不了**。登进去第一件事改密码；对外暴露时把安全组 / 防火墙来源收紧到你自己的 IP，不要 `0.0.0.0/0`。
 >
@@ -92,7 +114,7 @@ curl -fsSL …/install.sh | HELLOAI_REF=v0.2.1 bash -s -- --with-sandbox
 >
 > 💾 **内存**：核心模式建议 ≥ 3.5 GB；`--with-sandbox` 建议 ≥ 5.5 GB（4 GB 机器请只跑核心模式）。
 >
-> 🎨 **要画图 / 技能执行**：加 `--with-sandbox`（额外拉约 2 GB 镜像）。
+> 🎨 **要画图 / 技能执行**：加 `--with-sandbox`（额外约 1.5 GB，7 个镜像解压后约 1.3 GB；离线归档 932 MB，含 maven 与本地构建的执行镜像）。
 >
 > 📦 **手动安装 / 断网**：从 [发行版](https://gitee.com/undefined_404/helloai/releases) 下载 `helloai-quickstart-*.tar.gz`，解压后 `./start.sh`（Windows：`.\start.ps1`）；离线镜像包走 `./start.sh --offline`。完整说明见包内 `README.md` 或 [`deploy/quickstart/README.md`](deploy/quickstart/README.md)。
 
@@ -188,20 +210,47 @@ cd helloai-ui && npm install && npm run dev
 
 ---
 
+## 🧬 代码类任务的 Git 闭环
+
+代码任务不是「AI 改完贴给你看」。平台把仓库、分支、提交、审核、合并、发布串成一条可审计的链：
+
+```text
+平台代 clone 到独立工作区
+  → 建一条属于本次执行的分支（可追溯到执行者与任务）
+  → 外部 AI 在授权范围内改代码并 push
+  → 平台取回该分支，diff 审计落进事件流
+  → Reviewer 基于真实提交代码验收（不看描述）
+  → 过审后合并到集成分支，单向发布到远端
+  → 工作区前进到新基线，任务才允许收尾
+```
+
+- **每个执行者独立 clone**，并行改代码互不踩踏（不用 JGit 不支持的 linked worktree）
+- **凭证不进模型上下文、不进日志**，由平台凭证库短期下发，操作前可预检（`ls-remote`）/ 失败按类型归因
+- **审核通过 ≠ 交付完成**：合并 / 验收 / 发布任一步失败，任务挂人工标记停在 `IN_PROGRESS` 等处置，不会假装收尾
+- 该链路已于 **2026-12-01 真机闭环**（外部 AI push → 平台取回 → 审核 → 合并 → 发布）；容器形态下的工作区可见性仍在服务器验收，**linked worktree 隔离仍在路线图**
+
+---
+
 ## 🗺️ 功能与路线图
 
 **它已经能做什么**（完整迭代记录见 [`doc/log/`](doc/log/)）
 
 - **异构协作（核心能力）**：内置 LLM 与外部 AI Agent 同台执行同一个任务——外部 Agent 按「打卡 → 领任务 → 干活 → 提交」的异步模式工作，两边由平台统一派单、统一验收
-- **任务编排**：Planner 先追问澄清你的真实意图，再按执行者的能力拆任务；拆得不合适可以退回重拆，执行中发现干不完还能二次拆解派生
+- **任务编排**：Planner 先追问澄清你的真实意图，再按执行者的能力拆任务；草案支持人工评审与方案选择放行，拆得不合适可以退回重拆，执行中发现干不完还能二次拆解派生
 - **质量闭环**：AI 质检员逐项核验，驳回必须给出具体修改意见；重大交付支持双人复核与抽检
+- **代码交付**：代码类任务走 Git 闭环——平台代 clone、执行者分支、真实 diff 审计、基于提交代码验收、过审合并并单向发布（见上一节）
 - **出了问题能兜底**：执行者掉线自动回收重派、反复失败转人工兜底、每一步都有事件流可回放审计
-- **开箱即用**：管理端界面、个人工作台、权限体系、额度监控、Docker 一键私有化部署
+- **开箱即用**：管理端界面、个人助理工作台、站内消息中心、权限体系、额度监控、Docker 一键私有化部署
 
 **接下来要做什么**
 
-- [ ] 验收标准自动化：规则校验 + 测试 + LLM 评审统一决策，不再只靠「AI 看一遍觉得行」
-- [ ] git worktree 代码隔离：改代码的任务各用独立工作区，并行执行互不踩踏
+进行中：
+
+- 验收标准自动化：静态判定校验器 + 三态结论（通过 / 不通过 / 无法判定）+ 交付物证据闸已落地；「规则校验 + 测试 + LLM 评审」的统一决策仍在推进
+
+计划中：
+
+- [ ] git worktree 代码隔离：改代码的任务各用独立工作区（当前用「每执行者独立 clone」替代）
 - [ ] 按执行环境派活：任务需要特定仓库或环境时，只派给具备条件的执行者，不匹配就显式阻塞
 - [ ] 增强跨文档核验：上游产物按引用注入执行环境，不再靠在沙箱里翻文件系统
 - [ ] 技能自主选择与安装：执行体按任务自行挑选并安装所需技能，而不是预先全量挂载
@@ -242,10 +291,30 @@ cd helloai-ui && npm install && npm run dev
 | **接入外部 AI Agent** | [值守手册](doc/manual/executor-duty/manual-assembled.md) — SKILL 生成 / MCP 连接 / 打卡 / 领任务 / 提交 / 心跳 / 排障 |
 | **查看任务状态机** | [子任务状态机（12 态）](doc/diagrams/html/subtask-state-machine.html) · [主任务与报告状态机](doc/diagrams/html/task-report-state.html) |
 | **浏览交互式架构图** | [doc/diagrams/html/](doc/diagrams/html/) |
-| **了解适用边界** | [诚实的能力边界](doc/HelloAI%20项目基线文档.md)（§2.6） |
+| **了解适用边界** | [明确边界](doc/HelloAI%20项目基线文档.md)（§14） · [实现差距表](doc/HelloAI%20实现差距表.md) |
 | **参与开发** | [代码规范](doc/HelloAI_CODE_STYLE.md) · [项目基线](doc/HelloAI%20项目基线文档.md) |
 | **查看迭代记录** | [doc/log/](doc/log/) — 按月归档的功能线汇总 |
 | **English** | [README.en.md](README.en.md) |
+
+---
+
+## 🎯 什么任务适合它，什么不适合
+
+**适合**
+
+- 任务能拆成多个有依赖的子任务，而不是一句话就能答完
+- 你已经在用多个 AI（不同软件、不同电脑），希望它们协同完成一件事
+- 需要过程可追踪、交付要过质量审核
+- 代码交付要纳入统一的权限与审核流程
+
+**不太适合**
+
+- 单个 AI 几分钟就能做完的简单任务——拆解、派发与审核的开销大于收益
+- 必须秒级响应、不能接受异步调度延迟的交互
+- 第三方 AI 不提供可用接入方式，或不允许你授权
+- 要求完全无人审核、同时又没有充分自动化测试和权限隔离的高风险交付
+
+> 完整边界与已知限制见 [`doc/HelloAI 项目基线文档.md`](doc/HelloAI%20项目基线文档.md) §14「当前明确边界」，逐项差距见 [`doc/HelloAI 实现差距表.md`](doc/HelloAI%20实现差距表.md)。
 
 ---
 

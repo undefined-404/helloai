@@ -163,6 +163,15 @@ services:
       #   each pooled workspace mounts {root}/{kind}-{ownerId}, so two concurrent tasks
       #   can no longer read or overwrite each other's files.
       SANDBOX_VOLUME_WORKSPACE_ROOT: ${SANDBOX_VOLUME_WORKSPACE_ROOT:-}
+      # Executor sandbox image (GT-8): python:3.12 with git removed. Not pullable;
+      # the release bundle builds it locally on the first --with-sandbox run
+      # (start.sh -> pull-sandbox-images.sh -> build-sandbox-image.sh).
+      SANDBOX_DEFAULT_IMAGE: ${SANDBOX_DEFAULT_IMAGE:-helloai/sandbox-python:3.12-nogit}
+      # Git delivery chain (GT-*): default OFF. Turning it on needs ALL of:
+      #   --with-sandbox + SANDBOX_VOLUME_ENABLED + SANDBOX_VOLUME_WORKSPACE_ROOT
+      #   + a whitelisted repo configured in the admin settings page. A missing
+      #   piece fail-closes at dispatch instead of half-working.
+      HELLOAI_GIT_ENABLED: ${HELLOAI_GIT_ENABLED:-false}
     networks:
       - default
       - opensandbox-net
@@ -260,6 +269,12 @@ services:
   # BOTH images are required: python for verification commands, node for
   #   skill execution (archify needs node >= 18). Shipping python only was
   #   measured to fail every skill run with a bare timeout.
+  # A THIRD image is required for mvn acceptance commands: the planner switches
+  #   those to spec-presets.java (maven:3.9-eclipse-temurin-17). Without it the
+  #   sandbox server burns ~35s and reports a bare timeout.
+  # The EXECUTOR image (helloai/sandbox-python:3.12-nogit, GT-8) is NOT declared
+  #   here because it is never pullable: start.sh's helper builds it from
+  #   python:3.12 using the Dockerfile.python-nogit shipped in this bundle.
   opensandbox-image-python:
     image: python:3.12
     profiles: ["prewarm"]
@@ -268,6 +283,12 @@ services:
 
   opensandbox-image-node:
     image: node:20-bookworm-slim
+    profiles: ["prewarm"]
+    restart: "no"
+    command: ["sleep", "infinity"]
+
+  opensandbox-image-maven:
+    image: maven:3.9-eclipse-temurin-17
     profiles: ["prewarm"]
     restart: "no"
     command: ["sleep", "infinity"]

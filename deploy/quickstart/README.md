@@ -11,15 +11,15 @@
 `app` / `web` 两个预构建镜像放在公开 ACR 上，**匿名可拉、不需要登录**：
 
 ```
-crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai/app:0.2.1
-crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai/web:0.2.1
+crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai/app:0.2.2
+crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai/web:0.2.2
 ```
 
 仓库地址已写进 `.env.example`，所以只需：
 
 ```bash
-tar xzf helloai-quickstart-0.2.1.tar.gz
-cd helloai-quickstart-0.2.1
+tar xzf helloai-quickstart-0.2.2.tar.gz
+cd helloai-quickstart-0.2.2
 ./start.sh
 ```
 
@@ -37,26 +37,26 @@ cd helloai-quickstart-0.2.1
 
 | 文件 | 大小 | 要不要 |
 |---|---|---|
-| `helloai-quickstart-0.2.1.tar.gz` | 28 KB | **必须**（脚本 + compose + 本说明） |
-| `helloai-offline-core-0.2.1.tar.gz` | 556 MB | **必须**（app + web + 4 个中间件镜像） |
-| `helloai-offline-sandbox-0.2.1.tar.gz` | 711 MB | 可选，仅 `--with-sandbox` 需要（`--skip-sandbox` 发版时**不产这个包**） |
-| `IMAGES-0.2.1.txt` | 1.2 KB | 建议（镜像 ID / digest 清单） |
-| `SHA256SUMS-0.2.1.txt` | 281 B | 建议（校验下载完整性） |
+| `helloai-quickstart-0.2.2.tar.gz` | ~37 KB | **必须**（脚本 + compose + 本说明） |
+| `helloai-offline-core-0.2.2.tar.gz` | 560 MB | **必须**（app + web + 4 个中间件镜像） |
+| `helloai-offline-sandbox-0.2.2.tar.gz` | 932 MB（镜像解压后约 1.3 GB） | 可选，仅 `--with-sandbox` 需要（含 python/node/maven、execd/egress 与本地构建的执行镜像；`--skip-sandbox` 发版时**不产这个包**） |
+| `IMAGES-0.2.2.txt` | ~2.8 KB | 建议（镜像 ID / digest 清单） |
+| `SHA256SUMS-0.2.2.txt` | ~384 B | 建议（校验下载完整性） |
 
 > **Gitee 附件单文件上限 100 MB**，所以 core 包在发行版里是切成 **95 MB 的
 > `...-part-001`** 等多片上传的。把这些片和 `rejoin.sh` 下载到**同一目录**后先拼。
 
 ```bash
 # 0) 若是切片下载：先拼回完整包
-./rejoin.sh 0.2.1
+./rejoin.sh 0.2.2
 
 # 1) 校验（建议）
-sha256sum -c SHA256SUMS-0.2.1.txt
+sha256sum -c SHA256SUMS-0.2.2.txt
 
 # 2) 解压并启动
-tar xzf helloai-quickstart-0.2.1.tar.gz
-cd helloai-quickstart-0.2.1
-cp ../helloai-offline-core-0.2.1.tar.gz .    # 必须放脚本同目录
+tar xzf helloai-quickstart-0.2.2.tar.gz
+cd helloai-quickstart-0.2.2
+cp ../helloai-offline-core-0.2.2.tar.gz .    # 必须放脚本同目录
 ./start.sh --offline
 ```
 
@@ -91,7 +91,7 @@ cp ../helloai-offline-core-0.2.1.tar.gz .    # 必须放脚本同目录
 | Docker | Docker Desktop（Windows/macOS）或 Docker Engine 20.10+ |
 | Docker Compose | v2（`docker compose`，不是 `docker-compose`） |
 | 内存 | 核心模式 ≥ 3.5 GB 给 Docker；沙箱模式 ≥ 5.5 GB |
-| 磁盘 | 核心模式约 3 GB；沙箱模式再加约 3 GB |
+| 磁盘 | 核心模式约 3 GB；沙箱模式再加约 1.5 GB（7 个镜像解压后约 1.3 GB，离线归档 932 MB） |
 | 平台 | 见文末「支持矩阵」 |
 
 脚本会自己检查这些，不满足时**先报错、再动手**，不会让你等一次几 GB 的拉取之后才失败。
@@ -122,7 +122,10 @@ cp ../helloai-offline-core-0.2.1.tar.gz .    # 必须放脚本同目录
 ```
 
 在核心模式基础上增加 OpenSandbox（画图、技能执行等需要真实运行时的能力）。
-首次会额外拉取约 2–3 GB：`opensandbox/server`、`execd`、`egress`、`python:3.12`、`node:20-bookworm-slim`。
+首次会额外准备约 1.5 GB（镜像解压后合计约 1.3 GB，离线归档 932 MB）：`opensandbox/server`、`execd`、`egress`、`python:3.12`、
+`node:20-bookworm-slim`、`maven:3.9-eclipse-temurin-17`，以及由 `python:3.12`
+**本地构建**的执行镜像 `helloai/sandbox-python:3.12-nogit`（GT-8：沙箱内移除 git，
+分支/提交/合并/推送由平台 JGit 负责；该镜像不在任何 registry，脚本会自动构建）。
 
 > ⚠️ **沙箱服务会挂载 `/var/run/docker.sock`**——它必须在宿主机上创建容器。
 > 容器内的 root 等价于宿主 root。不认识这个风险就不要开沙箱模式。
@@ -137,12 +140,24 @@ cp ../helloai-offline-core-0.2.1.tar.gz .    # 必须放脚本同目录
 沙箱默认每个容器自带一份可写 `/workspace`，执行器和审核器各写各的。开启卷挂载后，
 两者从**同一个宿主目录**分别挂 rw / ro（审核器侧为 EROFS），审核就能看到执行器真实写下的文件。
 
-在 `.env` 里加两行，然后重新 `./start.sh --with-sandbox`：
+推荐用 `workspace-root`（按任务隔离，GT-2）：每个任务落到独立子目录
+`{root}/{kind}-{ownerId}`，并发任务互不覆盖：
 
 ```bash
 SANDBOX_VOLUME_ENABLED=true
-SANDBOX_VOLUME_HOST_PATH=/absolute/path/to/workspace   # 必须是已存在的绝对路径
+SANDBOX_VOLUME_WORKSPACE_ROOT=/absolute/empty/root   # 已存在的空目录，推荐
 ```
+
+旧版单目录模式（**所有任务共用一个目录**，只适合单任务试用）：
+
+```bash
+SANDBOX_VOLUME_ENABLED=true
+SANDBOX_VOLUME_HOST_PATH=/absolute/path/to/workspace
+```
+
+两个都空时视同未启用卷。填了 `workspace-root` 就优先用它，不再回落 `host-path`。
+改完重新 `./start.sh --with-sandbox`（脚本会自动加载 `docker-compose.volume.yml`，
+把同一目录挂进 app 容器，GT-10）。
 
 约束与注意事项：
 
@@ -151,13 +166,26 @@ SANDBOX_VOLUME_HOST_PATH=/absolute/path/to/workspace   # 必须是已存在的�
 | 默认值 | `false`。关闭时行为与升级前完全一致，无需迁移 |
 | 路径要求 | 必须是**绝对路径且目录已存在**；相对路径、不存在的目录、拼写错误的开关值都会被 start.sh 直接拒绝 |
 | 前置条件 | 必须配 `--with-sandbox`（没有沙箱服务就没有卷可挂） |
-| ⚠️ **所有任务共用一个目录** | 当前平台只有一份全局 `host-path`，**同时跑多个任务会互相覆盖**。只建议单用户试用；按任务隔离是后续 `workspace-root` 的工作 |
+| ✅ **推荐按任务隔离** | 配 `SANDBOX_VOLUME_WORKSPACE_ROOT`，并发任务互不覆盖；只配 `HOST_PATH` 时所有任务共用一个目录，只建议单任务试用 |
 | 改路径后 | 必须 `docker compose up -d --force-recreate opensandbox-server`（白名单在启动时读取） |
 
 > 白名单机制：宿主目录必须在 `opensandbox-config` 的 `[storage].allowed_host_paths`
-> 里登记，否则沙箱服务拒绝挂载。该值与 `SANDBOX_VOLUME_HOST_PATH` 同源，不需要改两处。
+> 里登记，否则沙箱服务拒绝挂载。`HOST_PATH` 与 `WORKSPACE_ROOT` 各自同源登记，不需要改两处。
 > 未配置时列表里是一个不存在的占位路径（而非空串），因此「没配置」会安全地被拒绝，
 > 不会变成「放行一切」。
+
+#### 可选：Git 交付闭环（默认关闭）
+
+`HELLOAI_GIT_ENABLED=false`。开启后平台负责 clone / 分支 / 代提交 / 合并 / 发布，
+执行者在沙箱里只改文件、不执行 git。它不是单开关，必须**同时**满足：
+
+1. `./start.sh --with-sandbox`；
+2. `SANDBOX_VOLUME_ENABLED=true`；
+3. `SANDBOX_VOLUME_WORKSPACE_ROOT` 指向一个已存在的空目录（平台把仓库 clone 到
+   `{root}/{kind}-{ownerId}/repo` 再挂成沙箱的 `/workspace/repo`）；
+4. 在「系统设置」页配置仓库白名单与凭证（加密写入 `sys_config`，不写 `.env`/yml）。
+
+缺任何一条都会在**派发阶段** fail-close 并给出明确理由，不会出现「看着开了、派下去才失败」。
 
 ---
 
@@ -166,10 +194,13 @@ SANDBOX_VOLUME_HOST_PATH=/absolute/path/to/workspace   # 必须是已存在的�
 ```text
 deploy/quickstart/
 ├── docker-compose.yml        # 只有 image:，没有 build:
+├── docker-compose.volume.yml # 可选：/workspace 卷覆盖（开启卷时自动加载）
 ├── .env.example              # 模板；首次运行时复制为 .env 并自动填密钥
 ├── start.sh / start.ps1      # 启动（幂等，可重复执行）
 ├── stop.sh  / stop.ps1       # 停止（默认保留数据；--purge 才删）
-├── pull-sandbox-images.sh    # 沙箱镜像校验/拉取（被 start 脚本调用）
+├── pull-sandbox-images.sh    # 沙箱镜像校验/拉取/本地构建（被 start 脚本调用）
+├── Dockerfile.python-nogit   # 执行镜像源码（python:3.12 去 git）
+├── build-sandbox-image.sh    # 从 python:3.12 本地构建执行镜像
 ├── build-release.sh          # 维护者用：打发布包（用户不需要）
 └── README.md                 # 本文件
 ```
@@ -198,8 +229,8 @@ docker compose -f docker-compose.yml exec minio sh -c 'ls /data'
 | 附件对象 | MinIO 卷 `minio_data` | 桶 `helloai-artifacts` 自动创建 |
 | 全部密钥 | `deploy/quickstart/.env`（权限 600） | **必须备份** |
 
-`.env` 在首次运行时自动生成 6 个随机值：PostgreSQL 口令、RabbitMQ 业务口令、
-AES 加密密钥、Agent 注册令牌、MinIO 账号、沙箱 API Key。
+`.env` 在首次运行时自动生成 7 个随机值：PostgreSQL 口令、RabbitMQ 业务口令、
+AES 加密密钥、Agent 注册令牌、MinIO 账号与口令、沙箱 API Key。
 
 > 🔴 **`HELLOAI_CREDENTIAL_AES_KEY_BASE64` 一旦生成就不能换。**
 > 它加密的是 `credential_vault` 里所有 LLM API Key。换 key（或删掉 `.env`）之后，
@@ -214,7 +245,7 @@ AES 加密密钥、Agent 注册令牌、MinIO 账号、沙箱 API Key。
 ./start.sh                 # 启动 / 重启（幂等）
 ./start.sh --no-pull       # 用本机已有镜像（例如自己 build 的 helloai-app:local）
 ./start.sh --offline       # 从 ./helloai-offline-*.tar(.gz) 导入镜像，不联网
-./start.sh --with-sandbox  # 核心 + 沙箱（会先校验 execd/egress/python/node 四个镜像）
+./start.sh --with-sandbox  # 核心 + 沙箱（先校验 execd/egress/python/node/maven，并本地构建执行镜像）
 ./stop.sh                  # 停止，保留数据
 ./stop.sh --purge          # 停止并删除卷 + .env（不可逆，需输入 yes）
 ```
@@ -241,17 +272,17 @@ docker compose -f docker-compose.yml logs rabbitmq | tail
 用户侧只需要下载 + 解压 + `--offline`。
 
 ```text
-helloai-quickstart-0.2.1/                 # 脚本包解开后的目录
+helloai-quickstart-0.2.2/                 # 脚本包解开后的目录
 ├── start.sh / docker-compose.yml / ...
-├── helloai-offline-core-0.2.1.tar.gz     # 必选：app + web + 4 个中间件
-└── helloai-offline-sandbox-0.2.1.tar.gz  # 可选：只有 --with-sandbox 才需要
+├── helloai-offline-core-0.2.2.tar.gz     # 必选：app + web + 4 个中间件
+└── helloai-offline-sandbox-0.2.2.tar.gz  # 可选：只有 --with-sandbox 才需要
 ```
 
 > 两个 `helloai-offline-*.tar.gz` **必须放在脚本同一目录**——`--offline` 是在
 > `start.sh` 所在目录里找它们的。放到上一层目录不会被发现。
 
 ```bash
-cd helloai-quickstart-0.2.1
+cd helloai-quickstart-0.2.2
 ./start.sh --offline                    # 核心模式
 ./start.sh --offline --with-sandbox     # 需要沙箱时
 ```
@@ -270,12 +301,12 @@ cd helloai-quickstart-0.2.1
 cd deploy/quickstart
 
 # 只发「一键安装（推荐）」：镜像推 ACR，不需要离线包
-./build-release.sh --version 0.2.1 \
+./build-release.sh --version 0.2.2 \
   --push crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai \
   --skip-sandbox
 
-# 完整发布（含离线包，多 ~1.3 GB 与十几分钟）
-./build-release.sh --version 0.2.1 \
+# 完整发布（含离线包，多约 1 GB 归档与十几分钟；沙箱包含 maven 与执行镜像）
+./build-release.sh --version 0.2.2 \
   --push crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai
 ```
 
@@ -289,7 +320,7 @@ cd deploy/quickstart
 
 ```powershell
 # 把 bash 路径换成本机 Git 的安装位置（默认 C:\Program Files\Git\bin\bash.exe）
-& "E:\Program Files\Git\bin\bash.exe" -lc "cd /e/yhzx/1027/helloai/deploy/quickstart && ./build-release.sh --version 0.2.1 --push crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai --skip-sandbox"
+& "E:\Program Files\Git\bin\bash.exe" -lc "cd /e/yhzx/1027/helloai/deploy/quickstart && ./build-release.sh --version 0.2.2 --push crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai --skip-sandbox"
 ```
 
 `-lc` 里的 `/e/...` 是 Git Bash 的盘符写法（`E:` → `/e`），不是 Windows 路径。
@@ -304,10 +335,10 @@ cd deploy/quickstart
 `<repo>/releases/download/v<ver>/helloai-quickstart-<ver>.tar.gz` 这个固定名拼 URL 的，
 改名即 404。
 
-Gitee 附件单文件上限 100 MB，离线 core 包（556 MB）必须切片上传：
+Gitee 附件单文件上限 100 MB，离线 core 包必须切片上传：
 
 ```bash
-split -b 95M -d -a 3 helloai-offline-core-0.2.1.tar.gz helloai-offline-core-0.2.1-part-
+split -b 95M -d -a 3 helloai-offline-core-0.2.2.tar.gz helloai-offline-core-0.2.2-part-
 # 产出 part-000 … part-006，连同 rejoin.sh 一起挂到发行版
 ```
 
@@ -318,7 +349,7 @@ split -b 95M -d -a 3 helloai-offline-core-0.2.1.tar.gz helloai-offline-core-0.2.
 
 > **为什么脚本不关心 registry。** 仓库托管在 Gitee，没有现成的 ghcr.io 地址；
 > 离线 tar 包本身已给出「可复现、可校验、零基础设施」的分发方式，registry 只是
-> 让「一键安装」省掉下载 556 MB 的可选加速项。
+> 让「一键安装」省掉下载离线包的可选加速项。
 >
 > **中间件也必须一起打包**，否则 `--offline` 仍然要访问 Docker Hub。
 > `build-release.sh` 已经把 4 个中间件放进 core 包。
@@ -334,7 +365,7 @@ split -b 95M -d -a 3 helloai-offline-core-0.2.1.tar.gz helloai-offline-core-0.2.
 
 ```bash
 curl -fsSL https://gitee.com/undefined_404/helloai/raw/master/deploy/install.sh \
-  | HELLOAI_REF=v0.2.1 HELLOAI_INSTALL_DIR=/你的原安装目录 bash
+  | HELLOAI_REF=v0.2.2 HELLOAI_INSTALL_DIR=/你的原安装目录 bash
 ```
 
 它按顺序做四件事，都是 0.2.1 起内建的：
@@ -377,7 +408,7 @@ curl -fsSL https://gitee.com/undefined_404/helloai/raw/master/deploy/install.sh 
 | 启动很慢（> 3 分钟） | 首次启动要跑 Flyway 全量迁移，属正常；日志看 `logs app` |
 | `app` 反复重启 | `docker compose -f docker-compose.yml logs app | tail -50` 找 `resolve placeholder` 一类报错，通常是 `.env` 被手工改坏 |
 | 技能报 `sandbox unavailable` | 核心模式本来就没开沙箱；用 `--with-sandbox` 重启 |
-| 沙箱创建超时 | 宿主缺 `node:20-bookworm-slim` 或 `python:3.12`（沙箱经 docker.sock 只用宿主已有镜像）。`--with-sandbox` 现在会**提前校验**这四个镜像并直接报错，不会再拖到 35 秒后才裸超时 |
+| 沙箱创建超时 | 宿主缺 `node:20-bookworm-slim`、`python:3.12`、`maven:3.9-eclipse-temurin-17` 或本地执行镜像（沙箱经 docker.sock 只用宿主已有镜像）。`--with-sandbox` 会**提前校验/构建**这些镜像并直接报错，不会再拖到 35 秒后才裸超时 |
 | `sandbox images are missing` | 沙箱镜像没就位。联网：去掉 `--no-pull` 让它拉；内网：先 `docker load` 离线沙箱包，或用 `SANDBOX_IMAGE_MIRROR=<镜像站>/library/` 走镜像 |
 | 忘记管理员密码 | `docker compose -f docker-compose.yml exec postgres psql -U postgres -d helloai` 后按需重置 `sys_user` |
 

@@ -13,8 +13,15 @@
 #
 # TWO kinds of image, with DIFFERENT registries:
 #   1. helper images (execd / egress)  -> Alibaba Cloud ACR, usually reachable
-#   2. business images (python / node) -> Docker Hub, often NOT reachable on CN
-#      hosts; if the pull fails, import them offline (see the hint at the end).
+#   2. business images (python / node / maven) -> Docker Hub, often NOT reachable
+#      on CN hosts; if the pull fails, import them offline (see the hint at the end).
+#
+# ONE image is NOT pullable at all: the executor image
+#   helloai/sandbox-python:3.12-nogit (GT-8: python:3.12 with git removed). It is
+#   built locally from python:3.12 by build-sandbox-image.sh (shipped next to
+#   this script in the quickstart bundle, and in deploy/sandbox/ in the repo).
+#   When it is missing this script builds it (never pulls it) and fails only if
+#   the base image is also missing.
 #
 # Usage:
 #   bash deploy/pull-sandbox-images.sh
@@ -33,8 +40,14 @@ CHECK_ONLY=0
 [ "${1:-}" = "--check-only" ] && CHECK_ONLY=1
 
 # Business images: the sandbox server looks them up BY THIS EXACT NAME
-# (application.yml: helloai.sandbox.opensandbox.spec.image / spec-presets.node.image).
-BUSINESS_IMAGES="python:3.12 node:20-bookworm-slim"
+# (application.yml: helloai.sandbox.opensandbox.spec.image / spec-presets.node.image;
+#  spec-presets.java.image is the acceptance machine used for mvn commands).
+BUSINESS_IMAGES="python:3.12 node:20-bookworm-slim maven:3.9-eclipse-temurin-17"
+
+# Executor image: derived from python:3.12 with git removed (GT-8). Never
+#   pullable; built locally by build-sandbox-image.sh when absent.
+EXECUTOR_IMAGE="helloai/sandbox-python:3.12-nogit"
+EXECUTOR_BASE="python:3.12"
 
 # Helper images: injected into every sandbox; must match
 # deploy/app/docker-compose.yml configs[opensandbox-config] ([runtime] execd_image /
@@ -96,6 +109,54 @@ check_group() {
   done
 }
 
+# The executor image cannot be pulled: locate its builder, then build it from
+#   the already-present base. Bundle layout: builder next to this script;
+#   repo layout: deploy/sandbox/build-sandbox-image.sh.
+find_executor_builder() {
+  local dir
+  dir="$(cd "$(dirname "$0")" 2>/dev/null && pwd)" || dir="$(dirname "$0")"
+  local c
+  for c in "$dir/build-sandbox-image.sh" "$dir/sandbox/build-sandbox-image.sh"; do
+    if [ -f "$c" ]; then
+      printf '%s' "$c"
+      return 0
+    fi
+  done
+  return 1
+}
+
+check_executor() {
+  local img="$1"
+  printf '\n== executor image (built locally, never pulled) ==\n'
+  if image_present "$img"; then
+    printf '  [ OK ] %s\n' "$img"
+    return 0
+  fi
+  if [ "$CHECK_ONLY" = "1" ]; then
+    printf '  [MISS] %s\n' "$img"
+    MISSING=$((MISSING + 1))
+    return 0
+  fi
+  local builder
+  if ! builder="$(find_executor_builder)"; then
+    printf '  [FAIL] %s (build-sandbox-image.sh not found next to this script)\n' "$img"
+    MISSING=$((MISSING + 1))
+    return 0
+  fi
+  if ! image_present "$EXECUTOR_BASE"; then
+    printf '  [FAIL] %s (base %s missing; load/pull it first)\n' "$img" "$EXECUTOR_BASE"
+    MISSING=$((MISSING + 1))
+    return 0
+  fi
+  printf '  building %s from %s\n' "$img" "$EXECUTOR_BASE"
+  if sh "$builder" && image_present "$img"; then
+    printf '  [ OK ] %s (built)\n' "$img"
+  else
+    printf '  [FAIL] %s (build failed; re-run: sh %s)\n' "$img" "$builder"
+    MISSING=$((MISSING + 1))
+  fi
+}
+
 if ! have docker; then
   printf '[FAIL] docker not found in PATH\n' >&2
   exit 1
@@ -110,6 +171,7 @@ fi
 printf 'Sandbox image check%s\n' "$([ "$CHECK_ONLY" = "1" ] && printf ' (check only)' || true)"
 check_group "helper images (aliyun ACR)" "$HELPER_IMAGES"
 check_group "business images (Docker Hub)" "$BUSINESS_IMAGES"
+check_executor "$EXECUTOR_IMAGE"
 
 printf '\n== RESULT ==\n'
 if [ "$MISSING" -eq 0 ]; then
@@ -120,7 +182,8 @@ fi
 printf '  %s image(s) missing.\n' "$MISSING"
 cat <<'HINT'
 
-  How to fix a business image (python / node) on a host without Docker Hub access:
+  How to fix a business image (python / node / maven) on a host without Docker
+  Hub access:
 
     a) Through a reachable mirror (choose one that works for you):
          SANDBOX_IMAGE_MIRROR=docker.m.daocloud.io/library/ \
@@ -135,6 +198,11 @@ cat <<'HINT'
 
   The helper images (execd / egress) come from the aliyun registry and normally
   pull without help; if those fail too, mirror them the same way.
+
+  The executor image (helloai/sandbox-python:3.12-nogit) is never pulled: it is
+  built from python:3.12 by build-sandbox-image.sh. If the build failed above,
+  make sure python:3.12 is present, then re-run:
+         sh build-sandbox-image.sh
 
   Why the exact tag matters: the sandbox server resolves the image by the name in
   application.yml (`spec-presets.node.image = node:20-bookworm-slim`). An image

@@ -88,15 +88,17 @@
         </div>
 
         <div v-else class="wb-thread">
-          <div v-if="convertMode" class="wb-convert-hint">
-            <span class="wb-convert-hint-left">
-              <el-icon><Tickets /></el-icon>
-              <span>多选模式：勾选左侧消息，可把多轮对话合并为一条任务</span>
-            </span>
-            <button class="wb-convert-hint-exit" type="button" @click="cancelConvert">
-              退出多选
-              <el-icon><ArrowUp /></el-icon>
-            </button>
+          <div v-if="convertMode" class="wb-convert-dock">
+            <div class="wb-convert-hint">
+              <span class="wb-convert-hint-left">
+                <el-icon><Tickets /></el-icon>
+                <span>多选模式：勾选左侧消息，可把多轮对话合并为一条任务</span>
+              </span>
+              <button class="wb-convert-hint-exit" type="button" @click="cancelConvert">
+                退出多选
+                <el-icon><ArrowUp /></el-icon>
+              </button>
+            </div>
           </div>
           <article
             v-for="(row, ri) in renderMessages"
@@ -3644,28 +3646,35 @@ html.dark .wb-page {
 .convert-select-item .text { font-size: 13px; line-height: 20px; word-break: break-all; }
 
 /* Calicat 设计稿（file 2092105334468685824 / node e55-2 + e15-2）*/
-.wb-convert-hint {
+/* sticky 载体必须自带不透明底色：暗色主题的 --wb-tint 是 rgba(124,92,252,0.16)，
+   直接铺在提示条上，滚到条下方的消息文字会透出来，看着像半透明重影。 */
+.wb-convert-dock {
   position: sticky;
   top: 0;
   z-index: 4;
+  margin: 0 -36px;
+  padding: 0 36px;
+  background: var(--wb-main-bg);
+}
+.wb-convert-hint {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 11px 15px;
   margin-bottom: 8px;
-  background: #F5F2FF;
+  background: var(--wb-tint);
   border-radius: 12px;
 }
-.wb-convert-hint-left { display: flex; align-items: center; gap: 8px; color: #6D4AFF; font-size: 11.5px; }
-.wb-convert-hint-left .el-icon { font-size: 14px; color: #7C5CFC; }
+.wb-convert-hint-left { display: flex; align-items: center; gap: 8px; color: var(--wb-primary-text); font-size: 11.5px; }
+.wb-convert-hint-left .el-icon { font-size: 14px; color: var(--wb-primary); }
 .wb-convert-hint-exit {
   display: inline-flex; align-items: center; gap: 4px;
   padding: 0; border: none; background: transparent;
-  color: #8A8798; font-size: 11px; cursor: pointer;
+  color: var(--wb-ink-sub); font-size: 11px; cursor: pointer;
 }
-.wb-convert-hint-exit:hover { color: #6D4AFF; }
-.wb-convert-hint-exit .el-icon { font-size: 13px; color: #B0ADC0; }
+.wb-convert-hint-exit:hover { color: var(--wb-primary-text); }
+.wb-convert-hint-exit .el-icon { font-size: 13px; color: var(--wb-ink-faint); }
 
 .wb-convert-bar {
   display: flex;
@@ -3674,28 +3683,28 @@ html.dark .wb-page {
   gap: 12px;
   padding: 13px 17px;
   margin: 0 0 10px;
-  background: #FFFFFF;
-  border: 1px solid #EDE9FD;
+  background: var(--wb-main-bg);
+  border: 1px solid var(--wb-tint-border);
   border-radius: 16px;
-  box-shadow: 0 10px 28px rgba(124, 92, 252, 0.1);
+  box-shadow: var(--wb-shadow-input);
 }
 .wb-cv-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .wb-cv-icon {
   width: 32px; height: 32px; flex: 0 0 auto;
   display: flex; align-items: center; justify-content: center;
-  background: #F5F2FF; border-radius: 10px; color: #7C5CFC; font-size: 16px;
+  background: var(--wb-tint); border-radius: 10px; color: var(--wb-primary); font-size: 16px;
 }
 .wb-cv-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.wb-cv-line { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #8A8798; }
-.wb-cv-line .count { font-size: 14px; font-weight: 700; color: #6D4AFF; line-height: 1.29; }
+.wb-cv-line { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--wb-ink-sub); }
+.wb-cv-line .count { font-size: 14px; font-weight: 700; color: var(--wb-primary-text); line-height: 1.29; }
 .wb-cv-line .tag {
   display: inline-flex; align-items: center; gap: 4px;
   height: 18px; padding: 0 6px; margin-left: 4px;
-  background: #F5F2FF; border-radius: 5px;
-  color: #6D4AFF; font-size: 10px; font-weight: 500;
+  background: var(--wb-tint); border-radius: 5px;
+  color: var(--wb-primary-text); font-size: 10px; font-weight: 500;
 }
-.wb-cv-line .tag .el-icon { font-size: 10px; color: #7C5CFC; }
-.wb-cv-sub { font-size: 11px; color: #A8A5B8; line-height: 1.36; }
+.wb-cv-line .tag .el-icon { font-size: 10px; color: var(--wb-primary); }
+.wb-cv-sub { font-size: 11px; color: var(--wb-ink-faint); line-height: 1.36; }
 .wb-cv-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
 .wb-cv-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
@@ -3704,27 +3713,27 @@ html.dark .wb-page {
 .wb-cv-btn:disabled { cursor: not-allowed; }
 .wb-cv-btn.ghost {
   height: 28px; padding: 0 10px; border: none; border-radius: 8px;
-  background: #F7F6FB; color: #5A5768; font-size: 11.5px;
+  background: var(--wb-chip-soft); color: var(--wb-ink-sub); font-size: 11.5px;
 }
-.wb-cv-btn.ghost:disabled { color: #B0ADC0; }
+.wb-cv-btn.ghost:disabled { color: var(--wb-ink-faint); }
 .wb-cv-btn.plain {
   height: 28px; padding: 0 10px; border: none; background: transparent;
-  color: #5A5768; font-size: 11.5px;
+  color: var(--wb-ink-sub); font-size: 11.5px;
 }
-.wb-cv-btn.plain:disabled { color: #B0ADC0; }
-.wb-cv-divider { width: 1px; height: 20px; background: #EEEDF4; margin: 0 4px; }
+.wb-cv-btn.plain:disabled { color: var(--wb-ink-faint); }
+.wb-cv-divider { width: 1px; height: 20px; background: var(--wb-card-border); margin: 0 4px; }
 .wb-cv-btn.outline {
-  height: 32px; padding: 1px 15px; border: 1px solid #EEEDF4; border-radius: 10px;
-  background: #FFFFFF; color: #5A5768; font-size: 12px;
+  height: 32px; padding: 1px 15px; border: 1px solid var(--wb-card-border); border-radius: 10px;
+  background: var(--wb-main-bg); color: var(--wb-ink-sub); font-size: 12px;
 }
-.wb-cv-btn.outline:hover { border-color: #D9D3F7; }
+.wb-cv-btn.outline:hover { border-color: var(--wb-primary); }
 .wb-cv-btn.primary {
   height: 32px; padding: 0 16px; border: none; border-radius: 10px;
-  background: #7C5CFC; color: #FFFFFF; font-size: 12px; font-weight: 600;
+  background: var(--wb-primary); color: #FFFFFF; font-size: 12px; font-weight: 600;
   box-shadow: 0 6px 16px rgba(124, 92, 252, 0.28);
 }
 .wb-cv-btn.primary .el-icon { font-size: 13px; }
-.wb-cv-btn.primary:disabled { background: #C9BDFB; box-shadow: none; }
+.wb-cv-btn.primary:disabled { background: var(--el-color-primary-light-5); box-shadow: none; }
 .wb-composer.is-convert-disabled { pointer-events: none; opacity: 0.55; }
 .wb-msg-check {
   flex: 0 0 auto;
@@ -3742,13 +3751,13 @@ html.dark .wb-page {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: #FFFFFF;
-  border: 1px solid #E5E1F2;
+  background: var(--wb-main-bg);
+  border: 1px solid var(--wb-card-border);
   border-radius: 6px;
   cursor: pointer;
   transition: background 0.15s ease, border-color 0.15s ease;
 }
-.wb-check:hover { border-color: #C9BDFB; }
-.wb-check.is-checked { background: #7C5CFC; border-color: #7C5CFC; }
+.wb-check:hover { border-color: var(--wb-primary); }
+.wb-check.is-checked { background: var(--wb-primary); border-color: var(--wb-primary); }
 .wb-check svg { display: block; }
 </style>

@@ -115,3 +115,13 @@ helloai:
       # 必须是 compose 服务名：容器内 127.0.0.1 是 app 自己。
       url: ${SANDBOX_URL:http://opensandbox-server:8090}
       api-key: ${SANDBOX_API_KEY:}
+
+  # Git 交付闭环（GT-*）：默认关闭。开启不是「改一个开关」：必须同时满足
+  #   ① start.sh --with-sandbox（执行者是沙箱）；
+  #   ② SANDBOX_VOLUME_ENABLED=true 且 SANDBOX_VOLUME_WORKSPACE_ROOT 指向一个
+  #      已存在的空目录（平台 JGit 把仓库 clone 到 {root}/{kind}-{ownerId}/repo，
+  #      再挂成沙箱的 /workspace/repo；没有卷就看不到仓库）；
+  #   ③ 系统设置页配置仓库白名单与凭证（sys_config，AES 加密，不写 yml）。
+  #   缺任何一条都会在派发阶段 fail-close 并给出明确理由，不会半可用。
+  git:
+    enabled: ${HELLOAI_GIT_ENABLED:false}

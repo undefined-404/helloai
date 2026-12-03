@@ -2,7 +2,7 @@
 
 > 适用：在自己的 Windows 机器上打 `0.2.x` 这类小版本，产物推到 ACR + Gitee，用户一条命令安装或升级。
 > 平台：Windows 10/11 + Docker Desktop + Git for Windows。macOS 差异见文末第 14 节，后续另立分册。
-> 依据：本文所有命令均取自仓库现役脚本（`deploy/quickstart/build-release.sh`、`deploy/install.sh`、`deploy/quickstart/start.sh`），版本 `0.2.1` 已实际跑通一遍。
+> 依据：本文所有命令均取自仓库现役脚本（`deploy/quickstart/build-release.sh`、`deploy/install.sh`、`deploy/quickstart/start.sh`）；`0.2.1` 已实际跑通一遍，`0.2.2` 按本文复跑（新增执行者镜像本地构建、maven 预拉与 Git 开关）。
 
 ---
 
@@ -14,11 +14,12 @@
 # ① 登录（密码是 ACR 控制台设的固定密码，不是阿里云登录密码）
 docker login --username=<你的阿里云账号> crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com
 
-# ② 构建 + 推 ACR + 打包（8~15 分钟；只改了 deploy/ 下的脚本就加 --bundle-only，10 秒）
+# ② 构建 + 推 ACR + 打包（20~40 分钟；只改了 deploy/ 下的脚本就加 --bundle-only，10 秒）
+#    不加 --skip-sandbox：本次要产 helloai-offline-sandbox（含本地构建的 nogit 执行者镜像）
 cd /e/yhzx/1027/helloai/deploy/quickstart
-./build-release.sh --version 0.2.2 --push crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai --skip-sandbox
+./build-release.sh --version 0.2.2 --push crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai
 
-# ③ 自检：三项 OK + 镜像 digest 本地等于远端
+# ③ 自检：四项 OK（quickstart/core/sandbox/IMAGES）+ 镜像 digest 本地等于远端
 cd /e/yhzx/1027/helloai/dist/0.2.2 && sha256sum -c SHA256SUMS-0.2.2.txt
 
 # ④ 提交 + 打 tag（代码有实体改动时按目录分组提交，见 §8.1）
@@ -32,7 +33,7 @@ git ls-remote --tags origin | grep v0.2.2      # ^{} 那行必须是你的最新
 # ⑤ 网页：Gitee 仓库 → 发行版 → 新建（或编辑）→ 上传 dist/0.2.2/helloai-quickstart-0.2.2.tar.gz
 ```
 
-**别做的事**：不删旧的同名镜像 tag（会自动覆盖）、不加 `--no-cache`、不在构建期间改文件、不传 `helloai-offline-core`（556 MB 超附件上限）。
+**别做的事**：不删旧的同名镜像 tag（会自动覆盖）、不加 `--no-cache`、不在构建期间改文件、不传 `helloai-offline-core` / `helloai-offline-sandbox`（均超 Gitee 附件上限）。
 
 下面是要做对每一步时的细节。
 
@@ -78,7 +79,7 @@ cd /e/yhzx/1027/helloai        # 等价于 E:\yhzx\1027\helloai
 > 如果你的 Git 装在非默认位置，Git Bash 的可执行文件是 `E:\Program Files\Git\bin\bash.exe`。
 > 非要在 PowerShell 里调，只能用这一种写法（**不能用 `\` 换行**，PowerShell 的续行符是反引号）：
 > ```powershell
-> & "E:\Program Files\Git\bin\bash.exe" -lc "cd /e/yhzx/1027/helloai/deploy/quickstart && ./build-release.sh --version 0.2.1 --push crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai --skip-sandbox"
+> & "E:\Program Files\Git\bin\bash.exe" -lc "cd /e/yhzx/1027/helloai/deploy/quickstart && ./build-release.sh --version 0.2.2 --push crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai"
 > ```
 
 ### 1.2 Docker Desktop 必须处于运行状态
@@ -96,7 +97,7 @@ docker buildx version           # 期望 v0.x（缺了会回落经典 builder，
 df -h /e | tail -1
 ```
 
-`dist/` 产物约 600 MB（含 556 MB 离线包），Docker 构建缓存约 2 GB。**建议留 10 GB 以上**。
+`dist/` 产物约 1.5 GB（core 560 MB + sandbox 932 MB + quickstart 37 KB），Docker 构建缓存与镜像另计。**建议留 10 GB 以上**。
 
 ### 1.4 ACR 认证（只在需要推镜像时）
 
@@ -117,7 +118,7 @@ df -h /e | tail -1
 | 登录 ACR | §3 | 1 分钟 | — | 只出本地包、不推镜像 |
 | 改版本号 | §4 | 10 分钟 | — | 版本号没变 |
 | 冻结工作区 | §5 | 1 分钟 | — | 不可跳过 |
-| 一条命令构建+推+打包 | §6 | 8~15 分钟 | 25~40 分钟 | 只改了脚本 → 用 `--bundle-only`，**10 秒** |
+| 一条命令构建+推+打包（含 sandbox 包） | §6 | 25~45 分钟 | 40~60 分钟 | 只改了脚本 → 用 `--bundle-only`，**10 秒** |
 | 自检 | §7 | 2 分钟 | — | 不可跳过 |
 | 提交 + tag + push | §8 | 3 分钟 | — | 不可跳过 |
 | Gitee 上传附件 | §9 | 2 分钟 | — | 不可跳过 |
@@ -127,7 +128,7 @@ df -h /e | tail -1
 
 ```bash
 cd /e/yhzx/1027/helloai/deploy/quickstart
-./build-release.sh --version 0.2.1 --bundle-only
+./build-release.sh --version 0.2.2 --bundle-only
 ```
 
 因为 `Dockerfile` 只 `COPY` 了 `helloai-common` / `helloai-mq` / `helloai-job` / `helloai-core` / `helloai-api` / `helloai-start` / `helloai-ui` 七个模块，**从不 COPY `deploy/`**。`deploy/` 只进 quickstart 包。
@@ -143,7 +144,7 @@ cd /e/yhzx/1027/helloai/deploy/quickstart
 | Registry 域名 | `crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com` |
 | 命名空间 | `helloai` |
 | 镜像仓库名 | `app`、`web`（由脚本 `APP_REPO` / `WEB_REPO` 决定，默认就是这两个） |
-| 完整镜像地址 | `crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai/app:0.2.1` |
+| 完整镜像地址 | `crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai/app:0.2.2` |
 
 **推送必须登录，拉取不用**（公开仓库，匿名可拉）。
 
@@ -195,7 +196,7 @@ cat ~/.docker/config.json | grep -A2 crpi
 | `deploy/quickstart/.env.example` | 2 | **最关键**：两行镜像地址，包内 `.env` 由它生成 |
 | `deploy/quickstart/README.md` | ~25 | 面向用户的说明：示例命令、产物大小表、目录树 |
 | `README.md`（仓库根） | ~6 | 一键安装段落里的 `HELLOAI_REF` 镜像地址 |
-| `deploy/install.sh` | 4 | 注释与示例里的 `HELLOAI_REF=v0.2.1` |
+| `deploy/install.sh` | 3 现役 + 1 历史 | `HELLOAI_REF=v0.2.2` 示例 3 处；`0.2.1` 升级事故注释保留 1 处 |
 
 `deploy/quickstart/rejoin.sh` 与 `build-release.sh` 里的版本号只是**示例注释**（真实值由 `--version` 参数传入），可以不改。
 
@@ -204,13 +205,14 @@ cat ~/.docker/config.json | grep -A2 crpi
 ```bash
 cd /e/yhzx/1027/helloai
 grep -n "0\.2\.1" deploy/quickstart/.env.example deploy/install.sh README.md | head -20
+# 期望：只剩 install.sh 里那 1 行历史注释（fresh 0.2.1 install shows up as 0.2.0）
 ```
 
 改完必须复核：
 
 ```bash
-grep -rn "0\.2\.1" deploy/quickstart/.env.example deploy/install.sh README.md deploy/quickstart/README.md | wc -l
-# 期望 0（如果保留历史沿革说明，允许剩少量，但要逐条确认）
+grep -rn "0\.2\.1" deploy/quickstart/.env.example deploy/install.sh README.md deploy/quickstart/README.md
+# 期望只剩 3 处历史沿革说明（install.sh 1 + quickstart README「0.2.1 起」2），逐条确认后保留
 ```
 
 > **改完再构建。** 构建期间不要动任何源文件——`docker build` 的 `COPY` 在**开始那一刻**就把源码拷进构建上下文了，中途改文件不会被带进镜像，产物自洽但与工作区不一致。这是 `0.2.1` 首版踩过的坑（12:01 的改动没进 12:27 构建的镜像）。
@@ -240,40 +242,41 @@ git status --porcelain -uall
 ```bash
 cd /e/yhzx/1027/helloai/deploy/quickstart
 
-./build-release.sh --version 0.2.1 --push crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai --skip-sandbox
+./build-release.sh --version 0.2.2 --push crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai
 ```
 
-三个参数的含义：
+参数含义：
 
 | 参数 | 作用 | 是否必须 |
 |---|---|---|
-| `--version 0.2.1` | 版本号，同时决定本地 tag、远端 tag、`dist/0.2.1/` 目录名 | **必须** |
+| `--version 0.2.2` | 版本号，同时决定本地 tag、远端 tag、`dist/0.2.2/` 目录名 | **必须** |
 | `--push <reg>/<ns>` | 构建后 `docker tag` + `docker push` 到 `<reg>/<ns>/app:X` 与 `/web:X` | 要推 ACR 就加 |
-| `--skip-sandbox` | 不产 `helloai-offline-sandbox-X.tar.gz`（`python:3.12` 单镜像就约 1 GB） | 建议加 |
+| `--skip-sandbox` | 不产 `helloai-offline-sandbox-X.tar.gz`（helper/业务/执行者共 7 个镜像；0.2.2 归档实测 932 MB，镜像解压后约 1.3 GB） | 只想出小包才加；**本次发行不加** |
 
 如果提示 `Permission denied`（换机器 clone 后常见的执行位丢失）：
 
 ```bash
-bash build-release.sh --version 0.2.1 --push crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai --skip-sandbox
+bash build-release.sh --version 0.2.2 --push crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai
 ```
 
 ### 6.2 它内部做了什么
 
 按顺序，任一步失败即 `set -e` 退出：
 
-1. `preflight`：检查 docker 守护进程、`Dockerfile`、8 个 bundle 文件、`pull-sandbox-images.sh`
+1. `preflight`：检查 docker 守护进程、`Dockerfile`、`BUNDLE_FILES`（10 个）、`deploy/sandbox` 的 2 个构建文件、`pull-sandbox-images.sh`
 2. `build_images`：
-   - `docker build -f Dockerfile --target app -t helloai-app:0.2.1 .`
-   - `docker build -f Dockerfile --target web -t helloai-web:0.2.1 .`
+   - `docker build -f Dockerfile --target app -t helloai-app:0.2.2 .`
+   - `docker build -f Dockerfile --target web -t helloai-web:0.2.2 .`
 3. `ensure_core_images`：缺哪个中间件镜像就 `docker pull`（pgvector / redis / rabbitmq / minio）
-4. `stage_bundle`：把 8 个 bundle 文件 + `deploy/pull-sandbox-images.sh` 拷到 `dist/0.2.1/helloai-quickstart-0.2.1/`，`sed` 改写 `.env.example` 两行镜像地址，写 `RELEASE` 元数据，`chmod 755 *.sh`，`tar -czf`
-5. `save_core`：`docker save` app + web + 4 中间件 → `helloai-offline-core-0.2.1.tar.gz`（约 556 MB，几分钟）
-6. `save_sandbox`：`--skip-sandbox` 时跳过
-7. `write_manifest` → `IMAGES-0.2.1.txt`（镜像 ID + digest）
-8. `write_checksums` → `SHA256SUMS-0.2.1.txt`
-9. `push_images`：`docker tag` 后 `docker push` 两个镜像
+4. `ensure_sandbox_images`：跑 `deploy/pull-sandbox-images.sh`（缺执行者镜像时用 `python:3.12` 本地构建 `helloai/sandbox-python:3.12-nogit`），并断言 7 个镜像全部存在
+5. `stage_bundle`：把 10 个 bundle 文件 + `pull-sandbox-images.sh` + `Dockerfile.python-nogit` + `build-sandbox-image.sh` 拷到 `dist/0.2.2/helloai-quickstart-0.2.2/`，`sed` 改写 `.env.example` 两行镜像地址，写 `RELEASE` 元数据，`chmod 755 *.sh`，`tar -czf`
+6. `save_core`：`docker save` app + web + 4 中间件 → `helloai-offline-core-0.2.2.tar.gz`（约 560 MB，几分钟）
+7. `save_sandbox`：`docker save` 7 个 sandbox 镜像 → `helloai-offline-sandbox-0.2.2.tar.gz`（0.2.2 实测 932 MB；镜像解压后约 1.3 GB）
+8. `write_manifest` → `IMAGES-0.2.2.txt`（镜像 ID + digest）
+9. `write_checksums` → `SHA256SUMS-0.2.2.txt`
+10. `push_images`：`docker tag` 后 `docker push` 两个镜像
 
-**注意：脚本自己不做 `docker login`。** 没登录会在第 9 步报 `unauthorized`，前面 8 步白跑（但镜像和包已在本地，可 `--no-build` 重跑）。
+**注意：脚本自己不做 `docker login`。** 没登录会在第 10 步报 `unauthorized`，前面 9 步白跑（但镜像和包已在本地，可 `--no-build` 重跑）。
 
 ### 6.3 参数能力矩阵（别用错）
 
@@ -281,7 +284,7 @@ bash build-release.sh --version 0.2.1 --push crpi-y0c6x9ls3zo4d4je.cn-beijing.pe
 |---|---|---|---|---|---|
 | `--version X` | ✅ | ❌ | ✅ | ✅ | 只本地出包 |
 | `--version X --push R` | ✅ | ✅ | ✅ | ✅ | **标准发版** |
-| `--version X --push R --skip-sandbox` | ✅ | ✅ | ✅ | core | **推荐**：省 1 GB |
+| `--version X --push R --skip-sandbox` | ✅ | ✅ | ✅ | core | 只想出小包时用（省约 1 GB 归档）；本次发行不用 |
 | `--version X --no-build --push R` | ❌ 复用本地 tag | ✅ | ✅ | ✅ | 镜像已构建好，只补推送 |
 | `--version X --bundle-only` | ❌ | ❌ | ✅ | ❌ | **只改了 `deploy/` 脚本/文档** |
 
@@ -294,18 +297,18 @@ bash build-release.sh --version 0.2.1 --push crpi-y0c6x9ls3zo4d4je.cn-beijing.pe
 ### 6.4 期望输出（尾部）
 
 ```
-[release] pushing crpi-.../helloai/app:0.2.1
-[release] pushing crpi-.../helloai/web:0.2.1
+[release] pushing crpi-.../helloai/app:0.2.2
+[release] pushing crpi-.../helloai/web:0.2.2
 
 ================================================================
-Release 0.2.1 is ready: /e/yhzx/1027/helloai/dist/0.2.1
+Release 0.2.2 is ready: /e/yhzx/1027/helloai/dist/0.2.2
 ...
 ================================================================
 ```
 
 ### 6.5 旧同名 tag 不用删
 
-`docker build -t helloai-app:0.2.1` 会直接把 tag 换指向，旧镜像变 `<none>` 悬空，不冲突。
+`docker build -t helloai-app:0.2.2` 会直接把 tag 换指向，旧镜像变 `<none>` 悬空，不冲突。
 ACR 个人版默认允许同名 tag 覆盖 push。
 **唯一例外**：控制台开了「镜像版本不可变」会 `DENIED`，那才需要去网页删。事后清悬空镜像：`docker image prune -f`（只清 `<none>`，不动有 tag 的）。
 
@@ -323,12 +326,13 @@ mkdir -p .tmp
 
 # 取出 jar（--name 复用会冲突，先清）
 docker rm -f _chk _chkw >/dev/null 2>&1
-docker create --name _chk helloai-app:0.2.1 >/dev/null
+docker create --name _chk helloai-app:0.2.2 >/dev/null
 docker cp _chk:/app/helloai-start.jar .tmp/chk.jar
 docker rm _chk >/dev/null
 
 # ① 迁移脚本（改成你本次新增的版本号区间）—— 在 fat jar 顶层，可直接查
-unzip -l .tmp/chk.jar | grep -E "db/migration/V14[3-9]"
+#    本次期望最高版本 V164（区间 V146~V164）
+unzip -l .tmp/chk.jar | grep -E "db/migration/V(14[6-9]|15[0-9]|16[0-4])"
 
 # ② 后端类是否存在 —— 必须先剥一层嵌套 jar，见下方说明
 cd .tmp && rm -rf jarx && mkdir jarx && cd jarx
@@ -343,7 +347,7 @@ JDK="$HOME/.jdks/ms-17.0.20.1"        # 按你机器上的实际 JDK 改；IDE �
 cd /e/yhzx/1027/helloai
 
 # ③ 前端产物标记（换成本次新增的 CSS 类 / 标识符，注意用前端里的驼峰写法）
-docker create --name _chkw helloai-web:0.2.1 >/dev/null
+docker create --name _chkw helloai-web:0.2.2 >/dev/null
 docker cp _chkw:/usr/share/nginx/html .tmp/webchk >/dev/null 2>&1
 docker rm _chkw >/dev/null
 grep -rl "isDefaultHome" .tmp/webchk | head -2
@@ -356,7 +360,7 @@ grep -rl "isDefaultHome" .tmp/webchk | head -2
 
 判据：
 
-- 迁移列表**最后一版必须是本次新增的那一版**（本次期望看到 `V143` `V144` `V145`）
+- 迁移列表**最后一版必须是本次新增的那一版**（本次期望看到 `V164`，且 V146~V164 连续）
 - 关键符号命中，而不是"文件存在"
 - **前端查驼峰、后端查 `javap` 真实符号**。拿 Java 侧的方法名去 grep 前端产物必然 0 命中（打包时已压缩改名），会误判成"没打进去"
 
@@ -365,25 +369,28 @@ grep -rl "isDefaultHome" .tmp/webchk | head -2
 ### 7.2 包内容与校验和
 
 ```bash
-cd /e/yhzx/1027/helloai/dist/0.2.1
-sha256sum -c SHA256SUMS-0.2.1.txt
+cd /e/yhzx/1027/helloai/dist/0.2.2
+sha256sum -c SHA256SUMS-0.2.2.txt
 ```
 
-期望三项 `OK`。
+期望四项 `OK`（quickstart / offline-core / offline-sandbox / IMAGES）。
 
 再确认包内 `.env.example` 指向的是**可拉取的地址**（不是本地 tag）：
 
 ```bash
-tar xzOf helloai-quickstart-0.2.1.tar.gz --wildcards '*/.env.example' | grep IMAGE
-# 期望：...aliyuncs.com/helloai/app:0.2.1
-# 若显示 helloai-app:0.2.1 → 消费者拉不到，必须带 --push 重打
+tar xzOf helloai-quickstart-0.2.2.tar.gz --wildcards '*/.env.example' | grep IMAGE
+# 期望：...aliyuncs.com/helloai/app:0.2.2
+# 若显示 helloai-app:0.2.2 → 消费者拉不到，必须带 --push 重打
+
+# 再确认包内确实带了卷覆盖文件与执行者镜像构建源（0.2.2 新增）
+tar tzf helloai-quickstart-0.2.2.tar.gz | grep -E "docker-compose.volume.yml|Dockerfile.python-nogit|build-sandbox-image.sh|pull-sandbox-images.sh"
 ```
 
 ### 7.3 确认 ACR 上的对象就是本地这个
 
 ```bash
-docker image inspect --format 'local : {{.Id}}' helloai-app:0.2.1
-docker image inspect --format 'remote: {{index .RepoDigests 0}}' crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai/app:0.2.1
+docker image inspect --format 'local : {{.Id}}' helloai-app:0.2.2
+docker image inspect --format 'remote: {{index .RepoDigests 0}}' crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai/app:0.2.2
 ```
 
 两行 digest 必须**逐字符一致**。不一致说明 push 没成功或推的是别的 tag。
@@ -418,29 +425,29 @@ git push origin master
 ### 8.2 打 tag
 
 ```bash
-git tag -a v0.2.1 -m "HelloAI v0.2.1" HEAD
-git push origin v0.2.1
+git tag -a v0.2.2 -m "HelloAI v0.2.2" HEAD
+git push origin v0.2.2
 ```
 
 **如果这个 tag 之前已经推过**（改版重发），必须先删再建，然后 `-f`：
 
 ```bash
-git tag -d v0.2.1
-git tag -a v0.2.1 -m "HelloAI v0.2.1" HEAD
-git push origin v0.2.1 -f
+git tag -d v0.2.2
+git tag -a v0.2.2 -m "HelloAI v0.2.2" HEAD
+git push origin v0.2.2 -f
 ```
 
 ### 8.3 验证 tag（这一步决定源码包新旧）
 
 ```bash
-git ls-remote --tags origin | grep v0.2.1
+git ls-remote --tags origin | grep v0.2.2
 ```
 
 输出形如：
 
 ```
-aa68c289...    refs/tags/v0.2.1          ← tag 对象
-6858a724...    refs/tags/v0.2.1^{}       ← 实际指向的提交，必须是你的最新提交
+aa68c289...    refs/tags/v0.2.2          ← tag 对象
+6858a724...    refs/tags/v0.2.2^{}       ← 实际指向的提交，必须是你的最新提交
 ```
 
 **`^{}` 那行是真相**。如果还是旧哈希，说明 `-f` push 没生效（可能被 tag 保护拦住），源码包会一直是旧树。
@@ -449,7 +456,7 @@ aa68c289...    refs/tags/v0.2.1          ← tag 对象
 
 ```bash
 cd /e/yhzx/1027/helloai
-curl -fsSL -o .tmp/arch.tar.gz "https://gitee.com/undefined_404/helloai/repository/archive/v0.2.1.tar.gz?t=$(date +%s)"
+curl -fsSL -o .tmp/arch.tar.gz "https://gitee.com/undefined_404/helloai/repository/archive/v0.2.2.tar.gz?t=$(date +%s)"
 tar xzOf .tmp/arch.tar.gz --wildcards '*/deploy/install.sh' | grep -c "PREV_VER"
 ```
 
@@ -461,16 +468,16 @@ tar xzOf .tmp/arch.tar.gz --wildcards '*/deploy/install.sh' | grep -c "PREV_VER"
 
 ## 9. Gitee 发行版
 
-**顺序不能错：先 push tag，再建/编辑发行版。** 否则发行版页面的标签下拉里没有 `v0.2.1`，Gitee 可能基于某个分支现场造一个 tag，那就和你的提交对不上了。
+**顺序不能错：先 push tag，再建/编辑发行版。** 否则发行版页面的标签下拉里没有 `v0.2.2`，Gitee 可能基于某个分支现场造一个 tag，那就和你的提交对不上了。
 
 ### 9.1 首次创建发行版
 
 1. 打开 `https://gitee.com/undefined_404/helloai` → 右侧「**发行版**」
 2. 「**创建发行版**」
-3. **标签版本**：下拉选 `v0.2.1`（没有就先回去做 8.2）
-4. **发行版标题**：`quickstart 0.2.1`
+3. **标签版本**：下拉选 `v0.2.2`（没有就先回去做 8.2）
+4. **发行版标题**：`quickstart 0.2.2`
 5. **发行版介绍**：写本次变更（示例见 9.4）
-6. **附件**：上传 `E:\yhzx\1027\helloai\dist\0.2.1\helloai-quickstart-0.2.1.tar.gz`
+6. **附件**：上传 `E:\yhzx\1027\helloai\dist\0.2.2\helloai-quickstart-0.2.2.tar.gz`
 7. 「**发行版**」保存
 
 ### 9.2 已存在同名发行版时（改版重发）
@@ -478,7 +485,7 @@ tar xzOf .tmp/arch.tar.gz --wildcards '*/deploy/install.sh' | grep -c "PREV_VER"
 Gitee **不支持同名附件覆盖上传**，会提示附件已存在。流程：
 
 1. 发行版页面 → 右上「**编辑**」
-2. 附件区找到旧的 `helloai-quickstart-0.2.1.tar.gz` → **先删除**
+2. 附件区找到旧的 `helloai-quickstart-0.2.2.tar.gz` → **先删除**
 3. 再「上传附件」传新包
 4. 保存
 
@@ -486,13 +493,13 @@ Gitee **不支持同名附件覆盖上传**，会提示附件已存在。流程�
 
 | 文件 | 大小 | 传不传 | 原因 |
 |---|---|---|---|
-| `helloai-quickstart-0.2.1.tar.gz` | ~29 KB | **必须传** | `install.sh` 第一候选，硬拼这个文件名 |
-| `helloai-offline-core-0.2.1.tar.gz` | ~556 MB | **默认不传** | 超过 Gitee 附件体积上限（免费账号单个约 100 MB）；包内 `.env` 指向 ACR，`./start.sh` 直接拉 |
-| `helloai-offline-sandbox-0.2.1.tar.gz` | ~711 MB | 不传 | 同上，且本次 `--skip-sandbox` 没产 |
-| `IMAGES-0.2.1.txt` | ~1.2 KB | 可选 | 想公开镜像清单就传 |
-| `SHA256SUMS-0.2.1.txt` | ~281 B | 可选 | 想让人校验就传 |
+| `helloai-quickstart-0.2.2.tar.gz` | 37 KB | **必须传** | `install.sh` 第一候选，硬拼这个文件名 |
+| `helloai-offline-core-0.2.2.tar.gz` | 560 MB | **默认不传** | 超过 Gitee 附件体积上限（免费账号单个约 100 MB）；包内 `.env` 指向 ACR，`./start.sh` 直接拉 |
+| `helloai-offline-sandbox-0.2.2.tar.gz` | 932 MB | 不传 | 同上；本次全量构建会产，但只留本地/分发渠道 |
+| `IMAGES-0.2.2.txt` | 2.8 KB | 可选 | 想公开镜像清单就传 |
+| `SHA256SUMS-0.2.2.txt` | 384 B | 可选 | 想让人校验就传 |
 
-> 真要给断网环境发核心包：用 `rejoin.sh` 的切片方案——`split -b 95M -d -a 3 helloai-offline-core-0.2.1.tar.gz helloai-offline-core-0.2.1-part-`，切成 6 个 `part-00x` 逐个上传，用户 `./rejoin.sh 0.2.1` 拼回后校验。
+> 真要给断网环境发包：用 `rejoin.sh` 的切片方案——`split -b 95M -d -a 3 helloai-offline-core-0.2.2.tar.gz helloai-offline-core-0.2.2-part-`，逐个上传，用户 `./rejoin.sh 0.2.2` 拼回后校验。sandbox 包同理但切片数多得多。
 
 **文件名必须逐字一致**。`install.sh` 是这么拼的（第 60 行）：
 
@@ -500,28 +507,31 @@ Gitee **不支持同名附件覆盖上传**，会提示附件已存在。流程�
 "$REPO/releases/download/$REF/helloai-quickstart-${REF#v}.tar.gz"
 ```
 
-传成 `.zip`、传成 `helloai-quickstart-0.2.1-v2.tar.gz`，这条 URL 就 404，一键安装直接断。
+传成 `.zip`、传成 `helloai-quickstart-0.2.2-v2.tar.gz`，这条 URL 就 404，一键安装直接断。
 
 ### 9.4 发行版说明模板
 
 ```
-quickstart 0.2.1 —— 新增个人工作台、额度浮窗、菜单一级分组、登录落点可配置
+quickstart 0.2.2 —— Git 交付闭环（默认关闭）、Planner 草案暂存与方案选择、双域审核、多模态附件、任务级沙箱与 /workspace 按任务隔离、站内消息
 
 安装（需 Docker）：
-curl -fsSL https://gitee.com/undefined_404/helloai/raw/master/deploy/install.sh | HELLOAI_REF=v0.2.1 bash
+curl -fsSL https://gitee.com/undefined_404/helloai/raw/master/deploy/install.sh | HELLOAI_REF=v0.2.2 bash
 
 已装旧版本的机器（先 cd 进原安装目录，否则会装成第二个目录）：
-cd /opt/helloai && curl -fsSL https://gitee.com/undefined_404/helloai/raw/master/deploy/install.sh | HELLOAI_REF=v0.2.1 bash
-会自动停旧栈（数据卷保留）、同步 .env 里的镜像标签、就地升级到 0.2.1。
+cd /opt/helloai && curl -fsSL https://gitee.com/undefined_404/helloai/raw/master/deploy/install.sh | HELLOAI_REF=v0.2.2 bash
+会自动停旧栈（数据卷保留）、同步 .env 里的镜像标签、就地升级到 0.2.2。
 
 镜像（公开，匿名可拉）：
-crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai/app:0.2.1
-crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai/web:0.2.1
+crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai/app:0.2.2
+crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai/web:0.2.2
+
+沙箱（可选，--with-sandbox）：首次启动会拉取 helper/业务镜像，并从 python:3.12 本地构建执行者镜像（去 git）；
+Git 交付闭环需额外配置 sys_config 仓库白名单/凭证与 SANDBOX_VOLUME_ENABLED，详见包内 README。
 ```
 
 ### 9.5 源码包：什么都不用做
 
-发行版页面底部自动出现 `v0.2.1.zip` / `v0.2.1.tar.gz`，由 Gitee 按 tag 现场打包。
+发行版页面底部自动出现 `v0.2.2.zip` / `v0.2.2.tar.gz`，由 Gitee 按 tag 现场打包。
 
 - **不能上传，不能删除，不能提交**
 - 它跟 tag 走：tag 挪了，下次下载自然就是新的
@@ -535,9 +545,9 @@ crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai/web:0.2.1
 
 ```bash
 cd /tmp
-curl -fsSL -o qs.tar.gz "https://gitee.com/undefined_404/helloai/releases/download/v0.2.1/helloai-quickstart-0.2.1.tar.gz"
+curl -fsSL -o qs.tar.gz "https://gitee.com/undefined_404/helloai/releases/download/v0.2.2/helloai-quickstart-0.2.2.tar.gz"
 sha256sum qs.tar.gz
-# 与本地 dist/0.2.1/SHA256SUMS-0.2.1.txt 里那一行比对，必须一致
+# 与本地 dist/0.2.2/SHA256SUMS-0.2.2.txt 里那一行比对，必须一致
 tar tzf qs.tar.gz | head -3
 ```
 
@@ -545,7 +555,7 @@ tar tzf qs.tar.gz | head -3
 
 ```bash
 docker logout crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com   # 先退登录，模拟普通用户
-docker pull crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai/app:0.2.1
+docker pull crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai/app:0.2.2
 ```
 
 退登录后拉不动 = 仓库不是公开的，用户装到一半会 401。
@@ -557,7 +567,7 @@ docker pull crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai/ap
 ```bash
 cd /opt/helloai                     # ← 必须在安装目录内执行
 curl -fsSL https://gitee.com/undefined_404/helloai/raw/master/deploy/install.sh \
-  | HELLOAI_REF=v0.2.1 bash
+  | HELLOAI_REF=v0.2.2 bash
 ```
 
 `install.sh` 的落点是这么判的（第 50-58 行）：
@@ -573,7 +583,7 @@ curl -fsSL https://gitee.com/undefined_404/helloai/raw/master/deploy/install.sh 
 
 ```bash
 curl -fsSL https://gitee.com/undefined_404/helloai/raw/master/deploy/install.sh \
-  | HELLOAI_REF=v0.2.1 HELLOAI_INSTALL_DIR=/opt/helloai bash
+  | HELLOAI_REF=v0.2.2 HELLOAI_INSTALL_DIR=/opt/helloai bash
 ```
 
 **不需要先 `./stop.sh`**：0.2.1 起 `start.sh` 的 `check_port` 会识别"占 8080 的是自己这一栈"，自动 `compose down --remove-orphans`（不带 `-v`，四个数据卷保留）后继续。只有 0.2.0 及更早版本才需要手动先停。
@@ -581,9 +591,9 @@ curl -fsSL https://gitee.com/undefined_404/helloai/raw/master/deploy/install.sh 
 期望依次看到（注意第一条和后面两条**都以 `upgrade:` 开头**，靠括号内容区分）：
 
 ```
-[helloai] upgrade: 0.2.0 -> 0.2.1 (data volumes and .env secrets are kept)
-[helloai] upgrade: HELLOAI_APP_IMAGE .../app:0.2.0 -> .../app:0.2.1
-[helloai] upgrade: HELLOAI_WEB_IMAGE .../web:0.2.0 -> .../web:0.2.1
+[helloai] upgrade: 0.2.1 -> 0.2.2 (data volumes and .env secrets are kept)
+[helloai] upgrade: HELLOAI_APP_IMAGE .../app:0.2.1 -> .../app:0.2.2
+[helloai] upgrade: HELLOAI_WEB_IMAGE .../web:0.2.1 -> .../web:0.2.2
 [helloai] an existing HelloAI stack owns port 8080; stopping it to apply the upgrade (data volumes are kept)
 ```
 
@@ -639,7 +649,7 @@ docker compose exec -T postgres psql -U postgres -d helloai \
   -c "select version, success from flyway_schema_history order by installed_rank desc limit 6;"
 ```
 
-期望本次新增的最高版本（如 `145`）`success = t`。出现 `f` 就是迁移失败，去 `docker compose logs app | grep -i flyway` 看原因。
+期望本次新增的最高版本（V164）`success = t`，且 V146~V164 全部为 `t`。出现 `f` 就是迁移失败，去 `docker compose logs app | grep -i flyway` 看原因。
 
 > 数据库没有被"替换"，只是在原库上追加了几个迁移。`postgres_data` 卷里的旧数据原样保留。
 
@@ -655,7 +665,7 @@ docker compose exec -T postgres psql -U postgres -d helloai \
 | `unauthenticated` / `unauthorized` | 没 `docker login` | 见第 3 节 |
 | `denied: requested access to the resource is denied` | 推送仓库名与命名空间不符 | 核对 `--push` 前缀；必要时 `APP_REPO=` / `WEB_REPO=` 覆盖 |
 | 镜像构建成功但功能没生效 | 构建时刻早于文件修改 | 第 7.1 节进镜像查；确认工作区已冻结后重打 |
-| 包内 `.env.example` 是 `helloai-app:0.2.1` | `--bundle-only` 未带 `--push` 且无旧 `RELEASE` 可继承 | 补 `--push <reg>/<ns>` 重打（脚本已从旧 `RELEASE` 继承 `registry`，正常不会出现） |
+| 包内 `.env.example` 是 `helloai-app:0.2.2` | `--bundle-only` 未带 `--push` 且无旧 `RELEASE` 可继承 | 补 `--push <reg>/<ns>` 重打（脚本已从旧 `RELEASE` 继承 `registry`，正常不会出现） |
 | 用户装完还是旧版本 | ① `.env` 里镜像 tag 未更新（0.2.0 时代的老问题）；② **在安装目录内执行 install，包落进 `./helloai` 子目录，原目录一个字没动** | ② 先 `find <安装根> -maxdepth 3 -name RELEASE` 确认到底装到哪了；0.2.1 起 `install.sh` 已改为「当前目录有 `docker-compose.yml`+`start.sh` 就就地升级」，但旧版脚本仍会嵌套 |
 | `docker ps` 里容器是新起的，`IMAGE` 却还是旧 tag | compose 写死 `name: helloai-quickstart`，宿主机上两个安装目录 = 同一个 stack、同一批卷，**旧目录的 `./start.sh` 把容器顶回去了** | 同一宿主只保留一个安装目录；判断版本用 `docker compose config \| grep -E "image:.*helloai/(app\|web)"`，它只反映**当前目录**的解析结果 |
 | 端口 8080 被占直接退出 | 旧栈仍在跑 | 0.2.1 起自动 `down` 自家栈；非自家进程占用则改 `HELLOAI_HTTP_PORT` |
@@ -742,31 +752,31 @@ df -h /e | tail -1
 # 登录
 docker login --username=<用户名> crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com
 
-# 标准发版（构建 + 推送 + 打包）
+# 标准发版（构建 + 推送 + 打包，含 sandbox 离线包）
 cd /e/yhzx/1027/helloai/deploy/quickstart
-./build-release.sh --version 0.2.1 --push crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai --skip-sandbox
+./build-release.sh --version 0.2.2 --push crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai
 
 # 只重打包（改了 deploy/ 下的脚本或文档）
-./build-release.sh --version 0.2.1 --bundle-only
+./build-release.sh --version 0.2.2 --bundle-only
 
 # 复用已构建镜像，只补推送
-./build-release.sh --version 0.2.1 --no-build --push crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai --skip-sandbox
+./build-release.sh --version 0.2.2 --no-build --push crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai
 
 # 自检
-cd /e/yhzx/1027/helloai/dist/0.2.1 && sha256sum -c SHA256SUMS-0.2.1.txt
-docker image inspect --format 'local : {{.Id}}' helloai-app:0.2.1
-docker image inspect --format 'remote: {{index .RepoDigests 0}}' crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai/app:0.2.1
+cd /e/yhzx/1027/helloai/dist/0.2.2 && sha256sum -c SHA256SUMS-0.2.2.txt
+docker image inspect --format 'local : {{.Id}}' helloai-app:0.2.2
+docker image inspect --format 'remote: {{index .RepoDigests 0}}' crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai/app:0.2.2
 
 # 提交 + tag
 git status --porcelain -uall
 git commit -m "type(scope): 描述" -- <路径>
 git push origin master
-git tag -d v0.2.1 && git tag -a v0.2.1 -m "HelloAI v0.2.1" HEAD
-git push origin v0.2.1 -f
+git tag -d v0.2.2 && git tag -a v0.2.2 -m "HelloAI v0.2.2" HEAD
+git push origin v0.2.2 -f
 
 # 验证 tag 与源码包
-git ls-remote --tags origin | grep v0.2.1
-curl -fsSL -o /tmp/a.tgz "https://gitee.com/undefined_404/helloai/repository/archive/v0.2.1.tar.gz?t=$(date +%s)"
+git ls-remote --tags origin | grep v0.2.2
+curl -fsSL -o /tmp/a.tgz "https://gitee.com/undefined_404/helloai/repository/archive/v0.2.2.tar.gz?t=$(date +%s)"
 ```
 
 ---
@@ -799,6 +809,20 @@ curl -fsSL -o /tmp/a.tgz "https://gitee.com/undefined_404/helloai/repository/arc
 
 > 这次升级同时暴露了"在安装目录内执行 → 嵌套出 `helloai/helloai`"的问题，`install.sh` 已就地升级修好（对应 `1ae05e14`）。照本文 10.3 显式给 `HELLOAI_INSTALL_DIR` 或先 `cd` 都不会再遇到。
 
+## 附：0.2.2 的实测记录（2026-12-03，全量含 sandbox）
+
+| 项 | 值 |
+|---|---|
+| app 镜像 | `sha256:7d0b0bba…`，248,713,875 字节；jar 含 V146~V164（最高 `V164`，`V162`/`V163` 均在） |
+| web 镜像 | `sha256:fc922246…`，26,272,739 字节 |
+| quickstart 包 | 37,197 字节，`sha256 c307b83c49a8b0d402cf572b14bd297a16ec8b2608ecea199f1dda9e24f51836` |
+| core 归档 | 587,201,495 字节（560 MB），`sha256 4424ad44…` |
+| sandbox 归档 | 977,246,280 字节（932 MB），`sha256 8aebef6c…`；`manifest.json` 实测 7 个镜像齐全 |
+| IMAGES | 2,847 字节，各镜像 ID + digest |
+| SHA256SUMS | 4 项全部 `OK` |
+| ACR digest | app `7d0b0bba…`、web `fc922246…`，本地与远端逐字符一致 |
+| 包内检查 | `.env.example` 指向 ACR `:0.2.2`；含 `docker-compose.volume.yml` / `Dockerfile.python-nogit` / `build-sandbox-image.sh` / `pull-sandbox-images.sh`；`RELEASE` 为 `sandbox_bundled: yes` |
+
 ---
 
 ## 修订记录
@@ -806,4 +830,5 @@ curl -fsSL -o /tmp/a.tgz "https://gitee.com/undefined_404/helloai/repository/arc
 | 版本 | 改动 |
 |---|---|
 | 首版（`0d43b33b`） | 15 节全流程 |
+| 第 3 版（2026-12-03） | 按 0.2.2 全量发版复跑：bundle 文件 10 个（新增 `docker-compose.volume.yml` 与执行者镜像构建源）；自检迁移期望改 `V164`；尺寸改为实测（core 560 MB / sandbox 932 MB）；补 0.2.2 实测附录。 |
 | 第 2 版 | 对照真实脚本逐条核过，修 4 处会误导的错：<br>① §7.1 后端自检原写"在外层 fat jar 上直接 grep `SysPermission`"，实测 **0 命中**（业务类在 `BOOT-INF/lib/*.jar` 嵌套层）→ 改成剥一层再查 + `javap` 看字段；<br>② §10.4 原写"项目名取安装目录名"，与 §11 故障表自相矛盾 → 改为 `name: helloai-quickstart` 写死，并区分仓库里三份 compose 文件；<br>③ §12.1 原回滚只改 `.env`，会被 `sync_image_tags` 当场改回 → 改为"换回旧整包"与"两文件一起改"两方案（三种组合已实测）；<br>④ §10.3 期望输出把 `upgrade:` 写成 `upgrade detected:`，与实际不符 → 按真实文案改，并补"必须先 `cd` 到安装目录"的三种落点表。<br>另新增 §10.5（升级后查 Flyway）、故障表 3 行、附录 2 行。 |

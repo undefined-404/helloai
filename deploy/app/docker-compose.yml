@@ -78,6 +78,16 @@
 #                                #   host path above. Empty => unchanged behaviour.
 #                                #   Must ALSO be allowlisted (prefix allowlist => the root
 #                                #   alone covers every task subdirectory).
+#   HELLOAI_GIT_ENABLED          # optional, default false; turns on the git task chain
+#                                #   (clone / publish / audit). The repository allowlist and
+#                                #   remote token are NOT configured here: write them through
+#                                #   the admin settings page, which stores them in sys_config
+#                                #   (token AES-encrypted with HELLOAI_CREDENTIAL_AES_KEY_BASE64).
+#   SANDBOX_DEFAULT_IMAGE        # optional; default helloai/sandbox-python:3.12-nogit.
+#                                #   Build it once on the host with
+#                                #   deploy/sandbox/build-sandbox-image.sh (git removed, GT-8).
+#                                #   Point it at python:3.12 only as a temporary rollback while
+#                                #   the derived image is not yet available.
 #   App container visibility (GT-10): the app process must SEE the workspace directory at
 #     its host absolute path, otherwise a container-mode deploy cannot read the tree it
 #     hands to the sandbox server. That bind mount lives in a SEPARATE override file
@@ -491,6 +501,14 @@ services:
       SANDBOX_ENABLED: ${SANDBOX_ENABLED:-true}
       SANDBOX_URL: ${SANDBOX_URL:-http://opensandbox-server:8090}
       SANDBOX_API_KEY: ${OPEN_SANDBOX_API_KEY:?OPEN_SANDBOX_API_KEY is required}
+      # GT-8 (2026-11-29): executor sandbox image. Default is the git-less derived
+      #   image built by deploy/sandbox/build-sandbox-image.sh. Passed through so a
+      #   host without that image can pin python:3.12 as a temporary rollback.
+      SANDBOX_DEFAULT_IMAGE: ${SANDBOX_DEFAULT_IMAGE:-helloai/sandbox-python:3.12-nogit}
+      # GT-1: git task chain. OFF by default (fail-closed). Repository allowlist and
+      #   remote token are configured in the admin settings page (sys_config), not
+      #   here; this flag alone never grants access to any repository.
+      HELLOAI_GIT_ENABLED: ${HELLOAI_GIT_ENABLED:-false}
       # SL-10 (2026-11-13): /workspace volume. OFF by default: the container keeps
       #   the old layered writable layer and nothing changes. Turn it on to give the
       #   reviewer a container-level read-only view of the executor's workspace

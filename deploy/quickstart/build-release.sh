@@ -25,6 +25,7 @@
 #   helloai-quickstart-<ver>.tar.gz        the bundle itself, a few tens of KB
 #   helloai-offline-core-<ver>.tar.gz      app + web + 4 middleware images
 #   helloai-offline-sandbox-<ver>.tar.gz   optional: sandbox server + helpers + runtimes
+#                                          + the locally-built executor image (no git)
 #   IMAGES-<ver>.txt                       image list + image IDs + repo digests
 #   SHA256SUMS-<ver>.txt                   checksums for everything above
 #
@@ -140,13 +141,28 @@ fi
 #   a bundle reproducible even when the tag floats.
 CORE_MIDDLEWARE="pgvector/pgvector:0.8.0-pg16 redis:7.2.5-alpine rabbitmq:3.12.14-management-alpine minio/minio:latest"
 
+# The executor business image is NOT pullable from any registry: it is built
+#   locally from python:3.12 by deploy/sandbox/Dockerfile.python-nogit (GT-8,
+#   git removed from the sandbox). It is listed here so the offline archive ships
+#   it; the bundle also ships the Dockerfile + build script so an ONLINE user can
+#   build it on first --with-sandbox run (start.sh delegates to
+#   pull-sandbox-images.sh, which builds it when the base image is present).
+# maven is the acceptance machine image for spec-presets.java (GT-8): an
+#   acceptance command that invokes mvn is switched to this spec, and the sandbox
+#   server can only use images already present on the host daemon.
 SANDBOX_IMAGES="opensandbox/server:release-1.1.0
 sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/execd:v1.1.0
 sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/egress:v1.1.7
 python:3.12
-node:20-bookworm-slim"
+node:20-bookworm-slim
+maven:3.9-eclipse-temurin-17
+helloai/sandbox-python:3.12-nogit"
 
-BUNDLE_FILES="docker-compose.yml .env.example start.sh stop.sh start.ps1 stop.ps1 README.md rejoin.sh"
+BUNDLE_FILES="docker-compose.yml docker-compose.volume.yml .env.example start.sh stop.sh start.ps1 stop.ps1 README.md rejoin.sh"
+
+# Shipped from deploy/sandbox/ (not from this directory). start.sh's helper
+#   builds the executor image from Dockerfile.python-nogit when it is missing.
+SANDBOX_BUILD_FILES="Dockerfile.python-nogit build-sandbox-image.sh"
 
 # ---------------------------------------------------------------- helpers
 image_exists() { docker image inspect "$1" >/dev/null 2>&1; }
@@ -164,6 +180,9 @@ preflight() {
   local f
   for f in $BUNDLE_FILES; do
     [ -f "$QS_DIR/$f" ] || die "bundle file missing: $QS_DIR/$f"
+  done
+  for f in $SANDBOX_BUILD_FILES; do
+    [ -f "$ROOT/deploy/sandbox/$f" ] || die "sandbox build file missing: $ROOT/deploy/sandbox/$f"
   done
   [ -f "$ROOT/deploy/pull-sandbox-images.sh" ] || die "deploy/pull-sandbox-images.sh missing (the bundle must ship it)"
   docker buildx version >/dev/null 2>&1 || warn "buildx not available; falling back to the classic builder"
@@ -195,10 +214,16 @@ ensure_core_images() {
 }
 
 ensure_sandbox_images() {
-  log "verifying sandbox images on this host"
+  log "verifying sandbox images on this host (helper builds the executor image)"
   if ! bash "$ROOT/deploy/pull-sandbox-images.sh"; then
     die "sandbox images incomplete -- re-run deploy/pull-sandbox-images.sh, or use --skip-sandbox"
   fi
+  # The helper knows how to build the executor image; assert the full archive
+  #   list anyway so a helper gap cannot produce a silently incomplete tar.
+  local img
+  for img in $SANDBOX_IMAGES; do
+    image_exists "$img" || die "sandbox image missing after preparation: $img"
+  done
 }
 
 # ---------------------------------------------------------------- stage bundle
@@ -214,6 +239,10 @@ stage_bundle() {
   done
   # start.sh / start.ps1 look for this next to themselves first, then in deploy/.
   cp "$ROOT/deploy/pull-sandbox-images.sh" "$stage/pull-sandbox-images.sh"
+  # Executor-image source: pull-sandbox-images.sh builds it from these two.
+  for f in $SANDBOX_BUILD_FILES; do
+    cp "$ROOT/deploy/sandbox/$f" "$stage/$f"
+  done
 
   # Pin the two image lines to this release. sed rather than a full rewrite so
   #   the surrounding comments stay single-sourced with the repo copy.
@@ -254,7 +283,7 @@ save_sandbox() {
     return 0
   fi
   local out="$OUT/helloai-offline-sandbox-$VERSION.tar.gz"
-  log "saving sandbox images -> $(basename "$out") (python:3.12 alone is ~1 GB)"
+  log "saving sandbox images -> $(basename "$out") (python + maven are the ~1 GB-class layers)"
   # shellcheck disable=SC2086
   docker save $SANDBOX_IMAGES | gzip -1 > "$out"
   log "sandbox archive: $(du -h "$out" | cut -f1)"

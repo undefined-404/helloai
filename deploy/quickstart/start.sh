@@ -412,11 +412,13 @@ pull_core() {
 # ---------------------------------------------------------------- sandbox images
 # Delegates to pull-sandbox-images.sh (shipped next to this script in the release
 #   package). Do NOT go back to `dc --profile prewarm pull`:
-#   1) that covers only the two business images declared in the prewarm profile and
-#      silently skips the two HELPER images (execd / egress);
+#   1) that covers only the pullable business images declared in the prewarm
+#      profile and silently skips the two HELPER images (execd / egress);
 #   2) it never verifies that the image actually LANDED on the host daemon -- and
 #      the sandbox server resolves images by exact name through /var/run/docker.sock,
-#      so a missing one surfaces as a bare ~35s timeout with no cause.
+#      so a missing one surfaces as a bare ~35s timeout with no cause;
+#   3) the executor image (helloai/sandbox-python:3.12-nogit) is not pullable at
+#      all: the helper builds it locally from python:3.12.
 find_sandbox_helper() {
   local c
   for c in "$QS_DIR/pull-sandbox-images.sh" "$QS_DIR/../pull-sandbox-images.sh"; do
@@ -436,9 +438,10 @@ pull_sandbox_images() {
   local helper reason
   if ! helper="$(find_sandbox_helper)"; then
     die "pull-sandbox-images.sh not found (looked next to start.sh and in deploy/).
-  --with-sandbox needs it to guarantee that BOTH the helper images (execd/egress)
-  and the business images (python/node) exist on this host; the sandbox server
-  cannot pull them itself. Re-download the quickstart package."
+  --with-sandbox needs it to guarantee that the helper images (execd/egress),
+  the business images (python/node/maven) and the locally-built executor image
+  exist on this host; the sandbox server cannot pull them itself.
+  Re-download the quickstart package."
   fi
 
   # --offline / --no-pull: verify only, never fetch. Either way the user asked for
@@ -457,7 +460,7 @@ pull_sandbox_images() {
     return 0
   fi
 
-  log "preparing sandbox images (helper: execd/egress, business: python/node)"
+  log "preparing sandbox images (helper: execd/egress, business: python/node/maven, executor: local build)"
   if ! bash "$helper"; then
     die "sandbox image preparation failed -- see the guidance above.
   Nothing was broken: the core services are unaffected. Re-run without

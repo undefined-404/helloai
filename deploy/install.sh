@@ -5,10 +5,10 @@
 #   curl -fsSL https://gitee.com/undefined_404/helloai/raw/master/deploy/install.sh | bash
 #
 # What "one command" means here: the script fetches the quickstart bundle from
-# THIS repository (a source archive of a ref), extracts the 9 files it needs,
-# then hands over to start.sh. No separate tarball host, no extra image, no
-# `git clone` on the user's machine -- the repo is the distribution channel,
-# which is exactly how most OSS projects do it.
+# THIS repository (a source archive of a ref), copies the quickstart bundle it
+# contains, then hands over to start.sh. No separate tarball host, no extra
+# image, no `git clone` on the user's machine -- the repo is the distribution
+# channel, which is exactly how most OSS projects do it.
 #
 # WHY AN ARCHIVE AND NOT RAW FILE-BY-FILE FETCHES
 #   Raw fetching needs one request per file and silently succeeds on an HTML
@@ -17,7 +17,7 @@
 #
 # ARGUMENTS / ENV
 #   bash -s -- --with-sandbox        everything after `--` goes to start.sh
-#   HELLOAI_REF=v0.2.1               pin a tag instead of the moving branch
+#   HELLOAI_REF=v0.2.2               pin a tag instead of the moving branch
 #   HELLOAI_INSTALL_DIR=$HOME/hai    where to unpack (default ./helloai)
 #   HELLOAI_REPO=<url>               mirror / fork
 #
@@ -31,7 +31,7 @@ REPO="${HELLOAI_REPO:-https://gitee.com/undefined_404/helloai}"
 # Default to the branch on purpose: a tag is the right default for a RELEASE,
 # but older tags (v1.0.0) predate deploy/quickstart, so pointing at them would
 # download a tree that has no installer to run. Release tags that DO ship the
-# bundle are v0.2.0 and later -- pin them with HELLOAI_REF=v0.2.1.
+# bundle are v0.2.0 and later -- pin them with HELLOAI_REF=v0.2.2.
 REF="${HELLOAI_REF:-master}"
 
 # Where to lay the files down.
@@ -113,7 +113,7 @@ tar xzf "$TMP/src.tar.gz" -C "$TMP"
 START_FILE="$(find "$TMP" -maxdepth 4 -type f -name start.sh | sed -n '1p')"
 QS="$(dirname "${START_FILE:-/nonexistent}")"
 [ -n "$START_FILE" ] && [ -f "$QS/docker-compose.yml" ] || die "this ref ($REF) does not ship the quickstart bundle.
-    Pin a tag/release that contains it: HELLOAI_REF=v0.2.1"
+    Pin a tag/release that contains it: HELLOAI_REF=v0.2.2"
 
 # --- 4. Lay down the files ----------------------------------------------------
 mkdir -p "$TARGET"
@@ -138,6 +138,13 @@ fi
 #   source archive -> sibling of quickstart/ ($QS/../...)
 for cand in "$QS/pull-sandbox-images.sh" "$(dirname "$QS")/pull-sandbox-images.sh"; do
   [ -f "$cand" ] && { cp -f "$cand" "$TARGET/pull-sandbox-images.sh"; break; }
+done
+# The executor-image source (GT-8) lives in deploy/sandbox/ in the source-archive
+# form; the release asset already carries both files inside the bundle. Copy
+# them explicitly so a source-archive install can still build the executor image.
+for f in Dockerfile.python-nogit build-sandbox-image.sh; do
+  cand="$(dirname "$QS")/sandbox/$f"
+  [ -f "$cand" ] && cp -f "$cand" "$TARGET/$f"
 done
 
 # build-release.sh is a repo-side tool (builds images, docker-saves offline
