@@ -80,6 +80,35 @@ public class PlanDraftServiceImpl implements PlanDraftService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
+    public boolean removeByCode(Long taskId, String code) {
+        if (taskId == null || code == null || code.isBlank()) {
+            return false;
+        }
+        if (planDraftMapper.discardByCode(taskId, code) == 0) {
+            return false;
+        }
+        for (PlanDraftView view : listByTask(taskId)) {
+            List<String> deps = view.dependsOnCodes();
+            if (deps == null || deps.isEmpty() || !deps.contains(code)) {
+                continue;
+            }
+            Long id = planDraftMapper.findIdByCode(taskId, view.code());
+            if (id == null) {
+                continue;
+            }
+            PlanDraft d = planDraftMapper.selectById(id);
+            if (d == null) {
+                continue;
+            }
+            d.setDependsOnCodes(deps.stream().filter(c -> !code.equals(c)).toList());
+            planDraftMapper.updateById(d);
+        }
+        log.info("暂存区草案已删除: taskId={}, code={}", taskId, code);
+        return true;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
     public void applyDependencies(Long taskId, Map<String, List<String>> dependsOnCodes) {
         if (taskId == null || dependsOnCodes == null || dependsOnCodes.isEmpty()) {
             return;

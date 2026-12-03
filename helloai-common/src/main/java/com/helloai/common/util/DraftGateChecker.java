@@ -75,6 +75,20 @@ public final class DraftGateChecker {
     private static final java.util.regex.Pattern VAGUE_ACCEPTANCE_PATTERN = java.util.regex.Pattern.compile(
             "TBD|TODO|待补充|待完善|适当处理|酌情处理|视情况处理|根据情况处理|按需处理|"
                     + "考虑边界|考虑异常|做好异常|做好兼容|后续优化|后续完善");
+
+    /**
+     * 空话词前的否定语境（「全文无 TBD / 不得出现 TODO / 禁止待补充」）。
+     *
+     * <p>这类写法是<b>禁止性要求</b>，不是空话本身。窗口限定在同一分句内，且否定词后只允许
+     * 动词 / 连接词（出现 / 包含 / 使用…），避免「无发票提交时后续完善」这类语义无关的误豁免。</p>
+     */
+    private static final java.util.regex.Pattern VAGUE_NEGATION = java.util.regex.Pattern.compile(
+            "(无|不含|不出现|不包含|不得|禁止|严禁|杜绝|没有|不存在|排除|避免|勿|不要|零)"
+                    + "(任何|所有|出现|包含|含|使用|写|留|以|的|或|及|和|、|,|\\s)*$");
+
+    /** 分句边界：否定语境只在当前分句内生效。 */
+    private static final String CLAUSE_BOUNDARY = "，,。；;！!？?、\n";
+
     /**
      * 草案层级超过该 {@code task_archetype} 的上限（设计 §7 分档）。
      *
@@ -486,7 +500,7 @@ public final class DraftGateChecker {
                         "acceptance", "验收判据过短（acceptance=" + acceptance.length()
                                 + " 字符 < " + ACCEPTANCE_MIN_LENGTH + "）——空话型子任务", FIX_A));
             }
-            if (VAGUE_ACCEPTANCE_PATTERN.matcher(acceptance).find()) {
+            if (containsNonNegatedVague(acceptance)) {
                 findings.add(finding(GATE_QUALITY, G2_VAGUE_ACCEPTANCE, SEVERITY_WARN, d.ref(),
                         "acceptance", "验收含无具体动作的空话（TBD/适当处理/考虑边界等），请改写成可观察的判定动作与预期结果",
                         FIX_B));
@@ -501,6 +515,31 @@ public final class DraftGateChecker {
                         "acceptance", warn.hint(), FIX_B));
             }
         }
+    }
+
+    /**
+     * 是否存在**非否定语境**的空话词命中：逐个匹配，回看同一分句内是否是否定句式；
+     * 是则跳过该项，其余命中即视为空话。
+     */
+    private static boolean containsNonNegatedVague(String text) {
+        java.util.regex.Matcher matcher = VAGUE_ACCEPTANCE_PATTERN.matcher(text);
+        while (matcher.find()) {
+            int clauseStart = clauseStartBefore(text, matcher.start());
+            if (VAGUE_NEGATION.matcher(text.substring(clauseStart, matcher.start())).find()) {
+                continue;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private static int clauseStartBefore(String text, int before) {
+        for (int i = before - 1; i >= 0; i--) {
+            if (CLAUSE_BOUNDARY.indexOf(text.charAt(i)) >= 0) {
+                return i + 1;
+            }
+        }
+        return 0;
     }
 
     /**

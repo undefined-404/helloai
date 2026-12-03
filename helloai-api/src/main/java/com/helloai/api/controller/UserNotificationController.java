@@ -91,6 +91,12 @@ public class UserNotificationController {
         return R.ok();
     }
 
+    /** 全部删除（批量软归档当前归属人全部未归档消息；返回影响行数）。 */
+    @PostMapping("/archiveAll")
+    public R<Integer> archiveAll() {
+        return R.ok(notificationService.archiveAll(CurrentUser.userId()));
+    }
+
     /** 消息推送 SSE（登录可读）：帧体仅 notificationId，前端收到后重拉未读 / 列表。 */
     @GetMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter stream(HttpServletResponse response) {

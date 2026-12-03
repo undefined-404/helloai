@@ -134,6 +134,11 @@ public class PlanDraftRoundServiceImpl implements PlanDraftRoundService {
         d.setContract(draft.isContract() == null ? 0 : draft.isContract());
         d.setRequiredSkills(draft.requiredSkills() == null ? List.of() : draft.requiredSkills());
         d.setConstraints(draft.constraints());
+        d.setConstraintRefs(draft.constraintRefs() == null || draft.constraintRefs().isEmpty()
+                ? List.of()
+                : draft.constraintRefs().stream()
+                        .map(r -> new com.helloai.core.task.entity.ConstraintRef(r.kind(), r.ref(), r.scope()))
+                        .toList());
         d.setUncertainties(draft.uncertainties() == null ? List.of() : draft.uncertainties());
         d.setContext(draft.context());
         d.setDependsOnCodes(List.of());

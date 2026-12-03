@@ -16,6 +16,81 @@ import static org.assertj.core.api.Assertions.assertThat;
 @DisplayName("外部执行者规划过滤（GT-9）")
 class PlannerExternalDraftFilterTest {
 
+    @Test
+    @DisplayName("★外部-only：前序已创建文件的「终检 / 幂等复核」续拆是冗余子任务，必须剔除（GT-9 探针 3 条回归）")
+    void dropsRedundantFollowUpVerificationOfEarlierCreatedFile() {
+        PlanDraftItem write = item("新增 gt9-preflight-probe.txt 并提交推送",
+                "写文件后执行 git add、git commit、git push 到执行者分支", null);
+        write.setFileScopeNode(scope(List.of("gt9-preflight-probe.txt"), List.of()));
+
+        PlanDraftItem charCheck = item("探针文件编码与「恰好一行」终检，必要时以同一条提交修正",
+                "若检查不通过则以 --amend 修正同一条提交，再 git push 到执行者分支", List.of(1));
+        charCheck.setFileScopeNode(scope(List.of(), List.of("gt9-preflight-probe.txt")));
+
+        PlanDraftItem remoteCheck = item("执行者分支远端同源确认与幂等复核（反目标防线）",
+                "若远端不一致则重新推送同一条提交；执行者自行完成 git 操作与 push", List.of(1, 2));
+        remoteCheck.setFileScopeNode(scope(List.of(), List.of("gt9-preflight-probe.txt")));
+
+        List<PlanDraftItem> out = PlannerDecomposeAsyncServiceImpl.filterExternalExecutorDrafts(
+                new ArrayList<>(List.of(write, charCheck, remoteCheck)), true);
+
+        assertThat(out).hasSize(1);
+        assertThat(out.get(0).getTitle()).contains("新增");
+    }
+
+    @Test
+    @DisplayName("★外部-only：无 fileScope 的「变更集纯净性核验」仍须剔除（GT-9 第 6 轮回归）")
+    void dropsPurityReviewWithoutFileScope() {
+        PlanDraftItem write = item("新增 gt9-preflight-probe.txt 并提交推送到执行者分支",
+                "写文件后执行 git add、git commit、git push 到执行者分支", null);
+        write.setFileScopeNode(scope(List.of("gt9-preflight-probe.txt"), List.of()));
+
+        PlanDraftItem purity = item("变更集纯净性核验与多余 diff 的必要回退",
+                "若发现多余 diff 则回退后重新 commit 并重新 git push origin HEAD 到执行者分支", List.of(1));
+
+        List<PlanDraftItem> out = PlannerDecomposeAsyncServiceImpl.filterExternalExecutorDrafts(
+                new ArrayList<>(List.of(write, purity)), true);
+
+        assertThat(out).hasSize(1);
+        assertThat(out.get(0).getTitle()).contains("新增");
+    }
+
+    @Test
+    @DisplayName("外部-only：修改前序文件但属于新增交付（非复核语义 / 带新 create）⇒ 保留")
+    void keepsNonVerificationFollowUpTouchingEarlierFile() {
+        PlanDraftItem write = item("新增 config.yml", "写文件并 push", null);
+        write.setFileScopeNode(scope(List.of("config.yml"), List.of()));
+
+        PlanDraftItem feature = item("在 config.yml 增加超时配置项",
+                "修改配置后执行 git add、git commit、git push", List.of(1));
+        feature.setFileScopeNode(scope(List.of(), List.of("config.yml")));
+
+        PlanDraftItem newDeliverable = item("复核结果落盘并新增 report.md",
+                "写报告后执行 git add、git commit、git push", List.of(1));
+        newDeliverable.setFileScopeNode(scope(List.of("report.md"), List.of("config.yml")));
+
+        List<PlanDraftItem> out = PlannerDecomposeAsyncServiceImpl.filterExternalExecutorDrafts(
+                new ArrayList<>(List.of(write, feature, newDeliverable)), true);
+
+        assertThat(out).hasSize(3);
+    }
+
+    private static com.fasterxml.jackson.databind.JsonNode scope(List<String> create, List<String> modify) {
+        var factory = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance;
+        var node = factory.objectNode();
+        if (!create.isEmpty()) {
+            var array = factory.arrayNode();
+            create.forEach(array::add);
+            node.set("create", array);
+        }
+        if (!modify.isEmpty()) {
+            var array = factory.arrayNode();
+            modify.forEach(array::add);
+            node.set("modify", array);
+        }
+        return node;
+    }
+
     private static PlanDraftItem item(String title, String content, List<Integer> deps) {
         PlanDraftItem d = new PlanDraftItem();
         d.setTitle(title);
@@ -70,7 +145,42 @@ class PlannerExternalDraftFilterTest {
     }
 
     @Test
-    @DisplayName("GT-8 守卫：正向写入 /workspace/repo 改写；负向「不要写」保持原样")
+    @DisplayName("交付动作判据：否定式与被动提及不算，肯定动作才算")
+    void gitDeliveryPredicateSanity() {
+        assertThat(item("勘察 x", "只读勘察", null).getTitle().startsWith("勘察")).isTrue();
+        assertThat(PlannerDecomposeAsyncServiceImpl.hasAffirmativeGitDelivery("只读勘察")).isFalse();
+        assertThat(PlannerDecomposeAsyncServiceImpl.hasAffirmativeGitDelivery("写文件并 push")).isTrue();
+        assertThat(PlannerDecomposeAsyncServiceImpl.hasAffirmativeGitDelivery(
+                "只读核验已推送分支；不执行 add / commit / push，不补提交")).isFalse();
+    }
+
+    @Test
+    @DisplayName("★外部-only：只读核验草案里出现否定式 commit/push，不算自包含交付，必须剔除（GT-9 探针回归）")
+    void dropsReadOnlyPurityReviewWithNegatedGitVerbs() {
+        PlanDraftItem write = item("新增 gt9-preflight-probe.txt 并提交推送到执行者分支",
+                "写文件后执行 git add、git commit、git push 到执行者分支", null);
+        PlanDraftItem purity = item("变更集纯净性核验：仅一个新增文件",
+                "只读核验已推送分支；不执行 add / commit / push，不补提交，不 checkout",
+                List.of(1));
+
+        List<PlanDraftItem> out = PlannerDecomposeAsyncServiceImpl.filterExternalExecutorDrafts(
+                new ArrayList<>(List.of(write, purity)), true);
+
+        assertThat(out).hasSize(1);
+        assertThat(out.get(0).getTitle()).contains("新增");
+    }
+
+    @Test
+    @DisplayName("外部-only：否定分句之后仍有肯定提交动作 ⇒ 保留（否定与肯定混写）")
+    void keepsDraftWithAffirmativeDeliveryAfterNegatedHints() {
+        PlanDraftItem mixed = item("新增探针并提交",
+                "不要创建任务分支；不得 merge；执行者自行 git add / commit，并 push 到执行者分支", null);
+
+        assertThat(PlannerDecomposeAsyncServiceImpl.filterExternalExecutorDrafts(
+                new ArrayList<>(List.of(mixed)), true)).hasSize(1);
+    }
+
+    @Test
     void rewritesPositivePlatformPathButKeepsNegativeHint() {
         String positive = "在 /workspace/repo 新增 gt8-probe.txt，并执行 test -f gt8-probe.txt。";
         String negative = "不要写 /workspace/repo；只在 workDir 内操作。";

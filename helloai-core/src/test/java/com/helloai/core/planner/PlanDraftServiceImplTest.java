@@ -27,7 +27,10 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -151,5 +154,43 @@ class PlanDraftServiceImplTest {
                 null, null, null, null))
                 .isInstanceOf(BizException.class)
                 .hasMessageContaining("草案未通过门禁");
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    //  `SP-16` 单条删除（批内减法）
+    // ══════════════════════════════════════════════════════════════
+
+    @Test
+    @DisplayName("SP-16 removeByCode：作废成功并清理其余草案对它的依赖引用")
+    void shouldDiscardAndStripDependency() {
+        when(planDraftMapper.discardByCode(TASK_ID, "202611100001")).thenReturn(1);
+        when(planDraftMapper.findMaxActiveRound(TASK_ID)).thenReturn(2);
+        when(planDraftMapper.listActiveIdsByRound(TASK_ID, 2)).thenReturn(List.of(2L));
+        PlanDraft dependent = row(2L, "202611100002", 2);
+        when(planDraftMapper.selectBatchIds(List.of(2L))).thenReturn(List.of(dependent));
+        when(planDraftMapper.findIdByCode(TASK_ID, "202611100002")).thenReturn(2L);
+        when(planDraftMapper.selectById(2L)).thenReturn(dependent);
+
+        assertThat(service.removeByCode(TASK_ID, "202611100001")).isTrue();
+
+        assertThat(dependent.getDependsOnCodes()).isEmpty();
+        verify(planDraftMapper).updateById(dependent);
+    }
+
+    @Test
+    @DisplayName("SP-16 removeByCode：无 ACTIVE 行（已确认/已删）⇒ false，不清理依赖")
+    void shouldReturnFalseWhenNothingDiscarded() {
+        when(planDraftMapper.discardByCode(TASK_ID, "202611100009")).thenReturn(0);
+
+        assertThat(service.removeByCode(TASK_ID, "202611100009")).isFalse();
+
+        verify(planDraftMapper, never()).updateById(any(PlanDraft.class));
+    }
+
+    @Test
+    @DisplayName("SP-16 removeByCode：参数缺失直接 false")
+    void shouldReturnFalseForBlankParams() {
+        assertThat(service.removeByCode(null, "202611100001")).isFalse();
+        assertThat(service.removeByCode(TASK_ID, " ")).isFalse();
     }
 }

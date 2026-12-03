@@ -41,6 +41,18 @@ export const subTaskApi = {
   regenerateDraftByCode(taskId: LongId, code: string) {
     return request.post<any, SubTask>(paths.tasks.regenerateDraftByCode(taskId, code))
   },
+  // SP-16 草案评审人工收尾：删除单条草案（批内减法，其余草案保持 ACTIVE）
+  deleteDraftByCode(taskId: LongId, code: string) {
+    return request.delete<any, { code: string; title?: string; acceptanceHint?: string; remainingDrafts: number }>(
+      paths.tasks.deleteDraftByCode(taskId, code)
+    )
+  },
+  // SP-16 重新自检当前草案批：只跑规则闸并回写 findings，不推任务态、不调语义门模型
+  recheckPlanDrafts(taskId: LongId) {
+    return request.post<any, { passed: boolean; blockingCount: number; findingsCount: number }>(
+      paths.tasks.recheckPlanDrafts(taskId)
+    )
+  },
   // M4.5: 快速派发单建（QuickDispatchDialog 逐项调用）
   create(data: CreateSubTaskPayload) {
     return request.post<any, SubTask>(paths.subTasks.create, data)

@@ -42,4 +42,13 @@ public interface NotificationService extends IService<UserNotification> {
 
     /** 软归档（归属校验 + 幂等）。 */
     void archive(Long receiverId, Long notificationId);
+
+    /**
+     * 全部删除（批量软归档当前归属人全部未归档消息）。
+     *
+     * <p>只按 {@code receiverId} 过滤，不受列表的类型筛选影响；归属未识别（null）时 fail-close。
+     *
+     * @return 实际归档的行数；无消息时为 0
+     */
+    int archiveAll(Long receiverId);
 }

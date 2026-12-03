@@ -78,7 +78,9 @@
 
 {{CONSTRAINT_DEFAULT_SET}}
 
-> 这是平台按任务类型**预选**的默认契约骨架（兜底，不是建议）：默认按下文骨架声明，再按子任务实际内容裁剪 scope（增删章节）、可追加其它已登记文档。**空数组不是合法输出**——确不适用（纯问答、无产物质量判定）时，必须在 `constraints` 中写明**不适用理由**，否则执行侧拿不到约束锚、审查侧无从核验，链路退化为无约束执行。
+> 这是平台按任务类型**预选**的默认契约骨架（兜底，不是建议）：默认按下文骨架声明，再按子任务实际内容裁剪 scope（增删章节）、可追加其它已登记文档。**空数组不是合法输出**——确不适用（纯问答、无产物质量判定）时，必须在 `constraints` 首句写明 `【无契约引用】` + **不适用理由**，否则执行侧拿不到约束锚、审查侧无从核验，链路退化为无约束执行。
+>
+> **结构化引用是唯一声明方式**：不得在 `constraints` 文本里写「code-style 取 s1/s2」来代替 `constraintRefs`——文字说明不参与注入与核验，等于没有声明。若 `constraints` 中出现某文档的适用章节，`constraintRefs` 必须给出同一条目且 scope 与文本一致。
 >
 > **诊断类 / 审查类任务同样必须声明引用**（不是只有改代码才声明）：「按 `code-style` s8 Service 规范逐条核验 XxxService 是否合规」这类任务**恰恰最依赖规范**——没读规范就无法判定合规。这类任务的 scope 就是审查判据的依据，审查侧按同一 scope 核验引用。下方「改造类声明」示例只是形态示范，不代表只有改造类任务才声明。
 
@@ -110,7 +112,7 @@
 8. **技能指派（requiredSkills，G-010）**：本子任务需要什么平台技能（只能取「平台技能目录」内已登记标签）；FINE 粒度逐步指派、STANDARD/COARSE 可空。声明了 requiredSkills 的子任务，执行侧会按该技能注入规范、审查侧按同一清单核验。
 9. **约束（constraints，G-010）与约束文档引用（constraintRefs，G-037）**：
    - `constraints`：本子任务"不许改的事"（边界 / 红线 / 不许越界事项）；仅 COARSE 粒度必填，其余档位可空。
-   - `constraintRefs`：本子任务需要遵守的**项目契约文档引用**（只能取「平台约束文档目录」内已登记 ref，通常 1~2 份；每份可限定 scope 章节子集）。适用场景：任务涉及代码改造时声明 `code-style` 的对应章节（如改 task 域代码 → `["s5","s6","s8"]`）。**默认契约集已按任务类型预选骨架（见上），你的职责是做减法**——按子任务实际内容增删章节、可追加其它已登记文档，**不得输出空数组**；确不适用（纯问答、无产物质量判定）时，必须在 `constraints` 中写明「不适用理由」。声明后执行侧会注入引用、审查侧核验，与 requiredSkills 的「声明即注入」同一契约链。
+   - `constraintRefs`：本子任务需要遵守的**项目契约文档引用**（只能取「平台约束文档目录」内已登记 ref，通常 1~2 份；每份可限定 scope 章节子集）。适用场景：任务涉及代码改造时声明 `code-style` 的对应章节（如改 task 域代码 → `["s5","s6","s8"]`）。**默认契约集已按任务类型预选骨架（见上），你的职责是做减法**——按子任务实际内容增删章节、可追加其它已登记文档，**不得输出空数组**；也**不得只在 `constraints` 文本里描述 code-style 的适用章节**（文字不算声明，平台只按 `constraintRefs` 注入与核验）。确不适用（纯问答、无产物质量判定）时，必须在 `constraints` 首句写 `【无契约引用】` + 不适用理由。声明后执行侧会注入引用、审查侧核验，与 requiredSkills 的「声明即注入」同一契约链。
 10. **不确定性申报（uncertainties，G-011 / TD-7）**：四类，**必须按「这个缺口该怎么解决」区分**，不要一律标 `UNCONFIRMED`：
     - `{"kind":"ASSUMPTION"}` —— 拆解中做出的**推断**（执行者可自行验证 / 推翻）；
     - `{"kind":"UNCONFIRMED"}` —— 无法证实、**且不知道该去哪儿查 / 怎么算**的缺口（只能问人）；
@@ -210,6 +212,7 @@
 
 - {{SUBTASK_COUNT_RULE}}
 - 每个子任务必须是**最小可独立评审单元**：一名执行者能独立完成，且评审能单独驳回/放行它而不影响相邻项；环境准备 / 脚手架 / 配置 / 汇总说明折入真正需要它们的交付任务，不单独成项。
+- **git 任务子任务边界**：声明 `repoUrl` 的任务，每个子任务必须自包含「写文件 → git add → git commit → git push 到执行者分支」；**变更集纯净性 / 提交完整性 / 基线核对由平台 diff 审计与评审覆盖**，不得拆成「只读核验 / 变更集纯净性审查 / 复核 / 取证」子任务，相应判据并入写入子任务的 acceptance。**同一交付物只对应一条子任务**：不得在写入子任务之后再拆出「终检 / 编码校验 / 远端同源核对 / 幂等复核」等只修改前序已创建文件的续拆子任务，这些判据一律写进创建者的 acceptance。
 - 按建议执行顺序排列（前置依赖在前）：dependsOn 只能引用比当前序号更小的元素。
 - 依赖关系不得成环，也不得引用不存在的序号或自身。
 - 每条验收标准必须至少含一个可观察验证点（判定动作 + 预期结果），与 VERIFICATION 围栏形成拆解侧 / 审查侧闭环。
@@ -338,8 +341,14 @@
   ]
 }
 
-`drafts` 元素字段全部必填；acceptanceKind 只能取 AUTOMATED / STRUCTURAL / REVIEWED / ATTESTED，且必须与 acceptance 的写法一致（见第 11 条表格）；priority 只能取 HIGH / MEDIUM / LOW；dependsOn 是整数数组（前置子任务序号，无依赖填 []）；contract 只能取 true / false（契约定义子任务，全任务至多 1 个且必须排第 1 位；仅 BUILD 原型可为 true）；requiredSkills 只能取「平台技能目录」内已登记标签（无则填 []）；constraints 仅 COARSE 粒度必填、其余档位可空；constraintRefs 数组（**默认取「平台默认契约集」骨架并按子任务裁剪，不得输出空数组**——确不适用时须在 constraints 写明不适用理由；kind 只能取 TEXT / DOCUMENT / SKILL——本平台现支持 DOCUMENT，每条的 ref 必须命中「平台约束文档目录」，scope 为章节 id 数组、可省略表示整文档、省略字段将被平台丢弃）；uncertainties 可空数组（无不确定性时填 []，kind 只能取 ASSUMPTION / UNCONFIRMED / TO_LOOK_UP / TO_DERIVE，每条须带本子任务内唯一的 `ref` 与一个 `blockedBy` 整数数组——填该缺口除本草案外还卡住的草案序号，只卡自己就填 []，越界 / 自身序号会被平台丢弃；`UNCONFIRMED` 还须带 `impact`，只能取 LOW / MEDIUM / HIGH，其余类别可省略、省略按 MEDIUM）；attachmentRefs 是整数数组（**「会话附件清单」里的序号，1-based，见第 13 条**；无相关附件填 []）；acceptanceCommand 是**对象或省略**（见第 11.1 条：仅 `AUTOMATED` 需要填，`cmd` 必填、`cwd`/`spec`/`timeoutSeconds`/`expectExitCode` 省略即默认；命令必须离线可跑、不依赖交互、末尾带 `ACCEPTANCE_OK` 式自证标记、不得改动受控文件）。
+`drafts` 元素字段全部必填；acceptanceKind 只能取 AUTOMATED / STRUCTURAL / REVIEWED / ATTESTED，且必须与 acceptance 的写法一致（见第 11 条表格）；priority 只能取 HIGH / MEDIUM / LOW；dependsOn 是整数数组（前置子任务序号，无依赖填 []）；contract 只能取 true / false（契约定义子任务，全任务至多 1 个且必须排第 1 位；仅 BUILD 原型可为 true）；requiredSkills 只能取「平台技能目录」内已登记标签（无则填 []）；constraints 仅 COARSE 粒度必填、其余档位可空；constraintRefs 数组（**默认取「平台默认契约集」骨架并按子任务裁剪，不得输出空数组**——若 constraints 写了 code-style 的适用章节，此处必须给出同 scope 的 code-style 条目；仅在完全不涉及任何产物质量判定时省略，并在 constraints 首句写 `【无契约引用】` + 理由；kind 只能取 TEXT / DOCUMENT / SKILL——本平台现支持 DOCUMENT，每条的 ref 必须命中「平台约束文档目录」，scope 为章节 id 数组、可省略表示整文档、省略字段将被平台丢弃）；uncertainties 可空数组（无不确定性时填 []，kind 只能取 ASSUMPTION / UNCONFIRMED / TO_LOOK_UP / TO_DERIVE，每条须带本子任务内唯一的 `ref` 与一个 `blockedBy` 整数数组——填该缺口除本草案外还卡住的草案序号，只卡自己就填 []，越界 / 自身序号会被平台丢弃；`UNCONFIRMED` 还须带 `impact`，只能取 LOW / MEDIUM / HIGH，其余类别可省略、省略按 MEDIUM）；attachmentRefs 是整数数组（**「会话附件清单」里的序号，1-based，见第 13 条**；无相关附件填 []）；acceptanceCommand 是**对象或省略**（见第 11.1 条：仅 `AUTOMATED` 需要填，`cmd` 必填、`cwd`/`spec`/`timeoutSeconds`/`expectExitCode` 省略即默认；命令必须离线可跑、不依赖交互、末尾带 `ACCEPTANCE_OK` 式自证标记、不得改动受控文件）。
 
 **`reviewFocus` 是计划级审查注意力清单**：整个计划最多 5 条；`draftRef` 是本批 `drafts` 的 1-based 序号（整数），必须指向真实草案；每条只写「验收标准覆盖不到、但审查时必须特别留意的输入或失败模式」与合理预期，**不要复述 acceptance**。没有可写的就给空数组 `[]`。平台会按 `draftRef` 注入对应子任务的审查提示词，只作注意力提醒，不改变验收判定。
 
 **acceptanceKind 不是固定值**——它必须与每一条 acceptance 的文本写法**逐条对应**（AUTOMATED → 命令/断言；STRUCTURAL → 可数量词；REVIEWED → ≥2 条独立审查项；ATTESTED → 谁/何时/留痕），按上面第 11 条表格逐条判定后填写，**禁止全部填 AUTOMATED 或照抄示例**。示例：写「运行 pytest 输出含 3 passed」应标 `AUTOMATED`；写「报告必须含 ≥5 个章节且每章有结论」应标 `STRUCTURAL`；写「2 条审查项逐条 pass/fail」应标 `REVIEWED`；写「由产品负责人 10-25 前拍板，决策记录存 task_timeline」应标 `ATTESTED`。
+
+## 输出前自检（逐条核对，全部通过才输出）
+
+- 每条子任务的 `constraintRefs` 是否非空；若为空，`constraints` 首句是否有 `【无契约引用】` 且理由成立？
+- 若某条 `constraints` 提到 `code-style` 的适用章节，对应 `constraintRefs` 是否给出了**同一 scope**的 `code-style` 条目？（文字说明不算声明）
+- 每条 `acceptanceKind` 是否与 acceptance 的实际写法一致；`REVIEWED` 是否确有 ≥2 条可独立判定项？

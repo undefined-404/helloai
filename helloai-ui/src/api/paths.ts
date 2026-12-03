@@ -45,7 +45,11 @@ export const paths = {
     draftDeriveSession: (taskId: string | number, code: string) =>
       `/tasks/draftDeriveSession/${enc(taskId)}/${enc(code)}`,
     regenerateDraftByCode: (taskId: string | number, code: string) =>
-      `/tasks/regenerateDraftByCode/${enc(taskId)}/${enc(code)}`
+      `/tasks/regenerateDraftByCode/${enc(taskId)}/${enc(code)}`,
+    // SP-16 草案评审人工收尾：单条删除（批内减法）/ 整批重新自检（只跑规则闸）
+    deleteDraftByCode: (taskId: string | number, code: string) =>
+      `/tasks/deleteDraftByCode/${enc(taskId)}/${enc(code)}`,
+    recheckPlanDrafts: (taskId: string | number) => `/tasks/recheckPlanDrafts/${enc(taskId)}`
   },
   planDrafts: {
     // AD-5a-3：暂存区草案列表（草案 id 空间与 sub_task 分离；空列表时调用方回落旧接口）
@@ -283,6 +287,7 @@ export const paths = {
     markRead: (id: string | number) => `/user-notification/markRead/${enc(id)}`,
     markAllRead: '/user-notification/markAllRead',
     archive: (id: string | number) => `/user-notification/archive/${enc(id)}`,
+    archiveAll: '/user-notification/archiveAll',
     stream: '/user-notification/stream'
   },
   // 置顶公告（MSG-6，设计 §3.9）：published/seen/unreadCount 登录可读;

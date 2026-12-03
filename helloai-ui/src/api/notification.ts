@@ -60,5 +60,9 @@ export const notificationApi = {
   },
   archive(id: string | number) {
     return request.post(paths.notification.archive(id))
+  },
+  /** 全部删除（批量软归档当前用户全部未归档消息，不受列表类型筛选影响；返回影响行数）。 */
+  archiveAll(): Promise<number> {
+    return request.post<any, number>(paths.notification.archiveAll)
   }
 }

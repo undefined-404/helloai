@@ -10,14 +10,24 @@
     <template #header>
       <div class="nd-head">
         <span class="nd-title">站内消息</span>
-        <el-button
-          type="primary"
-          link
-          :disabled="store.unreadCount === 0"
-          @click="onMarkAllRead"
-        >
-          全部已读
-        </el-button>
+        <div class="nd-head-actions">
+          <el-button
+            type="primary"
+            link
+            :disabled="store.unreadCount === 0"
+            @click="onMarkAllRead"
+          >
+            全部已读
+          </el-button>
+          <el-button
+            type="danger"
+            link
+            :disabled="store.total === 0 && !store.typeFilter"
+            @click="onArchiveAll"
+          >
+            全部删除
+          </el-button>
+        </div>
       </div>
     </template>
 
@@ -86,7 +96,7 @@
           <button
             class="nd-archive"
             type="button"
-            title="归档"
+            title="删除"
             @click.stop="onArchive(row.id)"
           >
             <el-icon :size="14">
@@ -115,6 +125,7 @@
 <script setup lang="ts">
 import { useRouter } from 'vue-router'
 import { Close, Refresh } from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { useNotificationStore } from '@/stores/notification'
 import type { NotificationRow } from '@/api/notification'
 
@@ -180,6 +191,24 @@ async function onMarkAllRead() {
   await store.markAllRead()
 }
 
+async function onArchiveAll() {
+  try {
+    await ElMessageBox.confirm(
+      '将删除你的全部站内消息（不受当前类型筛选影响），删除后不可恢复。是否继续？',
+      '全部删除',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  const count = await store.archiveAll()
+  if (count > 0) {
+    ElMessage.success(`已删除 ${count} 条消息`)
+  } else {
+    ElMessage.info('暂无消息可删除')
+  }
+}
+
 function onFilterChange(value: string) {
   store.setTypeFilter(value)
 }
@@ -196,6 +225,11 @@ function onFilterChange(value: string) {
   font-size: 15px;
   font-weight: 700;
   color: var(--ha-ink, #1A2233);
+}
+.nd-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 .nd-toolbar {
   display: flex;

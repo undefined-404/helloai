@@ -122,6 +122,34 @@ class DraftGateCheckerTest {
     }
 
     @Test
+    @DisplayName("门 2：否定语境「全文无 TBD / 禁止出现 TODO」不误报空话 warn（真机 202612030001 回归）")
+    void shouldNotWarnNegatedVagueAcceptance() {
+        DraftGateChecker.Result result = DraftGateChecker.check(List.of(
+                draft(603L, "接口契约文档",
+                        "(1) 每接口写全六要素，全文无 TBD、待定 占位；"
+                                + "(2) 六表给出字段名与主键，audit_logs 禁止出现 TODO 占位",
+                        "REVIEWED", null)));
+
+        assertThat(result.hasBlocking()).isFalse();
+        assertThat(result.warnings().stream()
+                .noneMatch(f -> DraftGateChecker.G2_VAGUE_ACCEPTANCE.equals(f.ruleId()))).isTrue();
+    }
+
+    @Test
+    @DisplayName("门 2：非否定语境仍报空话 warn（如遇 TODO 占位 / 按需处理）")
+    void shouldStillWarnUnnegatedVague() {
+        DraftGateChecker.Result todo = DraftGateChecker.check(List.of(
+                draft(604L, "接口实现代码文件", "提交时如遇 TODO 占位需补充说明", null, null)));
+        DraftGateChecker.Result vague = DraftGateChecker.check(List.of(
+                draft(605L, "接口实现代码文件", "交付后按需处理兼容性", null, null)));
+
+        assertThat(todo.warnings()).anySatisfy(f ->
+                assertThat(f.ruleId()).isEqualTo(DraftGateChecker.G2_VAGUE_ACCEPTANCE));
+        assertThat(vague.warnings()).anySatisfy(f ->
+                assertThat(f.ruleId()).isEqualTo(DraftGateChecker.G2_VAGUE_ACCEPTANCE));
+    }
+
+    @Test
     @DisplayName("门 2：acceptance 低于 10 字符 → G2_LEN_MIN 阻断，证据含实际长度与阈值")
     void shouldBlockTooShortAcceptance() {
         DraftGateChecker.Result result = DraftGateChecker.check(List.of(

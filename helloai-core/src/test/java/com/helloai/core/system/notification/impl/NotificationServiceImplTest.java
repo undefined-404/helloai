@@ -290,6 +290,24 @@ class NotificationServiceImplTest {
     }
 
     @Test
+    @DisplayName("archiveAll 归属未识别（receiverId=null）：fail-close，返回 0 不更新")
+    void archiveAllFailsCloseWhenReceiverNull() {
+        assertThat(service.archiveAll(null)).isZero();
+
+        verifyNoInteractions(mapper);
+    }
+
+    @Test
+    @DisplayName("archiveAll 批量软归档：按 receiver 过滤并返回影响行数")
+    void archiveAllArchivesOwnRows() {
+        when(mapper.update(any(), any())).thenReturn(3);
+
+        assertThat(service.archiveAll(9L)).isEqualTo(3);
+
+        verify(mapper).update(any(), any());
+    }
+
+    @Test
     @DisplayName("纯函数 bucketWindow：同窗口同键、跨窗口异键")
     void bucketWindowFoldsByHour() {
         long base = 3_600_000L * 100;

@@ -695,6 +695,14 @@
                     >
                       重生成
                     </el-dropdown-item>
+                    <!-- SP-16 批内减法：删除后有阻断项时改点「重新自检」复核，不必整批重拆 -->
+                    <el-dropdown-item
+                      v-if="auth.hasPermission('subtask:edit')"
+                      command="delete"
+                      divided
+                    >
+                      删除
+                    </el-dropdown-item>
                   </el-dropdown-menu>
                 </template>
               </el-dropdown>
@@ -740,6 +748,16 @@
             @click="visible = false"
           >
             取消
+          </el-button>
+          <!-- SP-16 重新自检：人工删改草案后只跑规则闸复核，不触发语义门模型调用 -->
+          <el-button
+            v-auth="'task:plan'"
+            size="small"
+            :loading="rechecking"
+            :disabled="!drafts.length || rechecking"
+            @click="handleRecheck"
+          >
+            重新自检
           </el-button>
           <el-button
             v-auth="'task:reject-plan'"
@@ -1044,6 +1062,9 @@ const emptyText = ref('未找到待审阅草案（可能为异常残留），建
 // 单条草案派生（拆出去）/ 重生成进行中（按草案 code 记录，防止并发触发同一草案）
 const derivingId = ref<string | null>(null)
 const regeneratingId = ref<string | null>(null)
+// SP-16 单条删除进行中（按草案 code 记录）/ 重新自检进行中
+const deletingId = ref<string | null>(null)
+const rechecking = ref(false)
 
 const POLL_INTERVAL_MS = 3000
 const MAX_WAIT_MS = 5 * 60 * 1000
@@ -1751,15 +1772,64 @@ async function handleRegenerate(row: SubTask) {
   finally { regeneratingId.value = null }
 }
 
-// 行级忙碌态：派生/重生成进行中时「更多」按钮显示 loading（下拉已关闭，靠它给反馈）
+// 行级忙碌态：派生/重生成/删除进行中时「更多」按钮显示 loading（下拉已关闭，靠它给反馈）
 function rowBusy(row: SubTask): boolean {
   const k = draftKey(row)
-  return derivingId.value === k || regeneratingId.value === k
+  return derivingId.value === k || regeneratingId.value === k || deletingId.value === k
+}
+
+// --- SP-16 单条删除（批内减法）：作废该位置并清理其余草案对它的依赖 ---
+// 删除后其余草案保持待确认，可点「重新自检」只跑规则闸复核，不必整批重拆。
+async function handleDelete(row: SubTask) {
+  if (deletingId.value) { ElMessage.warning('已有草案在删除中，请稍候'); return }
+  if (!row.draftCode || !props.task) {
+    ElMessage.error('草案缺少位置编号，请刷新后重试')
+    return
+  }
+  if (drafts.value.length <= 1) {
+    ElMessage.warning('不能删除唯一草案；如需全部重拆请用「拒绝并重拆」')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `将从本方案中删除「${row.title}」，其余草案保持待确认。删除后会提示剩余条数，建议点「重新自检」确认方案仍可通过门禁。是否继续？`,
+      '删除草案',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
+    )
+  } catch { return }
+  deletingId.value = draftKey(row)
+  try {
+    const res = await subTaskApi.deleteDraftByCode(props.task.id, row.draftCode)
+    // 依赖清理在服务端完成，本地重拉才能拿到其余草案最新的 dependsOnCodes
+    await pollOnce()
+    ElMessage.success(`已删除该草案，剩余 ${res.remainingDrafts} 条；建议点「重新自检」复核方案`)
+  } catch { /* 拦截器已弹错 */ }
+  finally { deletingId.value = null }
+}
+
+// --- SP-16 重新自检：只跑规则闸并回写 findings，不推任务态、不触发语义门模型调用 ---
+async function handleRecheck() {
+  if (!props.task || !drafts.value.length || rechecking.value) return
+  rechecking.value = true
+  try {
+    const res = await subTaskApi.recheckPlanDrafts(props.task.id)
+    // findings 已回写暂存区，重拉行内「自检明细」
+    await pollOnce()
+    if (!res.passed) {
+      ElMessage.warning(`自检发现 ${res.blockingCount} 条阻断项，请展开对应行查看「自检明细」并修订`)
+    } else if (res.findingsCount > 0) {
+      ElMessage.success(`自检通过（${res.findingsCount} 条告警，无阻断项）`)
+    } else {
+      ElMessage.success('自检通过，未发现阻断或告警项')
+    }
+  } catch { /* 拦截器已弹错 */ }
+  finally { rechecking.value = false }
 }
 
 function handleOpCommand(cmd: string, row: SubTask) {
   if (cmd === 'derive') handleDerive(row)
   else if (cmd === 'regenerate') handleRegenerate(row)
+  else if (cmd === 'delete') handleDelete(row)
 }
 </script>
 

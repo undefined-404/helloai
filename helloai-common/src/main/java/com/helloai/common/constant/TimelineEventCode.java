@@ -168,6 +168,7 @@ public enum TimelineEventCode {
     TASK_PLAN_APPROACH_UNSELECTED("task_plan_approach_unselected", "方案未选定", "需求包含候选方案但 selectedApproach 缺失/未命中（记审计；拆解侧按 UNCONFIRMED 处理）"),
     TASK_PLAN_DRAFT_FIELD_MISSING("task_plan_draft_field_missing", "拆解草案缺字段", "草案子项缺必需字段（审计先于抛出，可回溯字段与原始输出）"),
     TASK_PLAN_DRAFT_DERIVED("task_plan_draft_derived", "草案已派生", "单条草案派生为独立任务 Y 并触发 Y 的拆解（ADR-008 §5，payload 带 derivedTaskId）"),
+    TASK_PLAN_DRAFT_REMOVED("task_plan_draft_removed", "草案已删除", "人工从草案评审删除单条草案（SP-16，非整批作废；payload 带 code/title/remainingDrafts）"),
     TASK_PLAN_DRAFT_REGENERATED("task_plan_draft_regenerated", "草案已重生成", "单条草案已同粒度重生成四要素（TD-9，title/id/dependsOn 不变量）"),
     TASK_PLAN_FAILED("task_plan_failed", "拆解失败", "任务拆解失败"),
     TASK_PLAN_CONTRACT_SLOT_NORMALIZED("task_plan_contract_slot_normalized", "契约位归一", "模型声明了多条契约定义草案，按拓扑序保留一条、其余降级（任务契约是单值资源）"),

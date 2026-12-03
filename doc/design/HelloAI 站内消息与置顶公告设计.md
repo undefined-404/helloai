@@ -5,7 +5,7 @@
 > - **含**：① 站内**事件消息**的对象模型与幂等契约；② 各业务模块推送消息的**单一出口接口**（`NotificationService`）；③ 需人工处置 / 异步完成节点的**埋点清单**；④ **置顶公告**（管理员可编辑、带版本与编辑历史、按版本判已读）；⑤ 前端呈现位（顶栏铃铛 + 消息中心 + 公告条 + 工作台红框位）；⑥ 多副本（k3s / 集群）下的重复推送防线。
 > - **不含**：站外渠道（邮件 / 短信 / IM webhook 外发）、消息订阅偏好（逐类开关）、移动端推送、@提及与私信、消息内直接操作（审批按钮走原业务接口）、跨租户隔离。
 > **差距锚点**：`MSG-x`（差距表 §0 编号口径表）;差距项 `G-035`（差距表 §1 矩阵已建条;`G-033`/`G-034` 已占用，`G-035` 为本次登记水位）
-> **最后更新**：2026-11-16（第八次：§3.10 规格与代码对齐（公告条闸门拆两套 / 开关读取口径）+ `seen` 上报入参硬化，见文末「修订记录」第八次条目;前次同日第七次：铃铛点击改为开合切换（停靠/悬浮同口径）;同日第六次：复核二轮修复（未读数标量类型 / 迁移历史时区 / 开关口径）;同日第四次：外部审查修复批 A1/A3 + B1~B6;2026-11-15 同日二次裁定：反转 `MSG-6` 暂缓、新增 §3.10 平台开关;首次更新为对当前代码逐条复核后订正;初版 2026-11-12，口径来自四轮调研分析）
+> **最后更新**：2026-12-03（第九次：消息抽屉新增「全部删除」，批量软归档端点 `POST /user-notification/archiveAll`，见文末「修订记录」第九次条目;前次 2026-11-16 第八次：§3.10 规格与代码对齐（公告条闸门拆两套 / 开关读取口径）+ `seen` 上报入参硬化;同日第七次：铃铛点击改为开合切换（停靠/悬浮同口径）;同日第六次：复核二轮修复（未读数标量类型 / 迁移历史时区 / 开关口径）;同日第四次：外部审查修复批 A1/A3 + B1~B6;2026-11-15 同日二次裁定：反转 `MSG-6` 暂缓、新增 §3.10 平台开关;首次更新为对当前代码逐条复核后订正;初版 2026-11-12，口径来自四轮调研分析）
 > **优先级裁定（2026-11-15，用户;同日二次裁定）**：**首批事件消息 + 置顶公告一并交付**（`MSG-1`~`MSG-6` + `MSG-8` 核心验证），`MSG-7` 扩展覆盖列后续阶段。外部 AI Agent「完成任务提交」的提醒**纳入第一期**（§3.5 A5，主通道）。**消息与公告均受平台配置开关控制，默认关闭，只有启用后才在工作台可见**（§3.10）。
 > 〔2026-11-15 二次裁定反转〕原首次裁定「置顶公告（`MSG-6`）条件性暂缓」已被用户反转——公告纳入本次交付，§3.7 设计据此实现。原暂缓口径保留于文末「修订记录」首次条目。
 
@@ -225,7 +225,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uk_user_notification_dedupe
 - **对既有 best-effort 纪律的偏离点要说准**：`SubTaskNotificationServiceImpl` 的类注释是全局 best-effort——「全部投递口失败只 warn/error、绝不向上抛」（[SubTaskNotificationServiceImpl.java:34-35](file:///E:/yhzx/1027/helloai/helloai-core/src/main/java/com/helloai/core/task/service/impl/SubTaskNotificationServiceImpl.java#L34-L35)）。这条纪律对**机器通道**成立。人侧新链只在「映射表命中且写库异常」时保留同一降级（`NORMAL` 级失败不阻断业务），但 **`URGENT` 级（B1 死信 / B3 长等待）写失败必须 error 级留痕并计入对账**，不得只 warn 而过。
 - **`agent_inbox` 那条链保持原样**，本设计不迁移它、不让它走新出口（它是机器通道，语义与文案模板都不同）。
 - **SSE 在 `AFTER_COMMIT` 发**，避免推了一个已回滚的消息。帧体只放 `notificationId`。
-- **前端两处**：① 顶栏**铃铛 + 未读数** + 消息抽屉（列表 / 全部已读 / 按类型筛选 / 点击跳深链）；② 用户红框指的位置——工作台右侧信息栏页签行右端（[Workbench.vue:542-565](file:///E:/yhzx/1027/helloai/helloai-ui/src/views/workbench/Workbench.vue#L542-L565) 的 `.wb-panel-head`，其 `.wb-panel-ops` 刷新/更多下拉已被注释但样式保留）作为**站内消息的最小入口**；全局铃铛挂 [MainLayout.vue:139-151](file:///E:/yhzx/1027/helloai/helloai-ui/src/layouts/MainLayout.vue#L139-L151) 外层，与 `QuotaFloatWidget` 同级。两处呈现同一份数据，不做两份状态。
+- **前端两处**：① 顶栏**铃铛 + 未读数** + 消息抽屉（列表 / 全部已读 / 全部删除 / 按类型筛选 / 点击跳深链）；② 用户红框指的位置——工作台右侧信息栏页签行右端（[Workbench.vue:542-565](file:///E:/yhzx/1027/helloai/helloai-ui/src/views/workbench/Workbench.vue#L542-L565) 的 `.wb-panel-head`，其 `.wb-panel-ops` 刷新/更多下拉已被注释但样式保留）作为**站内消息的最小入口**；全局铃铛挂 [MainLayout.vue:139-151](file:///E:/yhzx/1027/helloai/helloai-ui/src/layouts/MainLayout.vue#L139-L151) 外层，与 `QuotaFloatWidget` 同级。两处呈现同一份数据，不做两份状态。
 - **置顶公告条**：页面顶部固定条（可折叠，折叠状态按用户记住），有未读新版本时展开并计入铃铛角标。
 - **〔2026-11-16 铃铛交互修订〕** 工作台铃铛与悬浮铃铛**二选一**，默认停靠工作台（`bellMode='docked'`）：
   - 从工作台铃铛**拖出** → 切换为悬浮（`floating`），工作台原位留虚线占位坑（`.wb-dock-ghost`），悬浮铃铛出现在原坑位并跟手移动；拖出后位置落 `localStorage`（`ha.notification.bellPos`）。
@@ -331,6 +331,7 @@ CREATE TABLE IF NOT EXISTS announcement_seen (
 | POST | `/user-notification/markRead/{id}` | 登录且是本行收件人 | 置 `is_read` + `read_at` |
 | POST | `/user-notification/markAllRead` | 登录 | 只影响当前收件人 |
 | POST | `/user-notification/archive/{id}` | 登录且是本行收件人 | 软归档 |
+| POST | `/user-notification/archiveAll` | 登录 | 批量软归档**当前收件人全部未归档消息**（不受列表 `type` 筛选影响），返回影响行数 |
 | GET | `/user-notification/stream` | 登录 | SSE 信令帧（`notificationId`），与 `WorkbenchEventHub` 同款骨架 |
 | GET | `/user-notification/features` | 登录即可读 | 返回 `{notificationEnabled, announcementEnabled}` 两开关态，供前端闸门（§3.10） |
 | GET | `/announcement/published` | 登录即可读 | 当前置顶公告 + 我的 `seen_version` |
@@ -338,7 +339,7 @@ CREATE TABLE IF NOT EXISTS announcement_seen (
 | GET/POST/PUT | `/announcement/*` | `notice:view` / `notice:edit` | 草稿、发布（`version+1` + 写 revision）、归档、历史列表 |
 | GET | `/announcement/schemaHistory` | `notice:view` | 只读辅助视图，取 `flyway_schema_history` |
 
-> **登录可读端点登记（CODE_STYLE §43）**：以下读取端点**登录即可访问、无动作级权限码**，越权由接口层按归属过滤挡住、不依赖前端隐藏——`/user-notification/{pageByReceiver,unreadCount,stream,features}`（按 `receiver_id` = 当前登录用户过滤;`features` 只返回两开关态）、`/announcement/published`（全体登录用户读当前置顶 + 自己的 `seen_version`）、`/announcement/seen/{id}`（只写自己的已读位）。**写入/管理端点**仍走动作码：公告草稿/发布/归档/历史 = `notice:edit` / `notice:view`;消息 `markRead` / `markAllRead` / `archive` 限本行收件人（接口层校验 `receiver_id`）。**开关 OFF 时上述读取端点一律返回空**（`unreadCount=0`、列表空、`published` 空;§3.10）。
+> **登录可读端点登记（CODE_STYLE §43）**：以下读取端点**登录即可访问、无动作级权限码**，越权由接口层按归属过滤挡住、不依赖前端隐藏——`/user-notification/{pageByReceiver,unreadCount,stream,features}`（按 `receiver_id` = 当前登录用户过滤;`features` 只返回两开关态）、`/announcement/published`（全体登录用户读当前置顶 + 自己的 `seen_version`）、`/announcement/seen/{id}`（只写自己的已读位）。**写入/管理端点**仍走动作码：公告草稿/发布/归档/历史 = `notice:edit` / `notice:view`;消息 `markRead` / `markAllRead` / `archive` / `archiveAll` 限本行收件人（接口层校验 `receiver_id`）。**开关 OFF 时上述读取端点一律返回空**（`unreadCount=0`、列表空、`published` 空;§3.10）。
 
 **分阶段**（`MSG-1`~`MSG-8`，号段于差距表 §0 同日登记；依赖为硬约束，按序做）
 
@@ -535,3 +536,17 @@ CREATE TABLE IF NOT EXISTS announcement_seen (
 **验证**：定向 `AnnouncementServiceImplTest` 13 例全绿（新增「脏 id / 超大版本钳制 / 负版本」3 例）；`vue-tsc --noEmit` 0 错误；全量 `ci-gate --no-clean` 见同日 `LOG-20261116` 条目。
 
 **未变**：`MSG-1`~`MSG-6`、`MSG-8` 状态不变（已完成）；`MSG-7` 暂缓。
+
+### 2026-12-03（第九次）— 消息抽屉新增「全部删除」
+
+**触发**：用户反馈「现在有一个全部已读，但是只能自己一个个点 X 删除掉，建议再增加一个全部删除的按钮」。
+
+**改动**：
+
+1. **新增批量软归档端点** `POST /user-notification/archiveAll`（§3.9 表）：按 `receiver_id` = 当前登录用户过滤，置 `is_archived=1`，返回影响行数；归属未识别（`receiverId=null`）时 fail-close 返回 0。语义与单条 `archive` 一致，是**软归档**（可留痕），不是物理删除；**不受列表 `type` 筛选影响**（用户点「全部删除」预期是清空收件箱，而非只清当前筛选类）。
+2. **前端抽屉**（`NotificationDrawer.vue`）：头部「全部已读」旁新增「全部删除」（danger link），点击弹确认框并明示「不受当前类型筛选影响、删除后不可恢复」；成功后清空列表 / 总数 / 未读并回到第 1 页，提示「已删除 N 条消息」，无消息时提示「暂无消息可删除」。单条 X 的 tooltip 由「归档」改为「删除」，与按钮口径一致。
+3. **状态层**：`notificationApi.archiveAll()`、store `archiveAll()`（仅影响数 > 0 时清空本地视图）、`paths.ts` 路径登记。
+
+**测试**（`NotificationServiceImplTest`）：+2 例锁「归属 null fail-close 返回 0 不查库」与「正常路径按 receiver 过滤并返回影响行数」。
+
+**未变**：`MSG-7` 暂缓；消息表结构不变（复用既有 `is_archived`，无迁移）。

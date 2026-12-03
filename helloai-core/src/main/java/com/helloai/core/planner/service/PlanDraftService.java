@@ -23,6 +23,14 @@ public interface PlanDraftService {
     /** 按 code 取当前 ACTIVE 行（不存在返回 null）。 */
     PlanDraftView getByCode(Long taskId, String code);
 
+    /**
+     * 删除单条草案（{@code SP-16}）：置 {@code DISCARDED + deleted=1}，并清理其余 ACTIVE 草案
+     * 对该 code 的依赖引用。
+     *
+     * @return {@code false} = 该 code 不存在 ACTIVE 行（已确认 / 已作废 / 非本任务）
+     */
+    boolean removeByCode(Long taskId, String code);
+
     /** 落库后回写依赖（code 数组）。 */
     void applyDependencies(Long taskId, Map<String, List<String>> dependsOnCodes);
 

@@ -155,6 +155,18 @@ export const useNotificationStore = defineStore('notification', () => {
     }
   }
 
+  /** 全部删除：后端按归属人批量软归档（不受列表类型筛选影响），返回影响行数。 */
+  async function archiveAll(): Promise<number> {
+    const count = await notificationApi.archiveAll()
+    if (count > 0) {
+      rows.value = []
+      total.value = 0
+      unreadCount.value = 0
+      page.value = 1
+    }
+    return count
+  }
+
   function openDrawer() {
     drawerOpen.value = true
     void loadList(true)
@@ -259,6 +271,7 @@ export const useNotificationStore = defineStore('notification', () => {
     markRead,
     markAllRead,
     archive,
+    archiveAll,
     openDrawer,
     closeDrawer,
     setTypeFilter,

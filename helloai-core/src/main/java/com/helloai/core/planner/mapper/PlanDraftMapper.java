@@ -113,6 +113,20 @@ public interface PlanDraftMapper extends BaseMapper<PlanDraft> {
     int discardActiveByTaskId(@Param("taskId") Long taskId);
 
     /**
+     * 作废单条 {@code ACTIVE} 草案（草案评审人工删除）。
+     *
+     * <p><b>为什么同时 `deleted = 1`</b>：见 {@link #discardActiveByTaskId}——
+     * `uk_plan_draft_code` 是 {@code (task_id, code) WHERE deleted = 0} 的部分索引，
+     * 只改 {@code node_state} 不软删会占住 code，后续重拆同码插入撞唯一索引。</p>
+     *
+     * @return 命中行数（0 = 该位置不存在 ACTIVE 行，属正常）
+     */
+    @Update("UPDATE task_plan_draft SET node_state = 'DISCARDED', deleted = 1, "
+            + "update_time = CURRENT_TIMESTAMP "
+            + "WHERE task_id = #{taskId} AND code = #{code} AND node_state = 'ACTIVE' AND deleted = 0")
+    int discardByCode(@Param("taskId") Long taskId, @Param("code") String code);
+
+    /**
      * 作废**某一次操作事件**写入的行（`TD-16e-2` 残缺批次清理）。
      *
      * <p><b>与 {@link #discardActiveByTaskId} 的区别</b>：那个按任务清「当前所有 ACTIVE」，

@@ -71,8 +71,14 @@ public class SemanticContractGate {
     static final int EVIDENCE_QUOTE_LIMIT = 60;
     static final int EVIDENCE_REASON_LIMIT = 120;
 
-    /** 单次判定的等待上限（秒）：底层请求无法强杀，超时窗口外到达的结果直接丢弃。 */
-    static final int TIMEOUT_SECONDS = 30;
+    /**
+     * 单次判定的等待上限（秒）：底层请求无法强杀，超时窗口外到达的结果直接丢弃。
+     *
+     * <p>取 90s 而非 30s：2026-12-03 真机实测，20 对完整材料在 DeepSeek 上生成 3751 字判定
+     * 需 45.8s——30s 窗口在每次确认都会过期，G4 恒降级为 warn「未执行」，等于路径不生效。
+     * 90s 仍是有界等待，并给模型波动留约 2 倍余量。</p>
+     */
+    static final int TIMEOUT_SECONDS = 90;
 
     private final SemanticJudgePort semanticJudgePort;
     private final ObjectMapper objectMapper;

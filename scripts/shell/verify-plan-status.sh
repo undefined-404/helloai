@@ -41,7 +41,6 @@ FILES=(
   "HelloAI 任务约束类型化试点实施计划（2026-11-23）.md"
   "HelloAI 拆解并发 fencing 实施计划（2026-11-26）.md"
   "HelloAI superpowers 规划链借鉴落地实施计划（2026-12-02）.md"
-  "HelloAI 对话链路收敛实施计划（2026-12-02）.md"
 )
 
 # Windows 的 Store 存根 `python3` 存在但不可用（rc≠0、无输出），先验证再采用。

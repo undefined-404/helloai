@@ -47,6 +47,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -145,6 +146,9 @@ class PlannerAnalysisServiceTest {
      */
     private final AtomicReference<String> semanticReply = new AtomicReference<>("{\"conflicts\":[]}");
 
+    /** 语义门调用计数（`SP-16` 重新自检不得触发语义门）。 */
+    private final AtomicInteger semanticCalls = new AtomicInteger();
+
     private SemanticContractGate semanticContractGate;
 
     private PlannerAnalysisService plannerAnalysisService;
@@ -165,7 +169,9 @@ class PlannerAnalysisServiceTest {
                 new SubTaskGateFindingsStore(subTaskService), taskTimelineService,
                 plannerDecomposeProperties);
         semanticReply.set("{\"conflicts\":[]}");
+        semanticCalls.set(0);
         SemanticJudgePort semanticJudgePort = (agentId, systemPrompt, userPrompt) -> {
+            semanticCalls.incrementAndGet();
             String reply = semanticReply.get();
             if (reply == null) {
                 throw new BizException("未配置可用的平台级或 Agent 级 API Key: agentId=" + agentId);
@@ -1022,6 +1028,122 @@ class PlannerAnalysisServiceTest {
         when(plannerDecomposeAsyncService.regenerateStaged(TASK_ID, "202611080003")).thenReturn(regenerated);
 
         assertThat(plannerAnalysisService.regenerateDraftByCode(TASK_ID, "202611080003")).isSameAs(regenerated);
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    //  `SP-16` 草案评审人工收尾：单条删除 + 整批重新自检
+    // ══════════════════════════════════════════════════════════════
+
+    @Test
+    @DisplayName("SP-16 deleteDraftByCode：非待确认状态 ⇒ 400，不删")
+    void shouldRejectDeleteWhenTaskNotAwaitingConfirm() {
+        when(taskService.getView(TASK_ID)).thenReturn(taskView(TaskStatus.IN_PROGRESS, null));
+
+        assertThatThrownBy(() -> plannerAnalysisService.deleteDraftByCode(TASK_ID, "202611080003"))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("只有草案待确认状态");
+        verify(planDraftService, never()).removeByCode(anyLong(), anyString());
+    }
+
+    @Test
+    @DisplayName("SP-16 deleteDraftByCode：code 不存在 ⇒ 400")
+    void shouldRejectDeleteWhenDraftMissing() {
+        when(taskService.getView(TASK_ID)).thenReturn(awaitingConfirmTask());
+        when(planDraftService.getByCode(TASK_ID, "202611080099")).thenReturn(null);
+
+        assertThatThrownBy(() -> plannerAnalysisService.deleteDraftByCode(TASK_ID, "202611080099"))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("草案不存在或已确认");
+    }
+
+    @Test
+    @DisplayName("SP-16 deleteDraftByCode：唯一草案 ⇒ 400（整批作废走 reject）")
+    void shouldRejectDeleteOfLastDraft() {
+        when(taskService.getView(TASK_ID)).thenReturn(awaitingConfirmTask());
+        when(planDraftService.getByCode(TASK_ID, "202611080003")).thenReturn(stagedView(9L, "202611080003"));
+        when(planDraftService.listByTask(TASK_ID)).thenReturn(List.of(stagedView(9L, "202611080003")));
+
+        assertThatThrownBy(() -> plannerAnalysisService.deleteDraftByCode(TASK_ID, "202611080003"))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("不能删除唯一草案");
+        verify(planDraftService, never()).removeByCode(anyLong(), anyString());
+    }
+
+    @Test
+    @DisplayName("SP-16 deleteDraftByCode：已派生草案 ⇒ 400（须先取消派生任务）")
+    void shouldRejectDeleteOfDerivedDraft() {
+        when(taskService.getView(TASK_ID)).thenReturn(awaitingConfirmTask());
+        when(planDraftService.getByCode(TASK_ID, "202611080003")).thenReturn(stagedView(9L, "202611080003"));
+        when(planDraftService.listByTask(TASK_ID)).thenReturn(List.of(
+                stagedView(9L, "202611080003"), stagedView(10L, "202611080004")));
+        when(taskDerivationService.findActivePlanDerivation(TASK_ID, "202611080003"))
+                .thenReturn(taskView(TaskStatus.IN_PROGRESS, null));
+
+        assertThatThrownBy(() -> plannerAnalysisService.deleteDraftByCode(TASK_ID, "202611080003"))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("已派生为任务");
+        verify(planDraftService, never()).removeByCode(anyLong(), anyString());
+    }
+
+    @Test
+    @DisplayName("SP-16 deleteDraftByCode：删非唯一草案 ⇒ 作废 + 返回剩余条数 + 时间线记 task_plan_draft_removed")
+    void shouldDeleteDraftAndRecordTimeline() {
+        when(taskService.getView(TASK_ID)).thenReturn(awaitingConfirmTask());
+        when(planDraftService.getByCode(TASK_ID, "202611080003")).thenReturn(stagedView(9L, "202611080003"));
+        when(planDraftService.listByTask(TASK_ID)).thenReturn(List.of(
+                stagedView(9L, "202611080003"), stagedView(10L, "202611080004")));
+        when(taskDerivationService.findActivePlanDerivation(TASK_ID, "202611080003")).thenReturn(null);
+        when(planDraftService.removeByCode(TASK_ID, "202611080003")).thenReturn(true);
+
+        Map<String, Object> result = plannerAnalysisService.deleteDraftByCode(TASK_ID, "202611080003");
+
+        assertThat(result).containsEntry("code", "202611080003")
+                .containsEntry("remainingDrafts", 1);
+        verify(planDraftService).removeByCode(TASK_ID, "202611080003");
+        verify(taskTimelineService).recordEvent(eq(TASK_ID), isNull(),
+                eq("task_plan_draft_removed"), eq(AgentRole.PLANNER), isNull(), anyMap());
+    }
+
+    @Test
+    @DisplayName("SP-16 recheckPlanDrafts：无草案 ⇒ 400")
+    void shouldRejectRecheckWithoutDrafts() {
+        when(taskService.getView(TASK_ID)).thenReturn(awaitingConfirmTask());
+        when(planDraftService.listByTask(TASK_ID)).thenReturn(List.of());
+
+        assertThatThrownBy(() -> plannerAnalysisService.recheckPlanDrafts(TASK_ID))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("没有待自检的草案");
+    }
+
+    @Test
+    @DisplayName("SP-16 recheckPlanDrafts：只跑规则闸并回写 findings，不触发语义门模型调用")
+    void shouldRecheckRulesWithoutSemanticGate() {
+        when(taskService.getView(TASK_ID)).thenReturn(awaitingConfirmTask());
+        when(planDraftService.listByTask(TASK_ID)).thenReturn(List.of(stagedView(9L, "202611080003")));
+
+        Map<String, Object> result = plannerAnalysisService.recheckPlanDrafts(TASK_ID);
+
+        assertThat(result).containsEntry("passed", true);
+        verify(planDraftFindingsStore).persist(eq(TASK_ID), anyList(), any());
+        assertThat(semanticCalls.get()).isZero();
+    }
+
+    @Test
+    @DisplayName("SP-16 recheckPlanDrafts：存在阻断项 ⇒ passed=false 且 findings 照常回写")
+    void shouldReportBlockingOnRecheck() {
+        when(taskService.getView(TASK_ID)).thenReturn(awaitingConfirmTask());
+        com.helloai.core.planner.port.PlanDraftView bad =
+                new com.helloai.core.planner.port.PlanDraftView(9L, TASK_ID, "202611080003", 1, 1,
+                        "暂存区草案9", "内容描述", "交付物完整清单", "太短",
+                        null, null, 0, List.of(), null, List.of(), List.of(), null, null);
+        when(planDraftService.listByTask(TASK_ID)).thenReturn(List.of(bad));
+
+        Map<String, Object> result = plannerAnalysisService.recheckPlanDrafts(TASK_ID);
+
+        assertThat(result).containsEntry("passed", false);
+        assertThat((Integer) result.get("blockingCount")).isGreaterThanOrEqualTo(1);
+        verify(planDraftFindingsStore).persist(eq(TASK_ID), anyList(), any());
+        assertThat(semanticCalls.get()).isZero();
     }
 
 }

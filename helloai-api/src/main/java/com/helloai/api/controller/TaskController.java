@@ -291,6 +291,35 @@ public class TaskController {
         return R.ok(updated);
     }
 
+    /**
+     * 删除单条草案（`SP-16` 人工收尾）：作废该位置并清理其余草案对它的依赖引用。
+     *
+     * <p>与整批「拒绝并重拆」不同，这是批内减法：其余草案保持 ACTIVE，删完后可再调
+     * {@link #recheckPlanDrafts} 重新自检。已派生草案、唯一草案、非待确认态一律 400。</p>
+     */
+    @SaCheckPermission("subtask:edit")
+    @DeleteMapping("/deleteDraftByCode/{taskId}/{code}")
+    public R<Map<String, Object>> deleteDraftByCode(@PathVariable("taskId") Long taskId,
+                                                    @PathVariable("code") String code) {
+        Map<String, Object> result = plannerAnalysisService.deleteDraftByCode(taskId, code);
+        log.info("草案已删除（按 code）: taskId={}, code={}", taskId, code);
+        return R.ok(result);
+    }
+
+    /**
+     * 重新自检当前草案批（`SP-16`）：只跑规则闸并回写 {@code context.gateFindings}。
+     *
+     * <p>不推任务态、不触发语义门模型调用（语义门仍只在确认时付一次），供人工删改草案后
+     * 确认方案已收敛。</p>
+     */
+    @SaCheckPermission("task:plan")
+    @PostMapping("/recheckPlanDrafts/{taskId}")
+    public R<Map<String, Object>> recheckPlanDrafts(@PathVariable("taskId") Long taskId) {
+        Map<String, Object> result = plannerAnalysisService.recheckPlanDrafts(taskId);
+        log.info("草案重新自检: taskId={}, result={}", taskId, result);
+        return R.ok(result);
+    }
+
     // ══════════════════════════════════════════════════════════
     //  交付物下载（实时聚合 zip，聚合编排全在 TaskDeliverableService）
     // ══════════════════════════════════════════════════════════

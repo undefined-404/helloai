@@ -135,7 +135,7 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
 
             本任务的执行者是外部 CLI Agent（如 Trae/Qoder），不在平台沙箱内，也没有 `internal_*` 工具：
             - **每个代码子任务必须自包含**：写文件 → `git add` / `git commit` → `git push` 在同一条子任务内完成。
-              禁止把 commit/push 拆到后续子任务，禁止生成「只写不提交」「只提交push」「自检/汇总」这类拆分子任务；
+              禁止把 commit/push 拆到后续子任务，禁止生成「只写不提交」「只提交push」「自检/汇总」「只读核验 / 变更集纯净性审查」这类拆分子任务；
               一处改动通常就是一条子任务（存在前后依赖时才拆）。
             - 每个代码子任务的 content / constraints 必须明确「执行者自行 git add / commit，并 push 到平台下发的执行者分支」；
               禁止写「提交由平台统一完成」「不要执行 git 命令」「平台会代提交」等表述。
@@ -1294,13 +1294,15 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
         }
         List<PlanDraftItem> kept = new ArrayList<>(items.size());
         Map<Integer, Integer> oldToNew = new HashMap<>();
+        Set<String> createdPaths = new LinkedHashSet<>();
         for (int i = 0; i < items.size(); i++) {
             PlanDraftItem item = items.get(i);
-            if (isExternalIncompatibleDraft(item)) {
+            if (isExternalIncompatibleDraft(item) || isRedundantFollowUpDraft(item, createdPaths)) {
                 continue;
             }
             kept.add(item);
             oldToNew.put(i + 1, kept.size());
+            createdPaths.addAll(fileScopePaths(item, "create"));
         }
         if (kept.isEmpty()) {
             log.warn("外部执行者感知过滤后无草案，回退原结果（外部链可能仍不适配）");
@@ -1339,6 +1341,8 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
                 || trimmedTitle.contains("取证")
                 || trimmedTitle.contains("汇总")
                 || trimmedTitle.contains("只读核验")
+                // 「变更集纯净性核验 / 多余 diff 回退」由平台 diff 审计覆盖，不得单列（GT-9 探针回归）
+                || trimmedTitle.contains("纯净性")
                 // 外部执行者自会 clone/checkout；「克隆 + 确认基线」这类只读准备子任务一律剔除
                 || trimmedTitle.contains("基线")
                 || trimmedTitle.contains("只读")) {
@@ -1348,11 +1352,9 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
                 + (item.getContent() == null ? "" : item.getContent()) + "\n"
                 + (item.getAcceptance() == null ? "" : item.getAcceptance()) + "\n"
                 + (item.getConstraints() == null ? "" : item.getConstraints());
-        String lower = text.toLowerCase(java.util.Locale.ROOT);
         // 结构判据：外部执行者的每个代码子任务都必须自包含「写文件 + commit + push」；
-        // 不含提交/推送语义的草案（clone 就位 / 复验取证等）一律剔除。
-        if (!(lower.contains("commit") || lower.contains("push")
-                || text.contains("提交") || text.contains("推送"))) {
+        // 不含**肯定**提交/推送动作的草案（clone 就位 / 复验取证 / 只读核验等）一律剔除。
+        if (!hasAffirmativeGitDelivery(text)) {
             return true;
         }
         return text.contains("internal_commit_stage")
@@ -1361,6 +1363,91 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
                 || text.contains("internal_run_in_sandbox")
                 || text.contains("internal_load_skill")
                 || text.contains("internal_list_skills");
+    }
+
+    /**
+     * 外部执行者的**冗余续拆**：自己不做任何新交付，只对前序草案已创建的文件做终检 / 复核 / 修补。
+     *
+     * <p>生成侧偶尔会把「写入 + 提交推送」后面再拆出「字节终检」「远端同源幂等复核」两条，
+     * 各自都带「若不一致则重新 push」的兜底动作，因此能绕过 {@link #hasAffirmativeGitDelivery}
+     * 的肯定动作判据。结构上判定：{@code fileScope} 没有 create，modify 全部落在前序草案
+     * 已创建的路径内，且标题 / 正文是复核类语义——这类子任务的判据本应并入创建者的 acceptance，
+     * 平台核验与评审会兜住，不应单独占一条子任务。</p>
+     */
+    private static boolean isRedundantFollowUpDraft(PlanDraftItem item, Set<String> createdPaths) {
+        if (createdPaths.isEmpty()) {
+            return false;
+        }
+        List<String> createPaths = fileScopePaths(item, "create");
+        if (!createPaths.isEmpty()) {
+            return false;
+        }
+        List<String> modifyPaths = fileScopePaths(item, "modify");
+        if (modifyPaths.isEmpty() || !createdPaths.containsAll(modifyPaths)) {
+            return false;
+        }
+        String text = (item.getTitle() == null ? "" : item.getTitle()) + "\n"
+                + (item.getContent() == null ? "" : item.getContent());
+        return REDUNDANT_FOLLOW_UP_MARKER.matcher(text).find();
+    }
+
+    private static final Pattern REDUNDANT_FOLLOW_UP_MARKER = Pattern.compile(
+            "终检|复核|复验|核对|同源|幂等|一致性|自检|确认");
+
+    private static List<String> fileScopePaths(PlanDraftItem item, String key) {
+        JsonNode node = item == null ? null : item.getFileScopeNode();
+        if (node == null || !node.isObject()) {
+            return List.of();
+        }
+        JsonNode array = node.path(key);
+        if (!array.isArray()) {
+            return List.of();
+        }
+        List<String> paths = new ArrayList<>();
+        for (JsonNode path : array) {
+            if (path.isTextual() && !path.asText().isBlank()) {
+                paths.add(path.asText().trim());
+            }
+        }
+        return paths;
+    }
+
+    /**
+     * 肯定的交付动作（不是对提交/推送的被动提及）。
+     *
+     * <p>{@code git commit/push} 天然是动作；中文必须带「执行 / 自行 / 并 / 再」等动作前缀，
+     * 避免把「已推送分支」「提交信息包含…」这类被动提及当成交付。</p>
+     */
+    private static final java.util.regex.Pattern GIT_DELIVERY_KEYWORD = java.util.regex.Pattern.compile(
+            "git\\s+commit|git\\s+push|(执行|自行|完成|然后|并|再|最后)[^。；;，,\\n]{0,12}(提交|推送|commit|push)",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    /**
+     * 同一分句内的否定句式（「不得执行 add / commit / push」「不补提交」）。
+     *
+     * <p>只看关键词是否出现会把「明确的禁止」当成交付动作——真机探针草案
+     * 「变更集纯净性核验」正是靠「不得执行 add / commit / push」逃过过滤、多拆出一条只读子任务。</p>
+     */
+    private static final java.util.regex.Pattern NEGATED_GIT_DELIVERY = java.util.regex.Pattern.compile(
+            "(不|不得|禁止|严禁|勿|不要|无需|未|不执行|不做|不补|不再|不用|避免)"
+                    + "[^。；;，,\\n]{0,40}(commit|push|提交|推送)",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    /** 分句后是否还存在**肯定**的提交 / 推送动作；否定分句不计数。 */
+    static boolean hasAffirmativeGitDelivery(String text) {
+        if (text == null || text.isEmpty()) {
+            return false;
+        }
+        for (String clause : text.split("[。；;，,\\n]")) {
+            if (!GIT_DELIVERY_KEYWORD.matcher(clause).find()) {
+                continue;
+            }
+            if (NEGATED_GIT_DELIVERY.matcher(clause).find()) {
+                continue;
+            }
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -1567,7 +1654,7 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
                                 .collect(java.util.stream.Collectors.joining(", ")) + "]";
                 return "默认注入 {kind: DOCUMENT, ref: code-style, scope: " + scope + "}（" + e.title() + "）——"
                         + "按下文骨架为**每条子任务**声明引用，scope 按子任务实际内容裁剪（可增删章节、可追加其它已登记文档）；"
-                        + "确不适用时须在 constraints 写明不适用理由。";
+                        + "确不适用时须在 constraints 首句写 【无契约引用】 + 理由；只在 constraints 文本里写 scope 不算声明。";
             }
         }
         return "（未登记默认契约文档 code-style；如实际涉及代码仍须按「平台约束文档目录」声明引用，不得输出空数组）";
@@ -1724,6 +1811,8 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
             auditSkillCoverage(taskId, drafts.size() + 1, item.getTitle(), keptSkills, activeAgentSkillSets, planner);
             // G-037：类型化约束引用归一（kind 白名单 + DOCUMENT ref 必填 + scope 数组校验，非法元素丢弃）
             List<ConstraintRefDraft> constraintRefs = normalizeConstraintRefs(taskId, planner, item);
+            // `SP-4`：BUILD 默认契约集由平台兜底注入（提示词对模型的约束不是确定性的）
+            constraintRefs = applyDefaultConstraintRefs(taskId, task, item, constraintRefs);
             Map<String, Object> context = new HashMap<>();
             context.put("plannerAgentId", planner.id());
             context.put("plannerAgentName", planner.name());
@@ -2094,6 +2183,54 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
             kept.add(r);
         }
         return kept;
+    }
+
+    /**
+     * `SP-4` 生成侧兜底：BUILD 任务下模型未声明任何 {@code constraintRefs}、且 constraints
+     * 未以 {@code 【无契约引用】} 开头时，按平台默认契约集注入 {@code code-style} 全章节。
+     *
+     * <p><b>为什么在解析侧兜底而不是只改提示词</b>：默认契约集写进 prompt 后仍是「建议」，
+     * 实测模型照旧输出空数组（7/7 草案）。平台默认契约本来就是 BUILD 的默认语义，模型漏写时
+     * 由平台按同一默认集补齐，结果等价；模型显式写标记表示确实不适用，此时保持空数组。</p>
+     *
+     * <p>未登记 {@code code-style}（目录为空 / manifest 缺条目）时保持空数组——不发明目录里
+     * 不存在的 ref，避免执行侧读到「不可用」的伪引用。</p>
+     */
+    private List<ConstraintRefDraft> applyDefaultConstraintRefs(Long taskId, TaskView task,
+                                                                PlanDraftItem item,
+                                                                List<ConstraintRefDraft> kept) {
+        if (kept != null && !kept.isEmpty()) {
+            return kept;
+        }
+        TaskArchetype archetype = task.taskArchetype() != null
+                ? task.taskArchetype() : TaskArchetype.DEFAULT();
+        if (archetype != TaskArchetype.BUILD) {
+            return List.of();
+        }
+        String constraints = item.getConstraints();
+        if (constraints != null && constraints.trim().startsWith("【无契约引用】")) {
+            return List.of();
+        }
+        List<com.helloai.core.shared.constraint.ConstraintDocCatalog.ConstraintDocEntry> entries =
+                constraintDocCatalog.list();
+        if (entries == null || entries.isEmpty()) {
+            return List.of();
+        }
+        for (com.helloai.core.shared.constraint.ConstraintDocCatalog.ConstraintDocEntry e : entries) {
+            if (!"code-style".equals(e.ref())) {
+                continue;
+            }
+            List<String> scope = (e.sections() == null || e.sections().isEmpty())
+                    ? null
+                    : e.sections().stream()
+                            .map(com.helloai.core.shared.constraint.ConstraintDocCatalog
+                                    .ConstraintDocSectionMeta::id)
+                            .toList();
+            log.warn("拆解未声明 constraintRefs，按平台默认契约集注入 code-style: taskId={}, title={}, scope={}",
+                    taskId, item.getTitle(), scope);
+            return List.of(new ConstraintRefDraft(ConstraintRefKind.DOCUMENT.name(), "code-style", scope));
+        }
+        return List.of();
     }
 
     /**

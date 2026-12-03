@@ -10,6 +10,7 @@ import com.helloai.common.constant.PlanAttemptAction;
 import com.helloai.common.constant.PlanAttemptStatus;
 import com.helloai.common.constant.SubTaskContextKeys;
 import com.helloai.common.constant.SubTaskStatus;
+import com.helloai.common.constant.TaskArchetype;
 import com.helloai.common.constant.TaskStatus;
 import com.helloai.core.agent.domain.AgentResult;
 import com.helloai.core.agent.domain.AgentTask;
@@ -228,6 +229,18 @@ class PlannerDecomposeAsyncServiceImplTest {
     private TaskView planningTask() {
         return new TaskView(TASK_ID, "搭建报表模块", "需要一个日报统计模块", null, null, null, null, null,
                 TaskStatus.PLANNING, null, null, null, null, null, null, null);
+    }
+
+    /** BUILD 原型任务（`SP-4` 默认契约集注入口径依赖 archetype）。 */
+    private TaskView planningBuildTask() {
+        return new TaskView(TASK_ID, "搭建报表模块", "需要一个日报统计模块", null, null, null, null, null,
+                TaskStatus.PLANNING, null, null, null, null, null, null, TaskArchetype.BUILD, null, null);
+    }
+
+    /** 非 BUILD 原型任务（看默认契约集不越界到其它 archetype）。 */
+    private TaskView planningDocumentTask() {
+        return new TaskView(TASK_ID, "搭建报表模块", "需要一个日报统计模块", null, null, null, null, null,
+                TaskStatus.PLANNING, null, null, null, null, null, null, TaskArchetype.DOCUMENT, null, null);
     }
 
     /** 带固定创建时刻的拆解中任务（`code` 的日期前缀由它决定，不能靠 {@code now()}）。 */
@@ -909,6 +922,93 @@ class PlannerDecomposeAsyncServiceImplTest {
         assertThat(kept.kind()).isEqualTo("DOCUMENT");
         assertThat(kept.ref()).isEqualTo("code-style");
         assertThat(kept.scope()).containsExactly("s5", "s6");
+    }
+
+    @Test
+    @DisplayName("SP-4：BUILD 未声明 constraintRefs 且无【无契约引用】→ 平台默认注入 code-style 全章节")
+    void shouldInjectDefaultConstraintRefForBuildWhenMissing() {
+        when(constraintDocCatalog.list()).thenReturn(List.of(
+                new ConstraintDocCatalog.ConstraintDocEntry(
+                        "code-style", "doc/HelloAI_CODE_STYLE.md", "HelloAI 代码开发规范", "代码契约……",
+                        List.of(
+                                new ConstraintDocCatalog.ConstraintDocSectionMeta(
+                                        "s5", "Core 业务域结构", "^# 5\\. "),
+                                new ConstraintDocCatalog.ConstraintDocSectionMeta(
+                                        "s6", "API 层规范", "^# 6\\. ")))));
+        when(taskService.getView(TASK_ID)).thenReturn(planningBuildTask());
+        when(plannerAgentPicker.pickForTask(TASK_ID)).thenReturn(llmPlanner());
+        when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class))).thenReturn(
+                AgentResult.success("""
+                        [{"title":"后端实现","content":"实现报销审批接口","deliverable":"实现代码完整版本",
+                          "acceptance":"验收判据说明文字内容","constraints":"只改 backend 模块"}]
+                        """, "stop", "llm", 100));
+        staged(draft(11L));
+
+        asyncService.executeDecompose(TASK_ID, "attempt-test", 1);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<SubTaskDraft>> captor = ArgumentCaptor.forClass(List.class);
+        verify(planDraftRoundService).writeDrafts(eq(TASK_ID), eq("attempt-test"),
+                nullable(OffsetDateTime.class), captor.capture());
+        SubTaskDraft saved = captor.getValue().get(0);
+        assertThat(saved.constraintRefs()).hasSize(1);
+        ConstraintRefDraft injected = saved.constraintRefs().get(0);
+        assertThat(injected.kind()).isEqualTo("DOCUMENT");
+        assertThat(injected.ref()).isEqualTo("code-style");
+        assertThat(injected.scope()).containsExactly("s5", "s6");
+    }
+
+    @Test
+    @DisplayName("SP-4：constraints 首句声明【无契约引用】→ 保持空数组，不注入默认集")
+    void shouldKeepEmptyConstraintRefsWhenMarkerPresent() {
+        when(constraintDocCatalog.list()).thenReturn(List.of(
+                new ConstraintDocCatalog.ConstraintDocEntry(
+                        "code-style", "doc/HelloAI_CODE_STYLE.md", "HelloAI 代码开发规范", "代码契约……",
+                        List.of(new ConstraintDocCatalog.ConstraintDocSectionMeta(
+                                "s5", "Core 业务域结构", "^# 5\\. ")))));
+        when(taskService.getView(TASK_ID)).thenReturn(planningBuildTask());
+        when(plannerAgentPicker.pickForTask(TASK_ID)).thenReturn(llmPlanner());
+        when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class))).thenReturn(
+                AgentResult.success("""
+                        [{"title":"文档产出","content":"编写需求说明文档","deliverable":"交付物说明文档清单",
+                          "acceptance":"验收判据说明文字内容",
+                          "constraints":"【无契约引用】纯文档任务，不涉及代码规范"}]
+                        """, "stop", "llm", 100));
+        staged(draft(11L));
+
+        asyncService.executeDecompose(TASK_ID, "attempt-test", 1);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<SubTaskDraft>> captor = ArgumentCaptor.forClass(List.class);
+        verify(planDraftRoundService).writeDrafts(eq(TASK_ID), eq("attempt-test"),
+                nullable(OffsetDateTime.class), captor.capture());
+        assertThat(captor.getValue().get(0).constraintRefs()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("SP-4：非 BUILD 原型不注入默认契约集（缺省空数组保持原样）")
+    void shouldNotInjectDefaultConstraintRefForNonBuild() {
+        when(constraintDocCatalog.list()).thenReturn(List.of(
+                new ConstraintDocCatalog.ConstraintDocEntry(
+                        "code-style", "doc/HelloAI_CODE_STYLE.md", "HelloAI 代码开发规范", "代码契约……",
+                        List.of(new ConstraintDocCatalog.ConstraintDocSectionMeta(
+                                "s5", "Core 业务域结构", "^# 5\\. ")))));
+        when(taskService.getView(TASK_ID)).thenReturn(planningDocumentTask());
+        when(plannerAgentPicker.pickForTask(TASK_ID)).thenReturn(llmPlanner());
+        when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class))).thenReturn(
+                AgentResult.success("""
+                        [{"title":"调研报告","content":"调研目标方案","deliverable":"交付物说明文档清单",
+                          "acceptance":"验收判据说明文字内容"}]
+                        """, "stop", "llm", 100));
+        staged(draft(11L));
+
+        asyncService.executeDecompose(TASK_ID, "attempt-test", 1);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<SubTaskDraft>> captor = ArgumentCaptor.forClass(List.class);
+        verify(planDraftRoundService).writeDrafts(eq(TASK_ID), eq("attempt-test"),
+                nullable(OffsetDateTime.class), captor.capture());
+        assertThat(captor.getValue().get(0).constraintRefs()).isEmpty();
     }
 
     // ══════════════════════════════════════════════════════════════

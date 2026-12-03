@@ -1,5 +1,6 @@
 package com.helloai.core.system.notification.impl;
 
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -188,6 +189,20 @@ public class NotificationServiceImpl extends ServiceImpl<UserNotificationMapper,
                 .eq(UserNotification::getReceiverId, receiverId)
                 .set(UserNotification::getIsArchived, 1)
                 .update();
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public int archiveAll(Long receiverId) {
+        // 归属未识别 → fail-close；只动本人的未归档行，不触碰他人的收件箱
+        if (receiverId == null) {
+            return 0;
+        }
+        LambdaUpdateWrapper<UserNotification> wrapper = new LambdaUpdateWrapper<UserNotification>()
+                .eq(UserNotification::getReceiverId, receiverId)
+                .eq(UserNotification::getIsArchived, 0)
+                .set(UserNotification::getIsArchived, 1);
+        return baseMapper.update(null, wrapper);
     }
 
     // ══════════════════════════════════════════════════════════════

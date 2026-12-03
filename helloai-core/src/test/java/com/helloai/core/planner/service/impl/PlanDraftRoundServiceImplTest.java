@@ -82,6 +82,31 @@ class PlanDraftRoundServiceImplTest {
         verifyNoInteractions(planDraftMapper);
     }
 
+    @Test
+    @DisplayName("类型化约束引用必须随暂存区落库（SP-4 断链回归：此前 toEntity 丢弃 constraintRefs）")
+    void shouldPersistConstraintRefsFromDraft() {
+        when(planDraftMapper.countByBatchKey(BATCH_KEY)).thenReturn(0L);
+        when(planDraftMapper.findMaxRound(TASK_ID)).thenReturn(0);
+        PlanDraftRoundServiceImpl service = new PlanDraftRoundServiceImpl(planDraftMapper);
+
+        SubTaskDraft withRefs = new SubTaskDraft(TASK_ID, "子任务", "内容", "交付物", "通过",
+                "MEDIUM", 0, List.of(), null, SubTaskStatus.PENDING, Map.of(), List.of(),
+                AcceptanceKind.AUTOMATED, 1, "202611100002",
+                List.of(new com.helloai.core.task.port.ConstraintRefDraft(
+                        "DOCUMENT", "code-style", List.of("s5", "s6"))));
+
+        service.writeDrafts(TASK_ID, BATCH_KEY,
+                OffsetDateTime.parse("2026-11-10T10:00:00+08:00"), List.of(withRefs));
+
+        ArgumentCaptor<PlanDraft> captor = ArgumentCaptor.forClass(PlanDraft.class);
+        verify(planDraftMapper).insert(captor.capture());
+        PlanDraft persisted = captor.getValue();
+        assertThat(persisted.getConstraintRefs()).hasSize(1);
+        assertThat(persisted.getConstraintRefs().get(0).getKind()).isEqualTo("DOCUMENT");
+        assertThat(persisted.getConstraintRefs().get(0).getRef()).isEqualTo("code-style");
+        assertThat(persisted.getConstraintRefs().get(0).getScope()).containsExactly("s5", "s6");
+    }
+
     private static SubTaskDraft draft(String code) {
         return new SubTaskDraft(TASK_ID, "子任务", "内容", "交付物", "通过",
                 "MEDIUM", 0, List.of(), null, SubTaskStatus.PENDING, Map.of(), List.of(),

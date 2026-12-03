@@ -52,6 +52,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -595,6 +596,78 @@ public class PlannerAnalysisServiceImpl implements PlannerAnalysisService {
                         + "cancelledDerivedTaskIds={}, closedDerivationConversations={}",
                 taskId, cancelledCount, discarded, cancelledDerivedTaskIds, closedConversationCount);
         return cancelledCount;
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    //  `SP-16` 草案评审人工收尾：单条删除 + 整批重新自检
+    // ══════════════════════════════════════════════════════════════
+
+    @Override
+    public Map<String, Object> deleteDraftByCode(Long taskId, String code) {
+        TaskView task = taskService.getView(taskId);
+        if (task == null) {
+            throw new BizException(400, "任务不存在: " + taskId);
+        }
+        if (task.status() != TaskStatus.AWAITING_PLAN_CONFIRM) {
+            throw new BizException(400, "只有草案待确认状态可删除草案: taskId=" + taskId
+                    + ", status=" + task.status());
+        }
+        PlanDraftView draft = planDraftService.getByCode(taskId, code);
+        if (draft == null) {
+            throw new BizException(400, "草案不存在或已确认: taskId=" + taskId + ", code=" + code);
+        }
+        List<PlanDraftView> staged = planDraftService.listByTask(taskId);
+        if (staged.size() <= 1) {
+            throw new BizException(400, "不能删除唯一草案；如需全部重拆请使用「拒绝并重拆」");
+        }
+        TaskView derived = taskDerivationService.findActivePlanDerivation(taskId, code);
+        if (derived != null) {
+            throw new BizException(400, "该草案已派生为任务 " + derived.id()
+                    + "，请先取消派生任务后再删除: code=" + code);
+        }
+        if (!planDraftService.removeByCode(taskId, code)) {
+            throw new BizException(400, "草案删除失败（可能已被并发修改）: code=" + code);
+        }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("code", code);
+        payload.put("title", draft.title());
+        payload.put("acceptanceHint", acceptanceHint(draft.acceptance()));
+        payload.put("remainingDrafts", staged.size() - 1);
+        taskTimelineService.recordEvent(taskId, null, TimelineEventCode.TASK_PLAN_DRAFT_REMOVED.code(),
+                AgentRole.PLANNER, null, payload);
+        log.info("草案已人工删除: taskId={}, code={}, remaining={}", taskId, code, staged.size() - 1);
+        return payload;
+    }
+
+    @Override
+    public Map<String, Object> recheckPlanDrafts(Long taskId) {
+        TaskView task = taskService.getView(taskId);
+        if (task == null) {
+            throw new BizException(400, "任务不存在: " + taskId);
+        }
+        List<PlanDraftView> staged = planDraftService.listByTask(taskId);
+        if (staged.isEmpty()) {
+            throw new BizException(400, "没有待自检的草案: taskId=" + taskId);
+        }
+        List<SubTaskView> views = PlanDraftViewMapper.toSubTaskViews(staged);
+        DraftGateChecker.Result rule = planGateRunner.evaluate(views, task.taskArchetype());
+        planDraftFindingsStore.persist(taskId, staged, rule);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("passed", !rule.hasBlocking());
+        result.put("blockingCount", rule.blocking().size());
+        result.put("findingsCount", rule.findings().size());
+        log.info("草案重新自检: taskId={}, drafts={}, passed={}, blocking={}",
+                taskId, staged.size(), !rule.hasBlocking(), rule.blocking().size());
+        return result;
+    }
+
+    /** 删除响应的提示用验收摘要：只取前 200 字符，避免把整段验收塞进时间线与前端提示。 */
+    private static String acceptanceHint(String acceptance) {
+        if (acceptance == null || acceptance.isBlank()) {
+            return "";
+        }
+        String trimmed = acceptance.strip();
+        return trimmed.length() <= 200 ? trimmed : trimmed.substring(0, 200) + "…";
     }
 
     // ══════════════════════════════════════════════════════════════

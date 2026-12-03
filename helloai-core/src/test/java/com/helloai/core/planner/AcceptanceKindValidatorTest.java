@@ -179,6 +179,35 @@ class AcceptanceKindValidatorTest {
     }
 
     @Test
+    @DisplayName("REVIEWED 全角编号（1）…（4）可识别（真机草案 202612030001 回归）")
+    void reviewedFullwidthItems_counted() {
+        Result r = AcceptanceKindValidator.validate(AcceptanceKind.REVIEWED,
+                "逐条审查，四条独立判据全部 pass 才算通过："
+                        + "（1）api-contract.md 覆盖 ≥7 个接口，每个接口写全六要素，全文无 TBD、待定 占位；"
+                        + "（2）data-model.md 覆盖 users/departments 等六表，每表给出字段名+类型+主键；"
+                        + "（3）status-machine.md 穷举三条终态来路，状态边标注触发接口名；"
+                        + "（4）契约固定目录布局、种子账号（emp01..emp05/mgr01/mgr02/fin01）与落盘目录。");
+        assertThat(r).isInstanceOf(Result.Pass.class);
+    }
+
+    @Test
+    @DisplayName("REVIEWED 不计数：种子账号 emp01..emp05 不是编号检查项")
+    void reviewedSeedAccountList_notCounted() {
+        Result r = AcceptanceKindValidator.validate(AcceptanceKind.REVIEWED,
+                "契约固定种子账号 emp01..emp05/mgr01/mgr02/fin01，其余检查项见下文说明");
+        assertThat(r).isInstanceOf(Result.Fail.class);
+        assertThat(((Result.Fail) r).reason()).contains("无编号检查项");
+    }
+
+    @Test
+    @DisplayName("REVIEWED 不回归：半角 (1) / 1) / 1. 仍计数")
+    void reviewedHalfwidthItems_stillCounted() {
+        assertThat(AcceptanceKindValidator.validate(AcceptanceKind.REVIEWED,
+                "(1) 检查接口契约；2) 检查数据模型；3. 检查状态机"))
+                .isInstanceOf(Result.Pass.class);
+    }
+
+    @Test
     @DisplayName("ATTESTED 正例：判定人 + 时点 + 留痕方式")
     void attestedPass() {
         Result r = AcceptanceKindValidator.validate(AcceptanceKind.ATTESTED,

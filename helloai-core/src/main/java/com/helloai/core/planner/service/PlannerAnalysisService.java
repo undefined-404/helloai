@@ -10,6 +10,7 @@ import com.helloai.core.task.service.SubTaskDispatchService;
 import lombok.Data;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * Planner 平台内自动拆解服务（需求 → 子任务草案 → 用户确认 → 进入既有分发链）。
@@ -109,6 +110,24 @@ public interface PlannerAnalysisService {
 
     /** 同上按 code 定位的重生成（`d-3b-2`）。 */
     SubTaskView regenerateDraftByCode(Long taskId, String code);
+
+    /**
+     * 删除单条草案（`SP-16` 人工收尾）：作废该位置并清理其余草案对它的依赖引用。
+     *
+     * <p>与 {@link #rejectPlan(Long)} 的区别：这是**批内减法**，其余草案保持 ACTIVE；
+     * 整轮作废仍走 reject。已派生草案、唯一草案、非待确认态一律 400。</p>
+     *
+     * @return 提示信息（{@code code} / {@code title} / {@code acceptanceHint} / {@code remainingDrafts}）
+     */
+    Map<String, Object> deleteDraftByCode(Long taskId, String code);
+
+    /**
+     * 重新自检当前草案批（`SP-16`）：只跑规则闸并回写 {@code context.gateFindings}，
+     * 不推任务态、不触发语义门模型调用（语义门仍只在确认时付一次）。
+     *
+     * @return {@code {passed, blockingCount, findingsCount}}
+     */
+    Map<String, Object> recheckPlanDrafts(Long taskId);
 
     /** LLM 结构化输出条目（未知字段容忍，避免 LLM 多给字段导致整批失败）。 */
     @Data
