@@ -17,6 +17,7 @@ import com.helloai.core.planner.assistant.service.AssistantProfileService;
 import com.helloai.core.planner.assistant.service.AssistantRoundInput;
 import com.helloai.core.planner.assistant.service.ContextCompactor;
 import com.helloai.core.planner.assistant.service.ContextUsageService;
+import com.helloai.core.planner.assistant.service.ConversationHistorySearchService;
 import com.helloai.core.planner.assistant.service.MyArtifactsQueryService;
 import com.helloai.core.planner.assistant.service.WorkbenchQueryService;
 import com.helloai.core.planner.picker.PlannerAgentPicker;
@@ -63,6 +64,7 @@ public class RequirementConversationController {
     private final AssistantChatService assistantChatService;
     private final ContextCompactor contextCompactor;
     private final ContextUsageService contextUsageService;
+    private final ConversationHistorySearchService conversationHistorySearchService;
     private final AssistantProfileService assistantProfileService;
     private final MyArtifactsQueryService myArtifactsQueryService;
     private final WorkbenchQueryService workbenchQueryService;
@@ -91,6 +93,7 @@ public class RequirementConversationController {
             AssistantChatService assistantChatService,
             ContextCompactor contextCompactor,
             ContextUsageService contextUsageService,
+            ConversationHistorySearchService conversationHistorySearchService,
             AssistantProfileService assistantProfileService,
             MyArtifactsQueryService myArtifactsQueryService,
             WorkbenchQueryService workbenchQueryService,
@@ -106,6 +109,7 @@ public class RequirementConversationController {
         this.assistantChatService = assistantChatService;
         this.contextCompactor = contextCompactor;
         this.contextUsageService = contextUsageService;
+        this.conversationHistorySearchService = conversationHistorySearchService;
         this.assistantProfileService = assistantProfileService;
         this.myArtifactsQueryService = myArtifactsQueryService;
         this.workbenchQueryService = workbenchQueryService;
@@ -440,6 +444,32 @@ public class RequirementConversationController {
             @RequestBody(required = false) AssistantTaskConvertRequest req) {
         return R.ok(String.valueOf(assistantChatService.createTaskFromContext(id, forkedFromMessageId,
                 req == null ? null : req.getSelectedMessageIds())));
+    }
+
+    /**
+     * `PA-18` 工作台历史对话检索（按会话）：严格 owner + {@code kind=ASSISTANT}。
+     *
+     * <p>{@code q} 空白 = 最近列表；非空按标题/正文 ILIKE。游标分页固定
+     * {@code update_time DESC, id DESC}，游标非法返回 400。未登录返回空页（不外泄）。</p>
+     */
+    @GetMapping("/assistant/search")
+    public R<ConversationHistorySearchService.AssistantConversationPage> assistantSearch(
+            @RequestParam(value = "q", required = false) String q,
+            @RequestParam(value = "cursor", required = false) String cursor,
+            @RequestParam(value = "limit", required = false) Integer limit) {
+        return R.ok(conversationHistorySearchService.searchConversations(
+                CurrentUser.userId(), q, cursor, limit));
+    }
+
+    /**
+     * `PA-18` 删除助理会话：幂等；活跃技能运行 409；附件与 KB 分片物理删，
+     * 消息/上下文摘要/会话逻辑删；子需求会话与任务不级联。
+     */
+    @SaCheckPermission("conversation:delete")
+    @PostMapping("/assistant/deleteById/{id}")
+    public R<Void> assistantDelete(@PathVariable("id") Long id) {
+        assistantChatService.deleteConversation(id);
+        return R.ok(null);
     }
 
     /**

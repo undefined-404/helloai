@@ -23,6 +23,8 @@ import com.helloai.core.planner.clarify.ClarifyReplyParser;
 import com.helloai.core.planner.clarify.ClarifyWebSearchOrchestrator;
 import com.helloai.core.planner.entity.RequirementConversation;
 import com.helloai.core.planner.entity.RequirementMessage;
+import com.helloai.core.planner.mapper.ChatSkillRunMapper;
+import com.helloai.core.planner.mapper.RequirementConversationMapper;
 import com.helloai.core.planner.memory.entity.LongTermMemory;
 import com.helloai.core.planner.memory.service.LongTermMemoryService;
 import com.helloai.core.planner.picker.PlannerAgentPicker;
@@ -127,6 +129,10 @@ public class AssistantChatServiceImpl implements AssistantChatService {
     private final com.helloai.core.planner.assistant.service.WorkbenchQueryService workbenchQueryService;
     /** `PA-15`：工作概览开关与预算（`helloai.assistant.work-brief-*`）。 */
     private final com.helloai.common.config.AssistantChatProperties assistantChatProperties;
+    /** `PA-18`：删除事务的会话行锁与派生会话统计。 */
+    private final RequirementConversationMapper conversationMapper;
+    /** `PA-18`：删除前的活跃技能运行守卫。 */
+    private final ChatSkillRunMapper chatSkillRunMapper;
 
     private TransactionTemplate transactionTemplate;
 
@@ -366,6 +372,58 @@ public class AssistantChatServiceImpl implements AssistantChatService {
         return target.getId();
     }
 
+    /**
+     * `PA-18` 删除助理会话。
+     *
+     * <p>Redis 轮次锁串行化「前置段落 user 消息 / 提交技能」与删除；锁内用
+     * {@link TransactionTemplate} 保证事务提交发生在释放锁之前。DB 事务首句取会话行锁，
+     * 与流式/同步的 assistant 落库事务串行化（见设计 §4）。</p>
+     */
+    @Override
+    public void deleteConversation(Long conversationId) {
+        if (conversationId == null) {
+            throw new BizException("缺少会话 id");
+        }
+        Long userId = requireUser();
+        roundLocker.runLocked(conversationId, () -> {
+            transactionTemplate.executeWithoutResult(status -> deleteLocked(conversationId, userId));
+            return null;
+        });
+    }
+
+    /** 删除事务体：会话行锁 → kind/owner/活跃技能校验 → 级联（事务提交后由外层释放 Redis 锁）。 */
+    private void deleteLocked(Long conversationId, Long userId) {
+        Long alive = conversationMapper.selectAliveIdForUpdate(conversationId);
+        if (alive == null) {
+            log.info("助理会话删除幂等跳过（已删除或不存在）: conversationId={}", conversationId);
+            return;
+        }
+        RequirementConversation conversation = conversationService.getById(conversationId);
+        if (conversation == null) {
+            log.info("助理会话删除幂等跳过（行锁后不可见）: conversationId={}", conversationId);
+            return;
+        }
+        if (!RequirementClarifyService.KIND_ASSISTANT.equals(conversation.getKind())) {
+            throw new BizException(400, "非助理会话，不能使用助理对话删除接口: " + conversationId);
+        }
+        if (!Objects.equals(conversation.getOwnerId(), userId)) {
+            throw new BizException(403, "无权删除该助理会话");
+        }
+        if (chatSkillRunMapper.countActiveByConversationId(conversationId) > 0) {
+            throw new BizException(409, "该会话有技能正在执行，请先取消后再删除");
+        }
+        // 子会话不级联、不阻断；仅记数便于事后追溯（设计 §5）
+        long childCount = conversationMapper.countChildConversations(conversationId);
+        int attachments = chatAttachmentService.deleteByConversation(conversationId);
+        messageService.removeByConversation(conversationId);
+        contextStateService.lambdaUpdate()
+                .eq(ConversationContextState::getConversationId, conversationId)
+                .remove();
+        conversationService.removeById(conversationId);
+        log.info("助理会话已删除: conversationId={}, ownerId={}, attachments={}, childConversations={}",
+                conversationId, userId, attachments, childCount);
+    }
+
     /** 整轮（含同步 LLM）持会话锁执行，与澄清链路共用同一键。 */
     private ClarifyConversationDetail doRound(RequirementConversation conversation, String message, Long userId,
                                               AssistantRoundInput input) {
@@ -375,10 +433,13 @@ public class AssistantChatServiceImpl implements AssistantChatService {
     }
 
     /** 一轮助理问答：幂等落 user 消息 → 自动压缩 → 检索拼 prompt → LLM → 事务内落 assistant + roundCount。 */
-    private ClarifyConversationDetail doRoundLocked(RequirementConversation conversation,
+    private ClarifyConversationDetail doRoundLocked(RequirementConversation staleConversation,
                                                     String message, Long userId,
                                                     AssistantRoundInput input) {
-        Long conversationId = conversation.getId();
+        Long conversationId = staleConversation.getId();
+        // PA-18：拿到轮次锁后重读会话——若删除先持锁并提交，这里必须被拒，
+        // 而不是把 user 消息写进已删会话（设计 §4.1）。
+        RequirementConversation conversation = requireAssistantConversation(conversationId, userId);
         RoundSeed seed = prepareRound(conversation, message, userId);
         PromptContext context = loadPromptContext(conversationId, message, userId, input, seed);
 
@@ -401,9 +462,14 @@ public class AssistantChatServiceImpl implements AssistantChatService {
         }
         String output = result.getOutput() == null ? "" : result.getOutput().trim();
 
-        // LLM 不进 DB 事务；仅把「助手消息 + roundCount」两个写原子化
+        // LLM 不进 DB 事务；仅把「助手消息 + roundCount」两个写原子化。
+        // PA-18：事务首句取会话行锁——与删除事务串行化；会话已删则整体放弃（不落消息、不自增）。
         List<RequirementMessage> transcript = seed.transcript();
         transactionTemplate.executeWithoutResult(status -> {
+            Long alive = conversationMapper.selectAliveIdForUpdate(conversationId);
+            if (alive == null) {
+                throw new BizException("会话不存在或已删除: " + conversationId);
+            }
             transcript.add(messageService.addMessage(conversationId, ROLE_ASSISTANT, output));
             conversation.setRoundCount(
                     (conversation.getRoundCount() == null ? 0 : conversation.getRoundCount()) + 1);
@@ -439,7 +505,11 @@ public class AssistantChatServiceImpl implements AssistantChatService {
                 Flux.defer(() -> {
                     RoundSeed seed = roundLocker.runLocked(conversationId,
                             roundLockTtlResolver.effectiveTtlSeconds(),
-                            () -> prepareRound(conversation, message, userId));
+                            () -> {
+                                // PA-18：与同步段落锁后重读同口径——删除已提交则拒绝落 user 消息。
+                                RequirementConversation fresh = requireAssistantConversation(conversationId, userId);
+                                return prepareRound(fresh, message, userId);
+                            });
                     PromptContext loaded = loadPromptContext(conversationId, message, userId, input, seed);
                     // `G-043`：流式与同步同一条顺序——先决策（拿到附件作用域），再按作用域重装附件段。
                     // 原先这里在 `webSearchEnabled=false` 时直接短路进主回复，连决策都不跑，
@@ -521,6 +591,13 @@ public class AssistantChatServiceImpl implements AssistantChatService {
         String payload = replyParser.buildWebSearchOnlyPayload(outcome,
                 new RoundProcess(thinking.toString(), steps));
         transactionTemplate.executeWithoutResult(status -> {
+            // PA-18：流式主回复期间不持 Redis 锁，删除可能已先提交；
+            // 行锁后查不到存活会话即丢弃迟到回复（不插消息、不自增 round_count）。
+            Long alive = conversationMapper.selectAliveIdForUpdate(conversationId);
+            if (alive == null) {
+                log.info("会话已删除，丢弃迟到的助理回复: conversationId={}", conversationId);
+                return;
+            }
             messageService.addMessage(conversationId, ROLE_ASSISTANT, content, payload);
             // 流式轮不持锁跨 LLM，轮数用库内自增，避免基于锁外快照回写覆盖并发轮次；
             // 重新生成是「替换上一轮回复」，不计入新轮次（PA-16）

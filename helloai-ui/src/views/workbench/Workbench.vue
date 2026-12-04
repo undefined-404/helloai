@@ -20,25 +20,9 @@
             <span class="wb-model-dot" />
             <span>{{ modelLabel }}</span>
           </span>
-          <el-dropdown trigger="click" @command="onHistoryCommand">
-            <button class="wb-icon-btn" type="button" title="历史对话">
-              <el-icon><Clock /></el-icon>
-            </button>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item
-                  v-for="c in conversations"
-                  :key="String(c.id)"
-                  :command="String(c.id)"
-                >
-                  {{ displayTitle(c.title) || '未命名对话' }}
-                </el-dropdown-item>
-                <el-dropdown-item v-if="!conversations.length" disabled>
-                  暂无历史对话
-                </el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
+          <button class="wb-icon-btn" type="button" title="历史对话" @click="openHistory">
+            <el-icon><Clock /></el-icon>
+          </button>
           <el-dropdown trigger="click" @command="onTopCommand">
             <button class="wb-icon-btn" type="button" title="更多操作">
               <el-icon><MoreFilled /></el-icon>
@@ -736,6 +720,71 @@
       </div>
     </aside>
 
+    <!-- PA-18：历史对话弹窗（检索 + 游标翻页 + 行内删除） -->
+    <el-dialog
+      v-model="historyOpen"
+      class="wb-history-dialog"
+      title="历史对话"
+      width="960px"
+      append-to-body
+      @opened="historySearchRef?.focus()"
+    >
+      <div class="wb-history">
+        <el-input
+          ref="historySearchRef"
+          v-model="historyQuery"
+          class="wb-history-search"
+          placeholder="搜索标题或对话内容"
+          clearable
+          @input="onHistoryInput"
+        >
+          <template #prefix>
+            <el-icon><Search /></el-icon>
+          </template>
+        </el-input>
+        <div ref="historyListEl" class="wb-history-list" @scroll="onHistoryScroll">
+          <div v-if="historyLoading && !historyItems.length" class="wb-history-state">加载中…</div>
+          <div
+            v-for="item in historyItems"
+            :key="String(item.id)"
+            class="wb-history-row"
+            :class="{ 'is-active': String(item.id) === String(activeId) }"
+            role="button"
+            tabindex="0"
+            @click="openHistoryItem(item)"
+            @keydown.enter.prevent="openHistoryItem(item)"
+          >
+            <div class="wb-history-main">
+              <div class="wb-history-title">{{ displayTitle(item.title) || '未命名对话' }}</div>
+              <div class="wb-history-snippet">{{ item.snippet || '暂无内容' }}</div>
+            </div>
+            <span class="wb-history-time">{{ fmtTime(item.updateTime) }}</span>
+            <button
+              class="wb-history-del"
+              type="button"
+              aria-label="删除对话"
+              :disabled="deletingHistoryId === String(item.id)"
+              @click.stop="confirmDeleteHistory(item)"
+              @keydown.enter.stop.prevent="confirmDeleteHistory(item)"
+            >
+              <el-icon v-if="deletingHistoryId === String(item.id)"><Loading /></el-icon>
+              <el-icon v-else><Delete /></el-icon>
+            </button>
+          </div>
+          <div v-if="!historyLoading && !historyItems.length" class="wb-history-state">
+            {{ historyQuery.trim() ? '没有匹配的对话' : '暂无历史对话' }}
+          </div>
+          <div v-if="historyItems.length && historyLoading" class="wb-history-state">加载中…</div>
+          <div
+            v-if="historyItems.length && !historyLoading && !historyHasMore"
+            class="wb-history-state wb-history-end"
+          >
+            已经到底了
+          </div>
+        </div>
+      </div>
+    </el-dialog>
+
   </div>
 </template>
 
@@ -750,11 +799,11 @@
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   ArrowDown, ArrowUp, Bell, ChatDotRound, Check, CircleCheckFilled, CircleClose, Clock, Close, Connection,
-  CopyDocument, Document, Download, EditPen, Grid, Histogram, Loading, MagicStick, Microphone,
-  MoreFilled, Plus, Refresh, Stamp, Tickets, Tools, User
+  CopyDocument, Delete, Document, Download, EditPen, Grid, Histogram, Loading, MagicStick, Microphone,
+  MoreFilled, Plus, Refresh, Search, Stamp, Tickets, Tools, User
 } from '@element-plus/icons-vue'
 import MarkdownView from '@/components/MarkdownView.vue'
 import WebSearchBar from '@/views/requirement/WebSearchBar.vue'
@@ -771,9 +820,9 @@ import { usePointerDrag } from '@/composables/usePointerDrag'
 import { saveBlobResponse } from '@/utils/download'
 import { fmtTime, splitDateTime } from '@/utils/tableConfig'
 import type {
-  ArtifactItem, ChatAttachmentItem, ClarifyAssistantPayload, ClarifyConversationDetail,
-  ContextUsage, LlmModelOption, LongId, RequirementConversation, RequirementMessage,
-  RoundProcessTrace, WebSearchTrace, Workbench, WorkbenchActiveAgent
+  ArtifactItem, AssistantConversationHit, ChatAttachmentItem, ClarifyAssistantPayload,
+  ClarifyConversationDetail, ContextUsage, LlmModelOption, LongId, RequirementConversation,
+  RequirementMessage, RoundProcessTrace, WebSearchTrace, Workbench, WorkbenchActiveAgent
 } from '@/types'
 
 const router = useRouter()
@@ -1166,6 +1215,20 @@ const workbench = ref<Workbench | null>(null)
 const detail = ref<ClarifyConversationDetail | null>(null)
 const activeId = ref<LongId | null>(null)
 const conversations = ref<RequirementConversation[]>([])
+// ── PA-18 历史对话弹窗（检索 / 游标翻页 / 删除）──
+const historyOpen = ref(false)
+const historyQuery = ref('')
+const historyItems = ref<AssistantConversationHit[]>([])
+const historyCursor = ref<string | null>(null)
+const historyHasMore = ref(false)
+const historyLoading = ref(false)
+/** 正在删除的行 id（同一时间只允许一个删除在途，行内显示 loading）。 */
+const deletingHistoryId = ref<string | null>(null)
+const historyListEl = ref<HTMLElement | null>(null)
+const historySearchRef = ref<{ focus: () => void } | null>(null)
+/** 请求序号：防抖/翻页并发时丢弃过期响应。 */
+let historySeq = 0
+let historyTimer: number | undefined
 /**
  * Composer「选模型」候选（当前**可用**的纯 LLM 模型）。
  *
@@ -1884,11 +1947,109 @@ function toggleMic() {
   }
 }
 
-// ── 顶栏 / 右栏菜单 ──
-function onHistoryCommand(cmd: string) {
-  void selectConversation(cmd)
+// ── PA-18 历史对话弹窗 ──
+function openHistory() {
+  historyOpen.value = true
+  historyQuery.value = ''
+  historyItems.value = []
+  historyCursor.value = null
+  historyHasMore.value = false
+  historyLoading.value = false
+  historySeq++
+  window.clearTimeout(historyTimer)
+  void loadHistoryPage(true)
 }
 
+/** 300ms 防抖：输入变化即清空当前页并重新拉第一页；过期响应按序号丢弃。 */
+function onHistoryInput() {
+  if (!historyOpen.value) return
+  window.clearTimeout(historyTimer)
+  historyTimer = window.setTimeout(() => {
+    historyItems.value = []
+    historyCursor.value = null
+    historyHasMore.value = false
+    void loadHistoryPage(true)
+  }, 300)
+}
+
+async function loadHistoryPage(reset: boolean) {
+  if (!reset && (historyLoading.value || !historyHasMore.value)) return
+  const seq = ++historySeq
+  historyLoading.value = true
+  try {
+    const page = await clarifyApi.assistantSearch({
+      q: historyQuery.value.trim() || undefined,
+      cursor: reset ? null : historyCursor.value,
+      limit: 20
+    })
+    if (seq !== historySeq) return
+    historyItems.value = reset ? page.items : [...historyItems.value, ...page.items]
+    historyCursor.value = page.nextCursor
+    historyHasMore.value = page.hasMore
+  } catch {
+    // 拦截器已统一弹错
+  } finally {
+    if (seq === historySeq) historyLoading.value = false
+  }
+}
+
+/** 距底部 80px 内自动翻页。 */
+function onHistoryScroll() {
+  const el = historyListEl.value
+  if (!el || historyLoading.value || !historyHasMore.value) return
+  if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) {
+    void loadHistoryPage(false)
+  }
+}
+
+/** 点行打开：已是当前会话只关闭弹窗；否则切会话。 */
+function openHistoryItem(item: AssistantConversationHit) {
+  historyOpen.value = false
+  if (String(item.id) !== String(activeId.value)) void selectConversation(item.id)
+}
+
+/**
+ * 删除历史对话：确认文案必须区分「会话从历史移除」与「附件/解析内容永久删除」；
+ * 当前会话生成中禁用；删除当前会话则中断流并回到新话题空闲态。
+ */
+async function confirmDeleteHistory(item: AssistantConversationHit) {
+  if (deletingHistoryId.value) return
+  if (sending.value && String(activeId.value) === String(item.id)) {
+    ElMessage.warning('生成中，请稍后再删除')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      '删除后，该对话将从历史中移除，附件文件及其解析内容将被永久删除。'
+      + '若该对话曾用于创建任务，任务本身不受影响，但来源消息追溯可能丢失。',
+      `删除「${displayTitle(item.title) || '未命名对话'}」？`,
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  const id = String(item.id)
+  deletingHistoryId.value = id
+  try {
+    await clarifyApi.deleteAssistantConversation(item.id)
+    historyItems.value = historyItems.value.filter(i => String(i.id) !== id)
+    conversations.value = conversations.value.filter(c => String(c.id) !== id)
+    if (String(activeId.value) === id) {
+      chatStreamAbort?.abort()
+      startNew()
+      writePref(LAST_CONVERSATION_KEY, null)
+    }
+    ElMessage.success('已删除对话')
+    // 删掉一页末尾行后补拉，避免列表已到底却仍显示「加载中/可继续滚动」的错觉
+    if (historyHasMore.value && historyItems.value.length < 10) void loadHistoryPage(false)
+  } catch {
+    // 拦截器已统一弹错（活跃技能 409 会显示后端文案）
+  } finally {
+    deletingHistoryId.value = null
+  }
+}
+
+// ── 顶栏 / 右栏菜单 ──
 function onTopCommand(cmd: string) {
   if (cmd === 'new') startNew()
   else if (cmd === 'chat') router.push('/requirement-chat')
@@ -3760,4 +3921,103 @@ html.dark .wb-page {
 .wb-check:hover { border-color: var(--wb-primary); }
 .wb-check.is-checked { background: var(--wb-primary); border-color: var(--wb-primary); }
 .wb-check svg { display: block; }
+
+/* ── PA-18 历史对话弹窗 ── */
+.wb-history {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.wb-history-search :deep(.el-input__wrapper) {
+  border-radius: 10px;
+}
+.wb-history-list {
+  max-height: 52vh;
+  min-height: 180px;
+  overflow-y: auto;
+  border: 1px solid var(--wb-card-border);
+  border-radius: 12px;
+  background: var(--wb-main-bg);
+}
+.wb-history-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--wb-card-border);
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.wb-history-row:last-child {
+  border-bottom: none;
+}
+.wb-history-row:hover {
+  background: var(--wb-chip-soft);
+}
+.wb-history-row.is-active {
+  background: var(--wb-tint);
+}
+.wb-history-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.wb-history-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--wb-ink-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-history-snippet {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--wb-ink-sub);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-history-time {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--wb-ink-sub);
+  white-space: nowrap;
+}
+.wb-history-del {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--wb-ink-sub);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 0.15s, background 0.15s, color 0.15s;
+}
+.wb-history-row:hover .wb-history-del,
+.wb-history-row.is-active .wb-history-del,
+.wb-history-del:focus-visible {
+  opacity: 1;
+}
+.wb-history-del:hover {
+  background: var(--wb-card-border);
+  color: var(--wb-danger, #EF4444);
+}
+.wb-history-del:disabled {
+  cursor: wait;
+  opacity: 1;
+}
+.wb-history-state {
+  padding: 24px 0;
+  text-align: center;
+  font-size: 12px;
+  color: var(--wb-ink-sub);
+}
+.wb-history-end {
+  padding: 12px 0;
+}
 </style>

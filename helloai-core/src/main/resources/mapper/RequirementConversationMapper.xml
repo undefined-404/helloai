@@ -53,4 +53,96 @@
           AND deleted = 0
     </update>
 
+    <!-- PA-18：删除事务与助理落库事务的第一条语句；只取 id，避免实体 jsonb 列绕过 autoResultMap。 -->
+    <select id="selectAliveIdForUpdate" resultType="java.lang.Long">
+        SELECT id
+        FROM requirement_conversation
+        WHERE id = #{conversationId}
+          AND deleted = 0
+        FOR UPDATE
+    </select>
+
+    <!-- PA-18：检索与最近列表共用的游标条件（update_time DESC, id DESC 的下一页）。 -->
+    <sql id="assistantCursorWhere">
+        <if test="cursorTime != null">
+            AND (c.update_time &lt; #{cursorTime}
+                 OR (c.update_time = #{cursorTime} AND c.id &lt; #{cursorId}))
+        </if>
+    </sql>
+
+    <!-- PA-18：标题或正文命中；正文摘要取该会话 seq 最大的命中消息，仅标题命中时回退最后一条。 -->
+    <select id="searchAssistantConversations"
+            resultType="com.helloai.core.planner.assistant.entity.AssistantConversationSearchRow">
+        WITH matched AS (
+            SELECT DISTINCT ON (m.conversation_id)
+                   m.conversation_id, m.content
+            FROM requirement_message m
+            JOIN requirement_conversation c ON c.id = m.conversation_id
+            WHERE c.kind = 'ASSISTANT'
+              AND c.owner_id = #{ownerId}
+              AND c.deleted = 0
+              AND m.deleted = 0
+              AND m.content ILIKE #{pattern}
+            <include refid="assistantCursorWhere"/>
+            ORDER BY m.conversation_id, m.seq DESC
+        )
+        SELECT c.id,
+               c.title,
+               c.update_time,
+               COALESCE(matched.content, last.content) AS snippet,
+               CASE WHEN c.title ILIKE #{pattern} THEN 'TITLE'
+                    WHEN matched.conversation_id IS NOT NULL THEN 'CONTENT'
+               END AS match_type
+        FROM requirement_conversation c
+        LEFT JOIN matched ON matched.conversation_id = c.id
+        LEFT JOIN LATERAL (
+            SELECT m.content
+            FROM requirement_message m
+            WHERE m.conversation_id = c.id
+              AND m.deleted = 0
+            ORDER BY m.seq DESC
+            LIMIT 1
+        ) last ON TRUE
+        WHERE c.kind = 'ASSISTANT'
+          AND c.owner_id = #{ownerId}
+          AND c.deleted = 0
+          AND (c.title ILIKE #{pattern} OR matched.conversation_id IS NOT NULL)
+        <include refid="assistantCursorWhere"/>
+        ORDER BY c.update_time DESC, c.id DESC
+        LIMIT #{limitPlusOne}
+    </select>
+
+    <!-- PA-18：q 空路径；摘要恒为最后一条消息，match_type 为 null。 -->
+    <select id="listRecentAssistantConversations"
+            resultType="com.helloai.core.planner.assistant.entity.AssistantConversationSearchRow">
+        SELECT c.id,
+               c.title,
+               c.update_time,
+               last.content AS snippet,
+               NULL AS match_type
+        FROM requirement_conversation c
+        LEFT JOIN LATERAL (
+            SELECT m.content
+            FROM requirement_message m
+            WHERE m.conversation_id = c.id
+              AND m.deleted = 0
+            ORDER BY m.seq DESC
+            LIMIT 1
+        ) last ON TRUE
+        WHERE c.kind = 'ASSISTANT'
+          AND c.owner_id = #{ownerId}
+          AND c.deleted = 0
+        <include refid="assistantCursorWhere"/>
+        ORDER BY c.update_time DESC, c.id DESC
+        LIMIT #{limitPlusOne}
+    </select>
+
+    <!-- PA-18：删除前统计派生会话数（仅日志；不级联、不拦截）。 -->
+    <select id="countChildConversations" resultType="long">
+        SELECT COUNT(*)
+        FROM requirement_conversation
+        WHERE parent_conversation_id = #{conversationId}
+          AND deleted = 0
+    </select>
+
 </mapper>

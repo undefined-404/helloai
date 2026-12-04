@@ -1,7 +1,7 @@
 import request from './request'
 import { paths } from './paths'
 import type { AxiosResponse } from 'axios'
-import type { ArtifactItem, AssistantProfile, ChatAttachmentItem, ClarifyConversationDetail, ClarifySelection, CompactResult, ContextUsage, GitIntentAssessment, GitPreflightResult, LlmModelOption, PlannerOption, RequirementConversation, SkillRunStatus, Task, LongId, Workbench } from '@/types'
+import type { ArtifactItem, AssistantConversationPage, AssistantProfile, ChatAttachmentItem, ClarifyConversationDetail, ClarifySelection, CompactResult, ContextUsage, GitIntentAssessment, GitPreflightResult, LlmModelOption, PlannerOption, RequirementConversation, SkillRunStatus, Task, LongId, Workbench } from '@/types'
 
 // V29 对话式需求澄清: 每轮走一次 LLM，耗时远超全局 30s，create/send/retry 单请求覆盖 timeout
 // v1.1 修复: 澄清会话 ID 为 Snowflake 长整型，URL/比较一律按 string 处理防 JS Number 精度丢失
@@ -178,6 +178,26 @@ export const clarifyApi = {
     return request.get<any, RequirementConversation[]>(paths.clarifications.list, {
       params: kind ? { kind } : undefined
     })
+  },
+  /**
+   * PA-18 工作台历史对话检索（按会话，游标分页）。
+   * q 空白 = 最近列表；cursor 由上一页 nextCursor 原样回传。
+   */
+  assistantSearch(params: { q?: string; cursor?: string | null; limit?: number }) {
+    return request.get<any, AssistantConversationPage>(paths.clarifications.assistantSearch, {
+      params: {
+        q: params.q || undefined,
+        cursor: params.cursor || undefined,
+        limit: params.limit
+      }
+    })
+  },
+  /**
+   * PA-18 删除助理会话：附件与知识库解析内容物理删除，会话/消息逻辑删除；
+   * 活跃技能运行返回 409，失败文案由全局拦截器展示。
+   */
+  deleteAssistantConversation(id: LongId) {
+    return request.post<any, void>(paths.clarifications.assistantDelete(id))
   },
 
   // ── 技能执行状态（SKX-13）────────────────────────────────────────────

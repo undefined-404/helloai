@@ -30,4 +30,28 @@ public interface ConversationHistorySearchService {
 
     /** 按问题关键词检索当前用户的历史消息。 */
     List<HistoryHit> search(Long ownerId, String query, int limit);
+
+    /**
+     * `PA-18` 工作台历史对话检索（按会话返回，而非按消息）。
+     *
+     * <p>严格 `owner_id + kind=ASSISTANT + deleted=0`；{@code query} 为空走最近列表，
+     * 非空按标题/正文 ILIKE。游标分页固定 `update_time DESC, id DESC`。</p>
+     *
+     * @param ownerId 当前用户；null 返回空页（不外泄）
+     * @param query   搜索词；空白 = 最近列表
+     * @param cursor  上一页返回的不透明游标；null = 第一页
+     * @param limit   每页条数；null 默认 20，钳制到 [1,50]
+     * @throws com.helloai.common.base.BizException 游标非法时 400
+     */
+    AssistantConversationPage searchConversations(Long ownerId, String query, String cursor, Integer limit);
+
+    /** `PA-18` 列表命中项（摘要只用于预览，不改变原消息）。 */
+    record AssistantConversationHit(Long id, String title, OffsetDateTime updateTime,
+                                    String snippet, String matchType) {
+    }
+
+    /** `PA-18` 游标分页结果。 */
+    record AssistantConversationPage(List<AssistantConversationHit> items, String nextCursor,
+                                     boolean hasMore) {
+    }
 }

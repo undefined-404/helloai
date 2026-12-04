@@ -76,6 +76,21 @@ public class KnowledgeRepository {
     }
 
     /**
+     * `PA-18` 清空某会话的全部知识库分片（会话删除级联；派生数据硬删）。
+     *
+     * <p>按 {@code conversation_id} 删而非按 {@code source} 前缀：分片归属列是检索隔离的
+     * 唯一依据（V122），前缀删会漏掉未带来源命名约定的历史分片。</p>
+     *
+     * @return 删除行数
+     */
+    public int clearConversation(Long conversationId) {
+        if (conversationId == null) {
+            return 0;
+        }
+        return jdbcTemplate.update("DELETE FROM kb_chunk WHERE conversation_id = ?", conversationId);
+    }
+
+    /**
      * 检索：query 向量 → 余弦最近 top-k 分片（全库，无作用域）。
      *
      * <p>供 {@code search_knowledge} 工具与全库知识检索使用，行为与改造前一致。</p>

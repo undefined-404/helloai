@@ -279,6 +279,23 @@ export interface Workbench {
   artifacts: ArtifactItem[]
 }
 
+/** PA-18 工作台历史对话命中项（摘要仅用于列表预览） */
+export interface AssistantConversationHit {
+  id: LongId
+  title: string
+  updateTime: string
+  snippet: string
+  /** TITLE=标题命中 / CONTENT=正文命中 / null=最近列表（q 空） */
+  matchType?: 'TITLE' | 'CONTENT' | null
+}
+
+/** PA-18 历史对话游标分页结果 */
+export interface AssistantConversationPage {
+  items: AssistantConversationHit[]
+  nextCursor: string | null
+  hasMore: boolean
+}
+
 /** PA-5 我的产物聚合条目（两源归一；前端据此分栏 + 路由下载/预览端点） */
 export interface ArtifactItem {
   /** conversation | execution */

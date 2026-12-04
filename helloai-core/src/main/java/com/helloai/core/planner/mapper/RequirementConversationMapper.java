@@ -1,8 +1,12 @@
 package com.helloai.core.planner.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.helloai.core.planner.assistant.entity.AssistantConversationSearchRow;
 import com.helloai.core.planner.entity.RequirementConversation;
 import org.apache.ibatis.annotations.Param;
+
+import java.time.OffsetDateTime;
+import java.util.List;
 
 /**
  * 需求澄清会话 Mapper。
@@ -42,4 +46,41 @@ public interface RequirementConversationMapper extends BaseMapper<RequirementCon
                       @Param("decision") String decision,
                       @Param("repoUrl") String repoUrl,
                       @Param("preflightJson") String preflightJson);
+
+    /**
+     * `PA-18` 取存活会话 id 并加行锁（删除事务与助理落库事务的第一条语句）。
+     *
+     * <p><b>只返回 id 不返回实体</b>：自定义 SQL 返回整实体不会套用 {@code autoResultMap}，
+     * jsonb 列（{@code final_package} / {@code git_preflight} / {@code forked_message_ids}）
+     * 会因缺少 TypeHandler 而反序列化失败。调用方拿到非 null 后再走 {@code getById} 读明细
+     * （同一事务内已持行锁，读到的就是锁内最新版本）。</p>
+     *
+     * @return 存活（{@code deleted=0}）会话 id；null = 不存在或已删除
+     */
+    Long selectAliveIdForUpdate(@Param("conversationId") Long conversationId);
+
+    /**
+     * `PA-18` 助理会话全文检索（标题或正文 ILIKE）。
+     *
+     * @param pattern   已转义并加 `%...%` 的 ILIKE 模式
+     * @param cursorTime 游标时间；null = 第一页
+     * @param cursorId   游标 id；与 cursorTime 同为空或同非空
+     * @param limitPlusOne 取 {@code limit + 1} 用于判断 hasMore
+     */
+    List<AssistantConversationSearchRow> searchAssistantConversations(
+            @Param("ownerId") Long ownerId,
+            @Param("pattern") String pattern,
+            @Param("cursorTime") OffsetDateTime cursorTime,
+            @Param("cursorId") Long cursorId,
+            @Param("limitPlusOne") int limitPlusOne);
+
+    /** `PA-18` 助理会话最近列表（`q` 空路径，摘要取最后一条消息）。 */
+    List<AssistantConversationSearchRow> listRecentAssistantConversations(
+            @Param("ownerId") Long ownerId,
+            @Param("cursorTime") OffsetDateTime cursorTime,
+            @Param("cursorId") Long cursorId,
+            @Param("limitPlusOne") int limitPlusOne);
+
+    /** `PA-18` 删除前统计由该会话派生的子需求会话数（仅日志，不拦截）。 */
+    long countChildConversations(@Param("conversationId") Long conversationId);
 }

@@ -78,4 +78,14 @@ public interface AssistantChatService {
      * 种子内容，不改变血缘字段。</p>
      */
     Long createTaskFromContext(Long conversationId, Long forkedFromMessageId, List<Long> selectedMessageIds);
+
+    /**
+     * `PA-18` 删除助理会话（幂等）：附件与 KB 分片物理删，消息/上下文摘要/会话逻辑删。
+     *
+     * <p>与在跑轮次共用 Redis 会话锁，并在 DB 事务内先取会话行锁；活跃技能运行
+     * （{@code PENDING}/{@code RUNNING}）以 409 拒绝。子需求会话/任务不级联。</p>
+     *
+     * @throws com.helloai.common.base.BizException 非助理会话 400 / 非本人 403 / 活跃技能 409
+     */
+    void deleteConversation(Long conversationId);
 }

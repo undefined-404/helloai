@@ -75,6 +75,19 @@ public class KnowledgeBaseService {
         repository.clearSource(source);
     }
 
+    /**
+     * `PA-18` 清空某会话的全部分片（会话删除级联；派生数据硬删）。
+     *
+     * <p><b>不受 {@code helloai.kb.enabled} 开关约束</b>：分片可能是开关开启时写入的，
+     * 关闭后仍需随会话删除清理；开关只管「摄入/检索」新流量。与删除共用同一事务：
+     * 清理失败则整体回滚，避免会话已删而分片残留。</p>
+     *
+     * @return 删除行数
+     */
+    public int clearConversation(Long conversationId) {
+        return repository.clearConversation(conversationId);
+    }
+
     /** 按来源 + 分片键取单个分片（引用溯源卡片，REF-4.3）。空可选。 */
     public java.util.Optional<KnowledgeHit> chunkByKey(String source, int chunkIdx) {
         if (!kbProperties.isEnabled()) {

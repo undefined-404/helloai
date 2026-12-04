@@ -2,6 +2,7 @@ package com.helloai.core.planner.attachment;
 
 import com.helloai.common.base.BizException;
 import com.helloai.common.config.ChatAttachmentProperties;
+import com.helloai.core.knowledge.KnowledgeBaseService;
 import com.helloai.core.planner.entity.ChatAttachment;
 import com.helloai.core.planner.mapper.ChatAttachmentMapper;
 import com.helloai.core.planner.service.ChatAttachmentService.UploadFile;
@@ -39,6 +40,7 @@ class ChatAttachmentServiceImplTest {
     private final ArtifactStorage storage = mock(ArtifactStorage.class);
     private final ChatAttachmentParseWorker parseWorker = mock(ChatAttachmentParseWorker.class);
     private final ArtifactReferencePort artifactReferencePort = mock(ArtifactReferencePort.class);
+    private final KnowledgeBaseService knowledgeBaseService = mock(KnowledgeBaseService.class);
     private ChatAttachmentServiceImpl service;
 
     @BeforeEach
@@ -49,7 +51,7 @@ class ChatAttachmentServiceImplTest {
         // （uploadBatch / saveArtifact 都写 store() 的返回值），故默认放行；
         // 「外部 https 地址不越权删」由专门用例覆盖为 false。
         when(storage.supports(any())).thenReturn(true);
-        service = new ChatAttachmentServiceImpl(storage, new ChatAttachmentProperties(), parseWorker, artifactReferencePort);
+        service = new ChatAttachmentServiceImpl(storage, new ChatAttachmentProperties(), parseWorker, artifactReferencePort, knowledgeBaseService);
         // ServiceImpl 的 baseMapper 由 Spring 注入，单测里手工塞
         ReflectionTestUtils.setField(service, "baseMapper", mapper);
     }
@@ -164,7 +166,7 @@ class ChatAttachmentServiceImplTest {
     void shouldRejectOversizedFileBeforeStoring() {
         ChatAttachmentProperties props = new ChatAttachmentProperties();
         props.setMaxFileSizeBytes(16);
-        ChatAttachmentServiceImpl small = new ChatAttachmentServiceImpl(storage, props, parseWorker, artifactReferencePort);
+        ChatAttachmentServiceImpl small = new ChatAttachmentServiceImpl(storage, props, parseWorker, artifactReferencePort, knowledgeBaseService);
         ReflectionTestUtils.setField(small, "baseMapper", mapper);
 
         byte[] big = "超过十六字节的内容".getBytes(StandardCharsets.UTF_8);
@@ -259,6 +261,25 @@ class ChatAttachmentServiceImplTest {
         verify(mapper).physicalDeleteByConversationId(7L);
         verify(storage).removeObject("helloai", "chat-7/2026/11/0/0/a.png");
         verify(storage).removeObject("helloai", "chat-7/2026/11/0/0/b.png");
+    }
+
+    @Test
+    @DisplayName("PA-18 整片删除：同事务清理该会话的 kb_chunk（会话没了分片不可达，必须硬删）")
+    void deleteByConversationShouldClearKnowledgeChunks() {
+        when(mapper.selectPurgeRefsByConversationId(7L)).thenReturn(List.of());
+        when(mapper.physicalDeleteByConversationId(7L)).thenReturn(0);
+
+        service.deleteByConversation(7L);
+
+        verify(knowledgeBaseService).clearConversation(7L);
+    }
+
+    @Test
+    @DisplayName("PA-18 整片删除：conversationId 为空时不触发知识库清理（不能退化成全表删）")
+    void deleteByConversationShouldNotClearKnowledgeWhenIdNull() {
+        service.deleteByConversation(null);
+
+        verify(knowledgeBaseService, never()).clearConversation(any());
     }
 
     @Test

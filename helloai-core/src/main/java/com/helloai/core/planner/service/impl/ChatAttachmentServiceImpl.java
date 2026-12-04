@@ -3,6 +3,7 @@ package com.helloai.core.planner.service.impl;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.helloai.common.base.BizException;
 import com.helloai.common.constant.ChatAttachmentParseStatus;
+import com.helloai.core.knowledge.KnowledgeBaseService;
 import com.helloai.core.planner.attachment.ChatAttachmentParseWorker;
 import com.helloai.common.config.ChatAttachmentProperties;
 import com.helloai.core.planner.attachment.ContentKind;
@@ -72,6 +73,8 @@ public class ChatAttachmentServiceImpl extends ServiceImpl<ChatAttachmentMapper,
      * 走 system 域端口而非直捅 task 域 Mapper（§6 依赖方向 + 判据 16 端口归属看方向）。
      */
     private final ArtifactReferencePort artifactReferencePort;
+    /** `PA-18`：会话删除时同步清理该会话的知识库解析分片（派生数据，硬删）。 */
+    private final KnowledgeBaseService knowledgeBaseService;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -256,13 +259,17 @@ public class ChatAttachmentServiceImpl extends ServiceImpl<ChatAttachmentMapper,
         // 含 deleted=1 残留行，与 physicalDeleteByConversationId 同口径（少捞一行=那个对象永不回收）
         List<ChatAttachment> refs = baseMapper.selectPurgeRefsByConversationId(conversationId);
         int removed = baseMapper.physicalDeleteByConversationId(conversationId);
+        // PA-18：附件解析可能已 ingest 到 kb_chunk（source=chat:{conv}:{att}）。
+        // 会话删除后分片仍可达会泄漏附件正文，必须随附件一并清（同一事务内硬删）。
+        int kbChunks = knowledgeBaseService.clearConversation(conversationId);
         if (refs == null || refs.isEmpty()) {
-            log.info("会话附件整片删除：该会话无附件行: conversationId={}", conversationId);
+            log.info("会话附件整片删除：该会话无附件行: conversationId={}, kbChunks={}",
+                    conversationId, kbChunks);
             return removed;
         }
         afterCommit(() -> purgeObjects(refs));
-        log.info("会话附件整片删除: conversationId={}, rows={}, purgeCandidates={}",
-                conversationId, removed, refs.size());
+        log.info("会话附件整片删除: conversationId={}, rows={}, purgeCandidates={}, kbChunks={}",
+                conversationId, removed, refs.size(), kbChunks);
         return removed;
     }
 

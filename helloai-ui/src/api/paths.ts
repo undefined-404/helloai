@@ -246,6 +246,9 @@ export const paths = {
     assistantStreamRegenerate: (id: string | number) =>
       `/requirement-conversations/assistant/streamRegenerate/${enc(id)}`,
     assistantCreateTaskFromContext: (id: string | number) => `/requirement-conversations/assistant/createTaskFromContextById/${enc(id)}`,
+    // PA-18：工作台历史对话检索 / 删除
+    assistantSearch: '/requirement-conversations/assistant/search',
+    assistantDelete: (id: string | number) => `/requirement-conversations/assistant/deleteById/${enc(id)}`,
     // PA-12：上下文窗口占用 / 手动压缩
     contextWindow: (id: string | number) => `/requirement-conversations/contextWindowById/${enc(id)}`,
     compact: (id: string | number) => `/requirement-conversations/compactById/${enc(id)}`,
