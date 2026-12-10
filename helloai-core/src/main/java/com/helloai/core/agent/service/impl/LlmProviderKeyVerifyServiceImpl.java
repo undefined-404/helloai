@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -126,27 +127,40 @@ public class LlmProviderKeyVerifyServiceImpl implements LlmProviderKeyVerifyServ
         }
     }
 
-    /** 按协议类型构造最小探测请求。 */
-    private HttpRequest buildRequest(LlmProviderProfile provider, String baseUrl,
-                                     String apiKey, String model) throws Exception {
+    /** 按协议类型构造最小探测请求。public 供跨包单测直接断言请求形态。 */
+    public HttpRequest buildRequest(LlmProviderProfile provider, String baseUrl,
+                                    String apiKey, String model) throws Exception {
+        String normalizedProtocol = normalizeProtocolType(provider.protocolType());
         String body = objectMapper.writeValueAsString(Map.of(
                 "model", model,
                 "max_tokens", 1,
                 "messages", List.of(Map.of("role", "user", "content", "ping"))
         ));
-        String endpoint = buildEndpoint(provider.protocolType(), baseUrl);
+        String endpoint = buildEndpoint(normalizedProtocol, baseUrl);
         HttpRequest.Builder builder = HttpRequest.newBuilder()
                 .uri(URI.create(endpoint))
                 .timeout(REQUEST_TIMEOUT)
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
-        if (PROTOCOL_ANTHROPIC.equals(provider.protocolType())) {
+        if (PROTOCOL_ANTHROPIC.equals(normalizedProtocol)) {
             builder.header("x-api-key", apiKey);
             builder.header("anthropic-version", "2023-06-01");
         } else {
             builder.header("Authorization", "Bearer " + apiKey);
         }
         return builder.build();
+    }
+
+    /**
+     * 协议类型归一：trim + 大写（Locale.ROOT）。
+     *
+     * <p>对齐 {@code LlmProviderChatClientFactoryRegistry#normalizeProtocolType} 的
+     * 大写入主意向、另加 trim 兜空白——DB 写入小写/带空格协议类型时，探测路径不致
+     * 误走 Bearer 分支返回 401。注：Registry/Catalog 两侧仅 toUpperCase、缺 trim，
+     * 此处比它们更宽，后续可收敛到共享归一工具。</p>
+     */
+    public static String normalizeProtocolType(String protocolType) {
+        return protocolType == null ? null : protocolType.trim().toUpperCase(Locale.ROOT);
     }
 
     /** 拼接探测端点：Base URL 已含 /v1 时不再重复拼接。 */

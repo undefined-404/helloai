@@ -13,6 +13,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.net.http.HttpRequest;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -47,6 +48,37 @@ class LlmProviderKeyVerifyServiceTest {
 
     private LlmProviderProfile provider(String defaultModel) {
         return new LlmProviderProfile(PROVIDER_CODE, null, null, defaultModel, "OPENAI_COMPATIBLE", 1, null);
+    }
+
+    private LlmProviderProfile providerWithProtocol(String defaultModel, String protocolType) {
+        return new LlmProviderProfile(PROVIDER_CODE, null, null, defaultModel, protocolType, 1, null);
+    }
+
+    @Test
+    @DisplayName("buildRequest：小写 anthropic_compatible 归一化后走 x-api-key + /v1/messages")
+    void buildRequest_lowercaseAnthropic_normalizedToXApiKey() throws Exception {
+        LlmProviderProfile p = providerWithProtocol("claude-model", "  anthropic_compatible  ");
+        LlmProviderKeyVerifyServiceImpl impl = ((LlmProviderKeyVerifyServiceImpl) verifyService);
+
+        HttpRequest req = impl.buildRequest(p, "https://api.example.com", "sk-anthropic", "claude-model");
+
+        assertThat(req.uri().getPath()).isEqualTo("/v1/messages");
+        assertThat(req.headers().firstValue("x-api-key")).hasValue("sk-anthropic");
+        assertThat(req.headers().firstValue("anthropic-version")).hasValue("2023-06-01");
+        assertThat(req.headers().firstValue("Authorization")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("buildRequest：OPENAI_COMPATIBLE 走 Bearer + /v1/chat/completions")
+    void buildRequest_openai_usesBearer() throws Exception {
+        LlmProviderProfile p = providerWithProtocol("gpt-model", "OPENAI_COMPATIBLE");
+        LlmProviderKeyVerifyServiceImpl impl = ((LlmProviderKeyVerifyServiceImpl) verifyService);
+
+        HttpRequest req = impl.buildRequest(p, "https://api.openai.com/v1", "sk-openai", "gpt-model");
+
+        assertThat(req.uri().getPath()).isEqualTo("/v1/chat/completions");
+        assertThat(req.headers().firstValue("Authorization")).hasValue("Bearer sk-openai");
+        assertThat(req.headers().firstValue("x-api-key")).isEmpty();
     }
 
     @Test

@@ -41,6 +41,8 @@ FILES=(
   "HelloAI 任务约束类型化试点实施计划（2026-11-23）.md"
   "HelloAI 拆解并发 fencing 实施计划（2026-11-26）.md"
   "HelloAI superpowers 规划链借鉴落地实施计划（2026-12-02）.md"
+  "HelloAI LLM Provider 模型标准化实施计划（2026-12-10）.md"
+  "HelloAI 平台 API Key 额度记账实施计划（2026-12-10）.md"
 )
 
 # Windows 的 Store 存根 `python3` 存在但不可用（rc≠0、无输出），先验证再采用。
@@ -67,15 +69,15 @@ S = ["待开始","设计中","实现中","验证中","已完成","部分完成",
 # 号段两段式：`X-\d+`（连字符**必选**）+ 独立的 `L\d+`。
 #
 # `CT`（任务约束类型化试点）2026-11-26 扩入第一段；`SP`（superpowers 规划链借鉴落地）2026-12-02 扩入；
-# `CR`（对话链路收敛）2026-12-02 扩入。
+# `CR`（对话链路收敛）2026-12-02 扩入；`LP`（Provider 模型标准化）/`AC`（API Key 额度记账）2026-12-10 扩入。
 #
 # ★`L\d+` 为什么单独一段、且不能靠把连字符写成可选来解决：一旦写成 `S-?\d+`，
 # 「任务拆解领域无关化」计划里规划期的单章号 `S2`/`S3`/`S4`（讲的是 CODE_STYLE 章节，
 # 不是任务编号）会被当成 S 号段任务行解析，末两列按状态读必然误判——本轮实测立即红三行。
 # 连字符是号段身份的一部分：任务编号恒带 `-`，章节号恒不带。`L1`~`L4`（拆解并发 fencing
 # 的分层号）是唯一无连字符的**真任务编号**，故单列一条分支精确匹配 `L` + 数字。
-ID = re.compile(r"^\| [*`]{0,2}((?:SKX|MSG|SL|RV|SR|PA|PC|S|W|ATT|TD|REF|M|MA\d+|GT|DU|Q|VU|CT|SP|CR)-\d+|L\d+)[^|]*\|")
-SEC = re.compile(r"^#{2,4} [*`]{0,2}((?:SKX|MSG|SL|RV|SR|PA|PC|S|W|ATT|TD|MA\d+|GT|DU|Q|VU|CT|SP|CR)-\d+|L\d+)")
+ID = re.compile(r"^\| [*`]{0,2}((?:SKX|MSG|SL|RV|SR|PA|PC|S|W|ATT|TD|REF|M|MA\d+|GT|DU|Q|VU|CT|SP|CR|LP|AC)-\d+|L\d+)[^|]*\|")
+SEC = re.compile(r"^#{2,4} [*`]{0,2}((?:SKX|MSG|SL|RV|SR|PA|PC|S|W|ATT|TD|MA\d+|GT|DU|Q|VU|CT|SP|CR|LP|AC)-\d+|L\d+)")
 ls = io.open(sys.argv[1], encoding="utf-8").read().split("\n")
 bad, checked = [], 0
 header = None
