@@ -147,15 +147,11 @@ export const paths = {
     llmProviderDelete: (id: string | number) => `/admin/llm-providers/deleteById/${enc(id)}`,
     llmProviderToggle: (id: string | number) => `/admin/llm-providers/toggleById/${enc(id)}`,
     llmProviderApiKey: (id: string | number) => `/admin/llm-providers/saveApiKeyById/${enc(id)}`,
-    /** `M-7` 批量写入（请求体为纯字符串，可含多把）。 */
+    /** 批量粘贴（请求体为纯字符串，可含多把；`G-064` 以最后一把为准）。 */
     llmProviderApiKeys: (id: string | number) => `/admin/llm-providers/saveApiKeysById/${enc(id)}`,
-    /** `M-8` Key 列表（主 / 备 / 历史，不含密文）。 */
+    /** Key 列表（正常只有当前生效的一把，不含密文）。 */
     llmProviderApiKeyList: (id: string | number) => `/admin/llm-providers/listApiKeysByProviderId/${enc(id)}`,
-    /** `M-8` 手动切换启用位。 */
-    llmProviderApiKeyActivate: (id: string | number, credentialId: string | number) => `/admin/llm-providers/activateApiKeyByProviderIdAndCredentialId/${enc(id)}/${enc(credentialId)}`,
-    /** `M-8` 停用（停用启用位时会自动顶替最旧备位）。 */
-    llmProviderApiKeyDeactivate: (id: string | number, credentialId: string | number) => `/admin/llm-providers/deactivateApiKeyByProviderIdAndCredentialId/${enc(id)}/${enc(credentialId)}`,
-    /** `M-8` 删除（软删）。 */
+    /** 删除（软删）。 */
     llmProviderApiKeyDelete: (id: string | number, credentialId: string | number) => `/admin/llm-providers/deleteApiKeyByProviderIdAndCredentialId/${enc(id)}/${enc(credentialId)}`,
     llmProviderVerifyApiKey: (id: string | number) => `/admin/llm-providers/verifyApiKeyById/${enc(id)}`,
     llmProviderModels: (id: string | number) => `/admin/llm-providers/listModelsByProviderId/${enc(id)}`,
@@ -164,6 +160,10 @@ export const paths = {
     llmProviderModelDelete: (id: string | number, name: string) => `/admin/llm-providers/deleteModelByProviderIdAndName/${enc(id)}/${enc(name)}`,
     llmProviderModelToggle: (id: string | number, name: string) => `/admin/llm-providers/toggleModelByProviderIdAndName/${enc(id)}/${enc(name)}`,
     llmProviderModelSetDefault: (id: string | number, name: string) => `/admin/llm-providers/setDefaultModelByProviderIdAndName/${enc(id)}/${enc(name)}`,
+    // G-061/LP-6 厂商预设目录（九宫格数据源，provider-preset.json 单源下发）
+    llmProviderPresets: '/admin/llm-providers/presets',
+    // G-061/LP-1 发现 Provider 候选模型（POST {baseUrl}/v1/models，不落库）
+    llmProviderDiscoverModels: (id: string | number) => `/admin/llm-providers/discoverModels/${enc(id)}`,
     prompts: '/admin/prompts',
     promptById: (id: string | number) => `/admin/prompts/getById/${enc(id)}`,
     promptDefault: '/admin/prompts/getDefaultByRole',

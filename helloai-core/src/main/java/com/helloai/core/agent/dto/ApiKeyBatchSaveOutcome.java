@@ -1,42 +1,21 @@
 package com.helloai.core.agent.dto;
 
-import java.util.List;
-
 /**
- * 批量保存 API Key 的结果（`M-7`）。
+ * 批量粘贴 API Key 的结果（`G-064` 单行模型）。
  *
- * <p>与单把的 {@link ApiKeySaveOutcome} 并列：单把回答「这一把是新落库还是已存在」，
- * 本记录回答「这批里有几把新的、几把已经在了」。</p>
+ * <p>拆分后只取**最后一把**覆盖当前 Key，其余丢弃；本记录回传解析出的把数与最终生效的指纹。</p>
  *
- * <p><b>语义</b>（对齐 magpie {@code internal/provider/keys.go:183-222} 的 {@code AddKeys}
- * 返回的 {@code (added, had)}）：</p>
- * <ul>
- *   <li>{@code added} —— 本次**新落库**的把数；</li>
- *   <li>{@code alreadyExists} —— 命中同 provider 内已有指纹、**被跳过**的把数；</li>
- *   <li>{@code primaryActivated} —— 本批是否触发了「启用位」变更（即该 provider 原本没有
- *       ACTIVE 凭证，由本批首把升为 ACTIVE）。已有主 Key ⇒ 恒为 {@code false}，因为
- *       magpie 的 {@code AddKeys} 在 {@code p.Key != ""} 时**只往备位追加、不覆盖主 key**。</li>
- * </ul>
- *
- * @param added              新落库把数
- * @param alreadyExists      已存在（跳过）把数
- * @param primaryActivated   是否本次把首把升为启用位
- * @param addedFingerprints  新落库各把的指纹（不暴露明文），顺序与输入一致
+ * @param parsed      输入中解析出的 Key 把数（仅用于告知忽略了几把）
+ * @param fingerprint 实际保存（覆盖当前行）的那把 Key 的指纹；**不可逆，不暴露明文**
  */
-public record ApiKeyBatchSaveOutcome(int added, int alreadyExists, boolean primaryActivated,
-                                     List<String> addedFingerprints) {
+public record ApiKeyBatchSaveOutcome(int parsed, String fingerprint) {
 
-    public ApiKeyBatchSaveOutcome {
-        addedFingerprints = addedFingerprints == null ? List.of() : List.copyOf(addedFingerprints);
+    public static ApiKeyBatchSaveOutcome of(int parsed, String fingerprint) {
+        return new ApiKeyBatchSaveOutcome(parsed, fingerprint);
     }
 
-    public static ApiKeyBatchSaveOutcome of(int added, int alreadyExists, boolean primaryActivated,
-                                            List<String> addedFingerprints) {
-        return new ApiKeyBatchSaveOutcome(added, alreadyExists, primaryActivated, addedFingerprints);
-    }
-
-    /** 验收口径文案：「新增 N 把 / 已存在 M 把」。 */
+    /** 验收口径文案：「已保存最后一把（共解析 N 把）」。 */
     public String message() {
-        return "新增 " + added + " 把 / 已存在 " + alreadyExists + " 把";
+        return "已保存最后一把（共解析 " + parsed + " 把）";
     }
 }

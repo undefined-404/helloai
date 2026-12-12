@@ -54,10 +54,9 @@ public class AdminProviderConfigController {
     }
 
     /**
-     * 写入（轮换）平台级 API Key，实时生效无需重启。
+     * 写入（覆盖）平台级 API Key，实时生效无需重启。
      *
-     * <p>`M-6`：同一 provider 下同一 Key 二次录入 ⇒ 返回 {@code created=false} +
-     * 「已存在」文案，**不重复落库**。</p>
+     * <p>`G-064` 单行覆盖：保存即覆盖当前 Key，不累积历史行。</p>
      */
     @SaCheckPermission("platform-provider:edit")
     @PutMapping("/saveApiKeyByProvider/{provider}")
@@ -67,8 +66,8 @@ public class AdminProviderConfigController {
             return R.fail("apiKey 不能为空");
         }
         ApiKeySaveOutcome outcome = platformProviderConfigService.saveApiKey(provider, req.getApiKey());
-        log.info("管理员配置平台级 API Key: provider={}, created={}, fingerprint={}",
-                provider, outcome.created(), outcome.fingerprint());
+        log.info("管理员配置平台级 API Key: provider={}, fingerprint={}",
+                provider, outcome.fingerprint());
         return R.ok(LlmProviderApiKeyResponse.from(outcome));
     }
 

@@ -3,6 +3,7 @@ package com.helloai.core.system.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.helloai.common.base.BizException;
+import com.helloai.core.system.dto.DiscoveredTokenLimits;
 import com.helloai.core.system.entity.LlmProviderModel;
 import com.helloai.core.system.mapper.LlmProviderModelMapper;
 import com.helloai.core.system.port.ModelCapabilities;
@@ -34,6 +35,13 @@ public class LlmProviderModelServiceImpl extends ServiceImpl<LlmProviderModelMap
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void saveProviderModels(Long providerId, String providerCode, List<String> modelNames, String defaultModel) {
+        saveProviderModels(providerId, providerCode, modelNames, defaultModel, null);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void saveProviderModels(Long providerId, String providerCode, List<String> modelNames, String defaultModel,
+                                   Map<String, DiscoveredTokenLimits> tokenLimits) {
         if (providerId == null) {
             throw new BizException("Provider ID 不能为空");
         }
@@ -92,6 +100,14 @@ public class LlmProviderModelServiceImpl extends ServiceImpl<LlmProviderModelMap
             model.setCapabilities(reused == null || reused.isEmpty()
                     ? ModelCapabilities.conservative().toRawMap()
                     : reused);
+            // L2-3：发现结果归一出的上下文/输出 token 上限随「勾选导入」透传落库；未携带 → null 不兜错。
+            if (tokenLimits != null) {
+                DiscoveredTokenLimits limits = tokenLimits.get(normalizedName);
+                if (limits != null) {
+                    model.setContextWindowTokens(limits.contextWindowTokens());
+                    model.setMaxOutputTokens(limits.maxOutputTokens());
+                }
+            }
             sortOrder += 10;
             save(model);
         }
@@ -134,6 +150,13 @@ public class LlmProviderModelServiceImpl extends ServiceImpl<LlmProviderModelMap
     @Override
     @Transactional(rollbackFor = Exception.class)
     public LlmProviderModel addModel(Long providerId, String providerCode, String modelName, boolean isDefault) {
+        return addModel(providerId, providerCode, modelName, isDefault, null, null);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public LlmProviderModel addModel(Long providerId, String providerCode, String modelName, boolean isDefault,
+                                     Integer contextWindowTokens, Integer maxOutputTokens) {
         if (providerId == null || modelName == null || modelName.isBlank()) {
             throw new BizException("Provider ID 和模型名称不能为空");
         }
@@ -168,9 +191,13 @@ public class LlmProviderModelServiceImpl extends ServiceImpl<LlmProviderModelMap
         // `M-9`：`V112` 摘掉 capabilities 列默认值后，新增模型必须显式写谓词（否则 NOT NULL 违约 →
         // 「添加模型」500）。新行能力未知 ⇒ 保守面（text-only、无 reasoning/工具/联网，fail-closed）。
         model.setCapabilities(ModelCapabilities.conservative().toRawMap());
+        // `LP-3`：token 上限随「发现模型」归一结果透传落库（未知为 null，不兜错）。
+        model.setContextWindowTokens(contextWindowTokens);
+        model.setMaxOutputTokens(maxOutputTokens);
         save(model);
 
-        log.info("Provider 模型已添加: providerId={}, modelName={}, isDefault={}", providerId, modelName, isDefault);
+        log.info("Provider 模型已添加: providerId={}, modelName={}, isDefault={}, ctxTokens={}, outTokens={}",
+                providerId, modelName, isDefault, contextWindowTokens, maxOutputTokens);
         return model;
     }
 

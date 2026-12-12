@@ -193,7 +193,7 @@
                 aria-label="LLM 供应商列表"
               >
                 <div
-                  v-for="(p, idx) in providers"
+                  v-for="(p, idx) in configuredProviders"
                   :key="p.id"
                   class="provider-item"
                   :class="{ active: selectedId === p.id }"
@@ -230,6 +230,47 @@
                     {{ p.providerCode }}
                   </div>
                 </div>
+                <button
+                  v-if="unconfiguredProviders.length > 0"
+                  type="button"
+                  class="provider-unconfigured-toggle"
+                  :aria-expanded="showUnconfigured"
+                  @click="showUnconfigured = !showUnconfigured"
+                >
+                  <el-icon class="toggle-arrow" :class="{ open: showUnconfigured }"><ArrowRight /></el-icon>
+                  未配置 Key（{{ unconfiguredProviders.length }}）
+                </button>
+                <template v-if="showUnconfigured">
+                  <div
+                    v-for="(p, uIdx) in unconfiguredProviders"
+                    :key="p.id"
+                    class="provider-item unconfigured"
+                    :class="{ active: selectedId === p.id }"
+                    role="option"
+                    :aria-selected="selectedId === p.id"
+                    tabindex="0"
+                    @click="selectedId = p.id"
+                    @keydown="onProviderKeydown($event, configuredProviders.length + uIdx)"
+                  >
+                    <div class="provider-item-name">
+                      <el-icon class="status-dot off">
+                        <CircleCloseFilled />
+                      </el-icon>
+                      <span>{{ p.providerName }}</span>
+                      <el-tag
+                        v-if="p.builtin === 1"
+                        type="info"
+                        size="small"
+                        class="tag-builtin"
+                      >
+                        内置
+                      </el-tag>
+                    </div>
+                    <div class="provider-item-code">
+                      {{ p.providerCode }}
+                    </div>
+                  </div>
+                </template>
                 <el-empty
                   v-if="!providersLoading && providers.length === 0"
                   description="还没有配置任何 LLM Provider"
@@ -793,9 +834,10 @@
       </template>
     </el-dialog>
 
-    <!-- 添加模型两步式弹窗（V59）：第一步选供应商，第二步填类型 + API 密钥并自动验证 -->
+    <!-- 添加模型（LP-7）：选供应商九宫格 → 单页填 API Key + 模型多选勾选导入 -->
     <ProviderPickerDialog
       v-model="pickerVisible"
+      :configured-codes="configuredProviderCodes"
       @pick="handlePickProvider"
     />
     <AddModelFormDialog
@@ -825,7 +867,8 @@ import {
   CircleCheck,
   MagicStick,
   Cpu,
-  BellFilled
+  BellFilled,
+  ArrowRight
 } from '@element-plus/icons-vue'
 import {
   settingsApi,
@@ -839,7 +882,7 @@ import {
 import ProviderPickerDialog from './settings/ProviderPickerDialog.vue'
 import AddModelFormDialog from './settings/AddModelFormDialog.vue'
 import ProviderApiKeysDialog from './settings/ProviderApiKeysDialog.vue'
-import type { CatalogProvider } from './settings/providerCatalog'
+import type { PickerEntry } from './settings/providerCatalog'
 import type { LongId } from '@/types'
 import { useNotificationStore } from '@/stores/notification'
 
@@ -890,6 +933,20 @@ const isDirty = computed(() =>
 const providers = ref<LlmProviderResponse[]>([])
 const providersLoading = ref(false)
 const selectedId = ref<LongId | null>(null)
+
+/** 已配置 API Key 的厂商（列表主展示区）。 */
+const configuredProviders = computed(() => providers.value.filter(p => p.apiKeyConfigured))
+// 九宫格置灰依据：已配置 Key 的厂商 code（防二次配置，覆盖走详情页「配置 Key」）
+const configuredProviderCodes = computed(() => configuredProviders.value.map(p => p.providerCode))
+/** 未配置 API Key 的厂商（默认折叠，保留选中/配 Key 入口避免死锁）。 */
+const unconfiguredProviders = computed(() => providers.value.filter(p => !p.apiKeyConfigured))
+const showUnconfigured = ref(false)
+/** 键盘漫游的可见序：已配置组在前，展开时未配置组随后（与 DOM 渲染顺序一致）。 */
+const visibleProviders = computed(() =>
+  showUnconfigured.value
+    ? [...configuredProviders.value, ...unconfiguredProviders.value]
+    : configuredProviders.value
+)
 
 const selectedProvider = computed<LlmProviderResponse | null>(
   () => providers.value.find(p => p.id === selectedId.value) || null
@@ -952,10 +1009,10 @@ function billingLabel(type?: string): string {
   return BILLING_TYPE_OPTIONS.find(o => o.value === value)?.label?.replace(/（敬请期待）$/, '') || value
 }
 
-// ---- 添加模型两步式弹窗（V59）----
+// ---- 添加模型三步式弹窗（LP-7）：九宫格选供应商 → 填 Key → 发现勾选导模型 ----
 const pickerVisible = ref(false)
 const addModelVisible = ref(false)
-const addModelInitial = ref<CatalogProvider | null>(null)
+const addModelInitial = ref<PickerEntry | null>(null)
 const verifyingKeyId = ref<LongId | null>(null)
 // 博查 Key 手动验证 loading（与供应商验证同源：按钮转圈 + 过程消息提示）
 const verifyingWebSearchKey = ref(false)
@@ -964,8 +1021,8 @@ function openPickerDialog() {
   pickerVisible.value = true
 }
 
-/** 第一步选中供应商 → 进入第二步表单。 */
-function handlePickProvider(entry: CatalogProvider) {
+/** 第一步选中供应商（九宫格项或自定义模型卡片）→ 进入第二步填 Key 表单。 */
+function handlePickProvider(entry: PickerEntry) {
   addModelInitial.value = entry
   addModelVisible.value = true
 }
@@ -1118,16 +1175,19 @@ function handleReset() {
 function onProviderKeydown(e: KeyboardEvent, idx: number) {
   if (e.key === 'Enter' || e.key === ' ') {
     e.preventDefault()
-    selectedId.value = providers.value[idx].id
+    selectedId.value = visibleProviders.value[idx]?.id ?? null
     return
   }
   if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
   e.preventDefault()
+  const items = (e.currentTarget as HTMLElement)
+    .closest('.provider-list')
+    ?.querySelectorAll<HTMLElement>('.provider-item')
+  if (!items || items.length === 0) return
   const next = e.key === 'ArrowDown'
-    ? Math.min(idx + 1, providers.value.length - 1)
+    ? Math.min(idx + 1, items.length - 1)
     : Math.max(idx - 1, 0)
-  const list = (e.currentTarget as HTMLElement).parentElement
-  list?.querySelectorAll<HTMLElement>('.provider-item')[next]?.focus()
+  items[next]?.focus()
 }
 
 /** 通用复制到剪贴板，回退到旧 execCommand 兼容 HTTPS 外的环境。 */
@@ -1325,7 +1385,7 @@ function openApiKeysDialog(row: LlmProviderResponse) {
   apiKeysDialogVisible.value = true
 }
 
-/** `M-8`：主备状态变过 ⇒ 刷新 Provider 列表（脱敏值 / 是否已配置可能都变了）。 */
+/** Key 变过 ⇒ 刷新 Provider 列表（脱敏值 / 是否已配置可能都变了）。 */
 async function handleApiKeysChanged() {
   await loadProviders()
 }
@@ -1340,13 +1400,9 @@ async function handleSaveKey() {
   try {
     // 后端 /api/admin/llm-providers/{id}/api-key 接收纯字符串，request.ts 默认按 JSON 提交会多包一层引号；
     // 这里用 settingsApi 中显式声明 Content-Type: text/plain 的版本。
-    const result = await settingsApi.saveLlmProviderApiKey(providerId, newApiKey.value.trim())
-    // `M-6`：同 provider 内同指纹 ⇒ 后端未重复落库
-    if (result?.created === false) {
-      ElMessage.warning(`该 API Key 已存在，未重复保存${result.fingerprint ? `（指纹 ${result.fingerprint}）` : ''}`)
-    } else {
-      ElMessage.success('API Key 已生效，无需重启')
-    }
+    await settingsApi.saveLlmProviderApiKey(providerId, newApiKey.value.trim())
+    // `G-064` 单行覆盖：重复保存同一把也是成功（覆盖为同值）
+    ElMessage.success('API Key 已生效，无需重启')
     keyDialogVisible.value = false
     await loadProviders()
     // 保存后自动验证连通性（最小请求探测）
@@ -1692,6 +1748,34 @@ onMounted(() => {
 .provider-item.active {
   background: var(--ha-primary-light);
   border-color: var(--ha-primary-muted);
+}
+/* 未配置 Key 折叠组：按钮头 + 弱化条目 */
+.provider-unconfigured-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  margin: 6px 0 4px;
+  padding: 6px 12px;
+  border: none;
+  background: transparent;
+  color: var(--ha-ink-secondary, #8a8f9d);
+  font-size: 12px;
+  cursor: pointer;
+  border-radius: var(--ha-radius-md);
+  text-align: left;
+}
+.provider-unconfigured-toggle:hover {
+  background: var(--ha-surface);
+}
+.provider-unconfigured-toggle .toggle-arrow {
+  transition: transform var(--ha-duration-fast) var(--ha-ease-out);
+}
+.provider-unconfigured-toggle .toggle-arrow.open {
+  transform: rotate(90deg);
+}
+.provider-item.unconfigured {
+  opacity: 0.72;
 }
 .provider-item-name {
   display: flex;

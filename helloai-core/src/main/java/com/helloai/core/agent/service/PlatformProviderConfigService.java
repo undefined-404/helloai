@@ -33,73 +33,40 @@ public interface PlatformProviderConfigService {
     String getDefaultModel(String provider);
 
     /**
-     * 保存 provider 的平台级 API Key（写 vault，明文明文落库前加密）。
+     * 保存（覆盖）provider 的平台级 API Key（写 vault，落库前加密）。
      *
-     * <p>`M-6` 起带**同 provider 内同 Key 去重**：若该 provider 下已存在同指纹凭证
-     * （含历史 EXPIRED/DISABLED 行），则**不重复落库**，返回
-     * {@link ApiKeySaveOutcome#created()} = {@code false}。</p>
+     * <p>`G-064` 单行覆盖：同一 provider 永远只有一条 ACTIVE，保存即原地覆盖当前行
+     * （重复保存同一把也成功），不累积历史行、无判重。</p>
      *
-     * @return 保存结果（是否新增 + 指纹），供调用方提示「已存在」
+     * @return 保存结果（指纹），供调用方展示
      */
     ApiKeySaveOutcome saveApiKey(String provider, String apiKey);
 
     /**
-     * `M-7` 批量保存平台级 API Key：把一次粘贴的文本拆成多把，逐把去重后落库。
+     * 批量粘贴平台级 API Key（`G-064` 收敛为「最后一把为准」）。
      *
-     * <p><b>拆分</b>：{@link com.helloai.core.shared.util.KeyTextSplitter}（迁自 magpie
-     * {@code internal/provider/keys.go:165-178}），支持换行 / 逗号 / 分号 / 空格分隔，
-     * 两端剥引号，输入内**去重且保序**。</p>
-     *
-     * <p><b>去重</b>：与单把 {@link #saveApiKey} 同一口径 —— 作用域 = owner + provider，
-     * 比对 `M-6` 指纹，**含历史 EXPIRED/DISABLED 行**；命中即跳过、不重复落库。</p>
-     *
-     * <p><b>落库形态</b>（对齐 magpie {@code AddKeys} {@code keys.go:183-222}）：该 provider
-     * **尚无 ACTIVE 凭证** ⇒ 本批**首把**升为 ACTIVE（"首把为主"）；**已有 ACTIVE** ⇒ 本批新增
-     * 一律落 `status='DISABLED'` **备位**，**不覆盖正在使用的主 Key**。备位转正属 `M-8`
-     * （多 Key 主备），本批只负责"存进来 + 报清楚"。</p>
+     * <p>拆分规则来自 {@link com.helloai.core.shared.util.KeyTextSplitter}（支持换行 / 逗号 /
+     * 分号 / 空格分隔，两端剥引号，输入内去重且保序）；拆分后**只取最后一把**覆盖当前 Key。
+     * 单行模型下多把并存没有落库意义。</p>
      *
      * @param provider LLM Provider
      * @param rawText  粘贴的原始文本（可含多把 Key）
-     * @return 批量结果（把数 / 已存在把数 / 是否升了首把 / 新增指纹列表）
+     * @return 解析把数 + 实际保存的指纹
      * @throws com.helloai.common.base.BizException provider 为空，或文本中未解析出任何 Key
      */
     ApiKeyBatchSaveOutcome saveApiKeys(String provider, String rawText);
 
-    // ── `M-8` 多 Key 主备：列表 / 手动切换 / 停用 / 删除（**无**自动 failover，红线 `N-1`）──
+    // ── 平台级 Key：列表 / 删除（`G-064` 单行覆盖模型）────────────────────
 
     /**
-     * `M-8` 列出该 provider 的平台级 API Key 条目（主 / 备 / 历史，不含密文）。
+     * 列出该 provider 的平台级 API Key 条目（正常只有当前一把，不含密文）。
      *
      * <p>只读，无需清理 ChatModel 缓存。</p>
      */
     List<PlatformApiKeyView> listApiKeys(String provider);
 
     /**
-     * `M-8` **手动**把指定备位升为启用位（原启用位降为备位）。
-     *
-     * <p><b>红线 `N-1`</b>：平台级 Key 的切换**只由本方法这类显式管理动作触发** ——
-     * 不做按健康度 / 配额 / 限流自动换 Key（不移植 magpie 的
-     * {@code internal/gateway/fallback.go}），也不做加权 routing。</p>
-     *
-     * <p><b>为何编排落在本域而非 system 域</b>：KV 的启用位变了 ⇒ 缓存的 ChatModel
-     * 实例持有的旧 Key 必须失效。{@code ProviderChatModelCache} 属 agent 域，
-     * 而 system 域不得依赖 agent 域 ⇒ 由本域串起「改启用位 → 清缓存」两步。</p>
-     *
-     * @return 切换前后启用位快照
-     */
-    PlatformApiKeyChange activateApiKey(String provider, Long credentialId);
-
-    /**
-     * `M-8` **停用**平台级 Key。
-     *
-     * <p>停用**启用位**时会自动把最旧的一把备位顶为启用位；无备位可顶则 fail-close
-     * （不得让 provider 静默变成「未配置」）。停用**备位**是幂等空操作。详见
-     * {@code CredentialVaultService#deactivatePlatformApiKeyCredential}。</p>
-     */
-    PlatformApiKeyChange deactivateApiKey(String provider, Long credentialId);
-
-    /**
-     * `M-8` **删除**（软删）平台级 Key。删除启用位时同「停用」一样先顶替。
+     * **删除**（软删）平台级 Key：清空该 provider 的唯一生效 Key，可重新保存一把。
      */
     PlatformApiKeyChange deleteApiKey(String provider, Long credentialId);
 

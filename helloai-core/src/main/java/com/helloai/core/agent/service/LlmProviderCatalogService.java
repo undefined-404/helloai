@@ -68,6 +68,40 @@ public interface LlmProviderCatalogService {
     boolean isProviderAvailable(String provider);
 
     /**
+     * 厂商预设目录项（「添加模型」弹窗第一步的数据源，LP-6 单源）。
+     *
+     * <p>协议 / 默认 baseUrl / 默认模型（hint）的唯一真值在 {@code provider-preset.json}，
+     * 前端与守卫脚本均以此为单源，不再各自维护副本。展示元数据（monogram/brandColor/tagline）
+     * 一并在此下发。</p>
+     *
+     * @param seeded      是否有迁移种子（V46 等内置 9 家 true；新版发现驱动型如小米 false）
+     * @param discoverable 是否支持「发现模型」（仅 OPENAI_COMPATIBLE 为 true）
+     */
+    record ProviderPreset(String providerCode,
+                          String providerName,
+                          String monogram,
+                          String brandColor,
+                          String tagline,
+                          String protocolType,
+                          String baseUrl,
+                          String defaultModel,
+                          String catalogId,
+                          String apiKeyUrl,
+                          boolean seeded,
+                          boolean discoverable) {
+    }
+
+    /**
+     * 枚举厂商预设目录（{@code provider-preset.json} 反序列化，不落库）。
+     */
+    List<ProviderPreset> listPresets();
+
+    /**
+     * 按 providerCode 查预设 defaultModel（key-verify 兜底 / 初始化用），未命中返回 null。
+     */
+    String presetDefaultModel(String providerCode);
+
+    /**
      * 为 API_KEY_LLM Agent 核对注册前的平台凭证就绪性（内部 LLM Agent 注册后置检查）。
      *
      * <p>内部 LLM Agent 不再持有 AGENT 级 API Key 副本，执行链按 modelType 关联

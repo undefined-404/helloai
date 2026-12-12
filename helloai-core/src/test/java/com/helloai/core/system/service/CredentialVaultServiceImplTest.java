@@ -1,7 +1,6 @@
 package com.helloai.core.system.service;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -23,7 +22,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
-import org.mockito.InOrder;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.Serializable;
@@ -37,7 +35,6 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doReturn;
-import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -254,56 +251,7 @@ class CredentialVaultServiceImplTest {
         }
     }
 
-    @Nested
-    @DisplayName("`M-7` saveDisabledPlatformApiKeyCredential 备位落库")
-    class SaveDisabledPlatformApiKey {
-
-        @Test
-        @DisplayName("落库 status=DISABLED、owner=PLATFORM/0，保留指纹与密文，secretRef/expireTime 为空")
-        void shouldPersistAsDisabled() {
-            service.saveDisabledPlatformApiKeyCredential(PROVIDER, "cipher-1", "备位", "fp-1");
-
-            ArgumentCaptor<CredentialVault> captor = ArgumentCaptor.forClass(CredentialVault.class);
-            verify(vaultMapper).insert(captor.capture());
-            CredentialVault saved = captor.getValue();
-            assertThat(saved.getStatus()).isEqualTo(CredentialStatus.DISABLED);
-            assertThat(saved.getOwnerType()).isEqualTo(CredentialOwnerType.PLATFORM);
-            assertThat(saved.getOwnerId()).isZero();
-            assertThat(saved.getProvider()).isEqualTo(PROVIDER);
-            assertThat(saved.getCredentialType()).isEqualTo(CredentialType.API_KEY);
-            assertThat(saved.getEncryptedValue()).isEqualTo("cipher-1");
-            assertThat(saved.getFingerprint()).isEqualTo("fp-1");
-            assertThat(saved.getRemark()).isEqualTo("备位");
-            assertThat(saved.getSecretRef()).isNull();
-            assertThat(saved.getExpireTime()).isNull();
-        }
-
-        @Test
-        @DisplayName("★与「顶替式」保存的区别：备位落库不产生任何 UPDATE，原 ACTIVE 行不受影响")
-        void shouldNotUpdateExistingRows() {
-            service.saveDisabledPlatformApiKeyCredential(PROVIDER, "cipher-1", "备位", "fp-1");
-
-            verify(vaultMapper, never()).update(any(), any());
-            // 带类型实参：BaseMapper#updateById 有 T / Collection<T> 两个重载，裸 any() 会歧义
-            verify(vaultMapper, never()).updateById(any(CredentialVault.class));
-        }
-
-        @Test
-        @DisplayName("落库带 BIND 审计，detail 标明备位语义（与启用位写入可区分）")
-        void shouldRecordBindAudit() {
-            service.saveDisabledPlatformApiKeyCredential(PROVIDER, "cipher-1", "备位", "fp-1");
-
-            verify(auditService).record(any(), eq(CredentialOwnerType.PLATFORM), eq(0L), eq(PROVIDER),
-                    eq(CredentialAuditAction.BIND), eq(CredentialAuditAction.OPERATOR_ADMIN),
-                    eq("batch add as standby (DISABLED)"));
-        }
-    }
-
-    // ══════════════════════════════════════════════════════════════════════
-    //  `M-8` 多 Key 主备（列表 / 手动切换 / 停用 / 删除）
-    // ══════════════════════════════════════════════════════════════════════
-
-    /** 平台级凭证工厂（`M-8`）；密文固定为 {@code cipher-<id>}，便于按行桩解密。 */
+    /** 平台级凭证工厂；密文固定为 {@code cipher-<id>}，便于按行桩解密。 */
     private CredentialVault platformVault(Long id, CredentialStatus status, String fingerprint) {
         CredentialVault v = new CredentialVault();
         v.setId(id);
@@ -318,24 +266,75 @@ class CredentialVaultServiceImplTest {
         return v;
     }
 
-    /** 统一断言：某行被降级（REVOKE 审计）。 */
-    private void assertDemoted(InOrder order, Long id) {
-        order.verify(auditService).record(eq(id), eq(CredentialOwnerType.PLATFORM), eq(0L), eq(PROVIDER),
-                eq(CredentialAuditAction.REVOKE), anyString(), anyString());
-    }
+    @Nested
+    @DisplayName("`G-064` rotatePlatformApiKey 原地覆盖")
+    class RotatePlatformInPlace {
 
-    /** 统一断言：某行被升为启用位（ACTIVATE 审计）。 */
-    private void assertPromoted(InOrder order, Long id) {
-        order.verify(auditService).record(eq(id), eq(CredentialOwnerType.PLATFORM), eq(0L), eq(PROVIDER),
-                eq(CredentialAuditAction.ACTIVATE), anyString(), anyString());
+        @Test
+        @DisplayName("★已有 ACTIVE ⇒ 原地 UPDATE 同一行（id 不变、不 insert、不产生 EXPIRED 历史行）")
+        void shouldOverwriteActiveRowInPlace() {
+            CredentialVault active = platformVault(7L, CredentialStatus.ACTIVE, "fp-old");
+            when(vaultMapper.selectOne(any())).thenReturn(active);
+            when(vaultMapper.update(isNull(), any())).thenReturn(1);
+
+            CredentialVault result = service.rotatePlatformApiKey(
+                    PROVIDER, "cipher-new", null, "换 Key", "fp-new");
+
+            assertThat(result.getId()).isEqualTo(7L);
+            assertThat(result.getStatus()).isEqualTo(CredentialStatus.ACTIVE);
+            assertThat(result.getEncryptedValue()).isEqualTo("cipher-new");
+            assertThat(result.getFingerprint()).isEqualTo("fp-new");
+            verify(vaultMapper, times(1)).update(isNull(), any());
+            verify(vaultMapper, never()).insert(any(CredentialVault.class));
+            verify(auditService).record(eq(7L), eq(CredentialOwnerType.PLATFORM), eq(0L), eq(PROVIDER),
+                    eq(CredentialAuditAction.ROTATE), eq(CredentialAuditAction.OPERATOR_ADMIN),
+                    org.mockito.ArgumentMatchers.contains("previousFingerprint=fp-old"));
+        }
+
+        @Test
+        @DisplayName("无 ACTIVE（首次保存）⇒ 插入一行 ACTIVE，owner=PLATFORM/0，并记 ROTATE 审计")
+        void shouldInsertWhenNoActiveRow() {
+            when(vaultMapper.selectOne(any())).thenReturn(null);
+            doReturn(true).when(service).save(any(CredentialVault.class));
+
+            CredentialVault created = service.rotatePlatformApiKey(
+                    PROVIDER, "cipher-1", null, "首次", "fp-1");
+
+            ArgumentCaptor<CredentialVault> captor = ArgumentCaptor.forClass(CredentialVault.class);
+            verify(service).save(captor.capture());
+            CredentialVault saved = captor.getValue();
+            assertThat(saved.getStatus()).isEqualTo(CredentialStatus.ACTIVE);
+            assertThat(saved.getOwnerType()).isEqualTo(CredentialOwnerType.PLATFORM);
+            assertThat(saved.getOwnerId()).isZero();
+            assertThat(saved.getEncryptedValue()).isEqualTo("cipher-1");
+            assertThat(saved.getFingerprint()).isEqualTo("fp-1");
+            assertThat(saved.getSecretRef()).isNull();
+            assertThat(created).isSameAs(saved);
+            verify(auditService).record(any(), eq(CredentialOwnerType.PLATFORM), eq(0L), eq(PROVIDER),
+                    eq(CredentialAuditAction.ROTATE), eq(CredentialAuditAction.OPERATOR_ADMIN), anyString());
+        }
+
+        @Test
+        @DisplayName("★CAS 冲突（并发已改状态）⇒ 抛错交由事务回滚，不落审计")
+        void shouldRejectCasConflict() {
+            when(vaultMapper.selectOne(any())).thenReturn(platformVault(7L, CredentialStatus.ACTIVE, "fp-old"));
+            when(vaultMapper.update(isNull(), any())).thenReturn(0);
+
+            assertThatThrownBy(() -> service.rotatePlatformApiKey(
+                    PROVIDER, "cipher-new", null, null, "fp-new"))
+                    .isInstanceOf(BizException.class)
+                    .hasMessageContaining("轮换冲突");
+
+            verify(auditService, never()).record(any(), any(), any(), anyString(), anyString(), anyString(), anyString());
+        }
     }
 
     @Nested
-    @DisplayName("`M-8` listPlatformApiKeyViews 主备列表")
+    @DisplayName("listPlatformApiKeyViews 列表")
     class ListPlatformApiKeyViews {
 
         @Test
-        @DisplayName("排序：启用位 → 备位 → 历史（EXPIRED）；打乱输入仍由服务排好（不依赖 SQL 方言）")
+        @DisplayName("排序：当前生效 → 历史停用 → 历史遗留（EXPIRED）；打乱输入仍由服务排好（不依赖 SQL 方言）")
         void shouldOrderActiveStandbyThenExpired() {
             when(vaultMapper.selectList(any())).thenReturn(List.of(
                     platformVault(3L, CredentialStatus.EXPIRED, "fp-expired"),
@@ -395,89 +394,50 @@ class CredentialVaultServiceImplTest {
     }
 
     @Nested
-    @DisplayName("`M-8` activatePlatformApiKeyCredential 手动切换启用位")
-    class Activate {
+    @DisplayName("`G-064` deletePlatformApiKeyCredential 删除（软删，无顶替）")
+    class DeleteKey {
 
         @Test
-        @DisplayName("★先降后升：原启用位先降级、目标备位随后升位（部分唯一索引只允许一条 ACTIVE）")
-        void shouldDemoteBeforePromote() {
-            when(vaultMapper.selectById(2L)).thenReturn(platformVault(2L, CredentialStatus.DISABLED, "fp-standby"));
-            when(vaultMapper.selectOne(any())).thenReturn(platformVault(1L, CredentialStatus.ACTIVE, "fp-active"));
-            when(vaultMapper.update(isNull(), any())).thenReturn(1);
+        @DisplayName("删除当前生效 Key ⇒ 只软删该行，activeId=null，审计记录删除时状态")
+        void shouldSoftDeleteActiveWithoutSuccession() {
+            when(vaultMapper.selectById(1L)).thenReturn(platformVault(1L, CredentialStatus.ACTIVE, "fp-a"));
+            doReturn(true).when(service).removeById(any(Serializable.class));
 
-            PlatformApiKeyChange change = service.activatePlatformApiKeyCredential(2L, PROVIDER, "admin");
+            PlatformApiKeyChange change = service.deletePlatformApiKeyCredential(1L, PROVIDER, "admin");
 
-            assertThat(change.credentialId()).isEqualTo(2L);
-            assertThat(change.fingerprint()).isEqualTo("fp-standby");
+            assertThat(change.credentialId()).isEqualTo(1L);
             assertThat(change.previousActiveId()).isEqualTo(1L);
-            assertThat(change.activeId()).isEqualTo(2L);
-
-            InOrder order = inOrder(auditService);
-            assertDemoted(order, 1L);
-            assertPromoted(order, 2L);
+            assertThat(change.activeId()).isNull();
+            verify(service).removeById(1L);
+            verify(vaultMapper, never()).update(any(), any());
+            verify(auditService).record(eq(1L), eq(CredentialOwnerType.PLATFORM), eq(0L), eq(PROVIDER),
+                    eq(CredentialAuditAction.DELETE), eq("admin"),
+                    org.mockito.ArgumentMatchers.contains("status at delete=ACTIVE"));
         }
 
         @Test
-        @DisplayName("此前无启用位 ⇒ previousActiveId=null，仅升级一次（无降级步骤）")
-        void shouldActivateWithoutPreviousActive() {
-            when(vaultMapper.selectById(2L)).thenReturn(platformVault(2L, CredentialStatus.DISABLED, "fp-standby"));
-            when(vaultMapper.selectOne(any())).thenReturn(null);
-            when(vaultMapper.update(isNull(), any())).thenReturn(1);
+        @DisplayName("删除历史行 ⇒ 允许（清理遗留记录），previousActiveId=null")
+        void shouldAllowDeletingHistoryRow() {
+            when(vaultMapper.selectById(3L)).thenReturn(platformVault(3L, CredentialStatus.EXPIRED, "fp-e"));
+            doReturn(true).when(service).removeById(any(Serializable.class));
 
-            PlatformApiKeyChange change = service.activatePlatformApiKeyCredential(2L, PROVIDER, "admin");
+            PlatformApiKeyChange change = service.deletePlatformApiKeyCredential(3L, PROVIDER, "admin");
 
             assertThat(change.previousActiveId()).isNull();
-            assertThat(change.activeId()).isEqualTo(2L);
-            verify(vaultMapper, times(1)).update(isNull(), any());
-            verify(auditService, never()).record(any(), any(), any(), anyString(),
-                    eq(CredentialAuditAction.REVOKE), anyString(), anyString());
+            assertThat(change.activeId()).isNull();
+            verify(service).removeById(3L);
         }
 
         @Test
-        @DisplayName("目标已是启用位 ⇒ 拒绝（不静默成功，避免调用方误以为发生了切换）")
-        void shouldRejectAlreadyActive() {
-            when(vaultMapper.selectById(1L)).thenReturn(platformVault(1L, CredentialStatus.ACTIVE, "fp-active"));
-
-            assertThatThrownBy(() -> service.activatePlatformApiKeyCredential(1L, PROVIDER, "admin"))
-                    .isInstanceOf(BizException.class)
-                    .hasMessageContaining("已是启用位");
-
-            verify(vaultMapper, never()).update(any(), any());
-        }
-
-        @Test
-        @DisplayName("EXPIRED 为轮换淘汰终态 ⇒ 不可启用")
-        void shouldRejectExpiredTarget() {
-            when(vaultMapper.selectById(3L)).thenReturn(platformVault(3L, CredentialStatus.EXPIRED, "fp-e"));
-
-            assertThatThrownBy(() -> service.activatePlatformApiKeyCredential(3L, PROVIDER, "admin"))
-                    .isInstanceOf(BizException.class)
-                    .hasMessageContaining("不可启用");
-
-            verify(vaultMapper, never()).update(any(), any());
-        }
-
-        @Test
-        @DisplayName("★凭证不属于该 provider ⇒ 拒绝且不触库（防跨 Provider 误切）")
+        @DisplayName("凭证不属于该 provider ⇒ 拒绝且不删任何行（防跨 Provider 误删）")
         void shouldRejectProviderMismatch() {
-            when(vaultMapper.selectById(2L)).thenReturn(platformVault(2L, CredentialStatus.DISABLED, "fp-standby"));
+            when(vaultMapper.selectById(1L)).thenReturn(platformVault(1L, CredentialStatus.ACTIVE, "fp-a"));
 
-            assertThatThrownBy(() -> service.activatePlatformApiKeyCredential(2L, "openai", "admin"))
+            assertThatThrownBy(() -> service.deletePlatformApiKeyCredential(1L, "openai", "admin"))
                     .isInstanceOf(BizException.class)
                     .hasMessageContaining("不匹配");
 
-            verify(vaultMapper, never()).update(any(), any());
-        }
-
-        @Test
-        @DisplayName("Agent 级凭证不得走平台级主备切换 ⇒ 拒绝")
-        void shouldRejectNonPlatformOwner() {
-            when(vaultMapper.selectById(CREDENTIAL_ID))
-                    .thenReturn(vault(CREDENTIAL_ID, CredentialStatus.DISABLED, null));
-
-            assertThatThrownBy(() -> service.activatePlatformApiKeyCredential(CREDENTIAL_ID, PROVIDER, "admin"))
-                    .isInstanceOf(BizException.class)
-                    .hasMessageContaining("仅支持平台级");
+            verify(service, never()).removeById(any(Serializable.class));
         }
 
         @Test
@@ -485,182 +445,37 @@ class CredentialVaultServiceImplTest {
         void shouldRejectMissingCredential() {
             when(vaultMapper.selectById(99L)).thenReturn(null);
 
-            assertThatThrownBy(() -> service.activatePlatformApiKeyCredential(99L, PROVIDER, "admin"))
+            assertThatThrownBy(() -> service.deletePlatformApiKeyCredential(99L, PROVIDER, "admin"))
                     .isInstanceOf(BizException.class)
                     .hasMessageContaining("不存在");
         }
-
-        @Test
-        @DisplayName("升位 CAS 冲突（并发已改状态）⇒ 抛错交由事务回滚（降级步骤一并撤销）")
-        void shouldRejectCasConflictOnPromote() {
-            when(vaultMapper.selectById(2L)).thenReturn(platformVault(2L, CredentialStatus.DISABLED, "fp-standby"));
-            when(vaultMapper.selectOne(any())).thenReturn(platformVault(1L, CredentialStatus.ACTIVE, "fp-active"));
-            when(vaultMapper.update(isNull(), any())).thenReturn(1, 0);
-
-            assertThatThrownBy(() -> service.activatePlatformApiKeyCredential(2L, PROVIDER, "admin"))
-                    .isInstanceOf(BizException.class)
-                    .hasMessageContaining("状态冲突");
-        }
     }
 
     @Nested
-    @DisplayName("`M-8` deactivatePlatformApiKeyCredential 停用")
-    class Deactivate {
-
-        @Test
-        @DisplayName("停用启用位且有备位 ⇒ 备位顶上（先降后升）")
-        void shouldPromoteSuccessorWhenDeactivatingActive() {
-            when(vaultMapper.selectById(1L)).thenReturn(platformVault(1L, CredentialStatus.ACTIVE, "fp-a"));
-            when(vaultMapper.selectList(any())).thenReturn(List.of(
-                    platformVault(2L, CredentialStatus.DISABLED, "fp-s")));
-            when(vaultMapper.update(isNull(), any())).thenReturn(1);
-
-            PlatformApiKeyChange change = service.deactivatePlatformApiKeyCredential(1L, PROVIDER, "admin");
-
-            assertThat(change.previousActiveId()).isEqualTo(1L);
-            assertThat(change.activeId()).isEqualTo(2L);
-
-            InOrder order = inOrder(auditService);
-            assertDemoted(order, 1L);
-            assertPromoted(order, 2L);
-        }
-
-        @Test
-        @DisplayName("★停用唯一的启用 Key（无备位可顶）⇒ fail-close 拒绝，不触任何 UPDATE")
-        void shouldRejectWhenNoSuccessor() {
-            when(vaultMapper.selectById(1L)).thenReturn(platformVault(1L, CredentialStatus.ACTIVE, "fp-a"));
-            when(vaultMapper.selectList(any())).thenReturn(List.of());
-
-            assertThatThrownBy(() -> service.deactivatePlatformApiKeyCredential(1L, PROVIDER, "admin"))
-                    .isInstanceOf(BizException.class)
-                    .hasMessageContaining("唯一的启用 Key");
-
-            verify(vaultMapper, never()).update(any(), any());
-        }
-
-        @Test
-        @DisplayName("停用已是备位的行 ⇒ 幂等空操作（不触 UPDATE），启用位不变")
-        void shouldBeIdempotentWhenTargetIsStandby() {
-            when(vaultMapper.selectById(2L)).thenReturn(platformVault(2L, CredentialStatus.DISABLED, "fp-s"));
-            when(vaultMapper.selectOne(any())).thenReturn(platformVault(1L, CredentialStatus.ACTIVE, "fp-a"));
-
-            PlatformApiKeyChange change = service.deactivatePlatformApiKeyCredential(2L, PROVIDER, "admin");
-
-            assertThat(change.previousActiveId()).isEqualTo(1L);
-            assertThat(change.activeId()).isEqualTo(1L);
-            verify(vaultMapper, never()).update(any(), any());
-        }
-
-        @Test
-        @DisplayName("EXPIRED ⇒ 拒绝（轮换终态不可逆）")
-        void shouldRejectExpired() {
-            when(vaultMapper.selectById(3L)).thenReturn(platformVault(3L, CredentialStatus.EXPIRED, "fp-e"));
-
-            assertThatThrownBy(() -> service.deactivatePlatformApiKeyCredential(3L, PROVIDER, "admin"))
-                    .isInstanceOf(BizException.class)
-                    .hasMessageContaining("不可停用");
-        }
-    }
-
-    @Nested
-    @DisplayName("`M-8` deletePlatformApiKeyCredential 删除（软删）")
-    class DeleteKey {
-
-        @Test
-        @DisplayName("删除备位 ⇒ 走 IService#removeById（带 @TableLogic ⇒ 软删），不动启用位")
-        void shouldSoftDeleteStandby() {
-            when(vaultMapper.selectById(2L)).thenReturn(platformVault(2L, CredentialStatus.DISABLED, "fp-s"));
-            when(vaultMapper.selectOne(any())).thenReturn(platformVault(1L, CredentialStatus.ACTIVE, "fp-a"));
-            doReturn(true).when(service).removeById(any(Serializable.class));
-
-            PlatformApiKeyChange change = service.deletePlatformApiKeyCredential(2L, PROVIDER, "admin");
-
-            assertThat(change.credentialId()).isEqualTo(2L);
-            assertThat(change.previousActiveId()).isEqualTo(1L);
-            assertThat(change.activeId()).isEqualTo(1L);
-            verify(service).removeById(2L);
-            verify(vaultMapper, never()).update(any(), any());
-            verify(auditService).record(eq(2L), eq(CredentialOwnerType.PLATFORM), eq(0L), eq(PROVIDER),
-                    eq(CredentialAuditAction.DELETE), eq("admin"), anyString());
-        }
-
-        @Test
-        @DisplayName("删除启用位且有备位 ⇒ 先顶替再删；审计文案记录「删除时的状态」")
-        void shouldPromoteThenDeleteActive() {
-            when(vaultMapper.selectById(1L)).thenReturn(platformVault(1L, CredentialStatus.ACTIVE, "fp-a"));
-            when(vaultMapper.selectList(any())).thenReturn(List.of(
-                    platformVault(2L, CredentialStatus.DISABLED, "fp-s")));
-            when(vaultMapper.update(isNull(), any())).thenReturn(1);
-            doReturn(true).when(service).removeById(any(Serializable.class));
-
-            PlatformApiKeyChange change = service.deletePlatformApiKeyCredential(1L, PROVIDER, "admin");
-
-            assertThat(change.previousActiveId()).isEqualTo(1L);
-            assertThat(change.activeId()).isEqualTo(2L);
-            verify(service).removeById(1L);
-            // 先降后升发生在删除之前 ⇒ 审计文案必须描述「删除时它是 ACTIVE」，不能是已被改写的 DISABLED
-            verify(auditService).record(eq(1L), eq(CredentialOwnerType.PLATFORM), eq(0L), eq(PROVIDER),
-                    eq(CredentialAuditAction.DELETE), eq("admin"),
-                    org.mockito.ArgumentMatchers.contains("status at delete=ACTIVE"));
-        }
-
-        @Test
-        @DisplayName("★删除唯一的启用 Key（无备位可顶）⇒ 拒绝，且不删任何行")
-        void shouldRejectDeletingLastActiveKey() {
-            when(vaultMapper.selectById(1L)).thenReturn(platformVault(1L, CredentialStatus.ACTIVE, "fp-a"));
-            when(vaultMapper.selectList(any())).thenReturn(List.of());
-
-            assertThatThrownBy(() -> service.deletePlatformApiKeyCredential(1L, PROVIDER, "admin"))
-                    .isInstanceOf(BizException.class)
-                    .hasMessageContaining("唯一的启用 Key");
-
-            verify(service, never()).removeById(any(Serializable.class));
-            verify(vaultMapper, never()).update(any(), any());
-        }
-
-        @Test
-        @DisplayName("删除 EXPIRED 历史行 ⇒ 允许（清理轮换淘汰记录），启用位不变")
-        void shouldAllowDeletingExpiredHistory() {
-            when(vaultMapper.selectById(3L)).thenReturn(platformVault(3L, CredentialStatus.EXPIRED, "fp-e"));
-            when(vaultMapper.selectOne(any())).thenReturn(platformVault(1L, CredentialStatus.ACTIVE, "fp-a"));
-            doReturn(true).when(service).removeById(any(Serializable.class));
-
-            PlatformApiKeyChange change = service.deletePlatformApiKeyCredential(3L, PROVIDER, "admin");
-
-            assertThat(change.activeId()).isEqualTo(1L);
-            verify(service).removeById(3L);
-        }
-    }
-
-    @Nested
-    @DisplayName("`M-8` revokeCredential 的平台级守卫（防旧端点绕过）")
+    @DisplayName("`G-064` revokeCredential 的平台级拒绝")
     class RevokePlatformGuard {
 
         @Test
-        @DisplayName("平台级 ACTIVE 且有备位 ⇒ 顶替后降级（旧端点同样受「启用位不可缺失」约束）")
-        void shouldPromoteWhenRevokingPlatformActive() {
+        @DisplayName("★平台级 API Key 不支持停用（单行覆盖模型）⇒ 拒绝，不触 UPDATE、不落审计")
+        void shouldRejectPlatformApiKeyRevoke() {
             when(vaultMapper.selectById(1L)).thenReturn(platformVault(1L, CredentialStatus.ACTIVE, "fp-a"));
-            when(vaultMapper.selectList(any())).thenReturn(List.of(
-                    platformVault(2L, CredentialStatus.DISABLED, "fp-s")));
-            when(vaultMapper.update(isNull(), any())).thenReturn(1);
-
-            CredentialVault result = service.revokeCredential(1L, "admin");
-
-            assertThat(result.getStatus()).isEqualTo(CredentialStatus.DISABLED);
-            InOrder order = inOrder(auditService);
-            assertDemoted(order, 1L);
-            assertPromoted(order, 2L);
-        }
-
-        @Test
-        @DisplayName("★平台级 ACTIVE 且无备位 ⇒ 拒绝（否则整个 Provider 静默变「未配置」）")
-        void shouldRejectWhenNoSuccessorOnPlatformActive() {
-            when(vaultMapper.selectById(1L)).thenReturn(platformVault(1L, CredentialStatus.ACTIVE, "fp-a"));
-            when(vaultMapper.selectList(any())).thenReturn(List.of());
 
             assertThatThrownBy(() -> service.revokeCredential(1L, "admin"))
                     .isInstanceOf(BizException.class)
-                    .hasMessageContaining("唯一的启用 Key");
+                    .hasMessageContaining("单行覆盖模型");
+
+            verify(vaultMapper, never()).update(any(), any());
+            verify(auditService, never()).record(any(), any(), any(), anyString(), anyString(), anyString(), anyString());
+        }
+
+        @Test
+        @DisplayName("平台级历史 DISABLED API Key 同样拒绝（无停用语义）")
+        void shouldRejectPlatformApiKeyRevokeEvenWhenDisabled() {
+            when(vaultMapper.selectById(2L)).thenReturn(platformVault(2L, CredentialStatus.DISABLED, "fp-s"));
+
+            assertThatThrownBy(() -> service.revokeCredential(2L, "admin"))
+                    .isInstanceOf(BizException.class)
+                    .hasMessageContaining("单行覆盖模型");
 
             verify(vaultMapper, never()).update(any(), any());
         }

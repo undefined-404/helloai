@@ -8,7 +8,7 @@
 #       运行本脚本把这些资源同步进 docs-site/，保持在线站点最新。
 # 流程：
 #   1. 主页面：若存在上游源则覆盖，否则保留现有 docs-site/index.html
-#   2. 同步 6 个交互图 iframe + 9 个 SVG + 28 张 PNG 资源
+#   2. 同步交互图 iframe（glob 全量）+ 9 个 SVG + 28 张 PNG 资源
 #   3. 校验站点内所有相对引用可达
 # 注意：
 #   - 本站是「单页 + 图片资源」部署；index.html 中指向仓库文件的链接
@@ -34,15 +34,9 @@ echo "✓ 主页面保持现有：$SITE/index.html"
 # 2. 依赖资源（与 index.html 相对路径保持一致）
 mkdir -p "$SITE/doc/diagrams/html" "$SITE/doc/images"
 
-# 2.1 交互图 iframe（6 张，自包含）
-cp doc/diagrams/html/executor-flow-and-state.html \
-   doc/diagrams/html/helloai-system-architecture.html \
-   doc/diagrams/html/planner-flow-and-state.html \
-   doc/diagrams/html/platform-scheduling-flow.html \
-   doc/diagrams/html/platform-state-machines.html \
-   doc/diagrams/html/reviewer-flow-and-state.html \
-   "$SITE/doc/diagrams/html/"
-echo "✓ 6 张交互图"
+# 2.1 交互图 iframe（自包含，全量 glob —— 原先硬编码 6 个，新增图表会漏同步）
+cp doc/diagrams/html/*.html "$SITE/doc/diagrams/html/"
+echo "✓ $(ls -1 doc/diagrams/html/*.html | wc -l) 张交互图"
 
 # 2.2 SVG 架构图（9 张，index.html 直接引用的）
 cp doc/diagrams/external-agent-flow.svg \
@@ -115,9 +109,13 @@ for u in urls:
         print("  MISS", u)
 print(f"  相对引用 {len(urls)} 处，可达 {ok}，缺失 {miss}")
 if miss:
-    print("  ⚠ 存在缺失引用（多为仓库文件链接，属预期，详见说明）")
+    # fail-closed：站点里凡走相对路径的链接，都必须在 docs-site/ 内真实存在；
+    # 指向仓库文件的（LICENSE / Dockerfile / deploy/*.sh / doc/log/ 等）请改成 Gitee 绝对地址。
+    print("  ❌ 存在缺失引用——站点内相对链接必须真实可达")
+    sys.exit(1)
+print("  ✅ 全部可达")
 PY
 
 echo
 echo "同步完成。站点目录：$SITE/（$(du -sh "$SITE" | cut -f1)）"
-echo "下一步：推送到 GitHub 后由 Cloudflare Pages 自动部署（或用 wrangler pages deploy）。"
+echo "下一步：提交并推送，Cloudflare Workers（项目名 helloai，见 wrangler.jsonc）会自动重新部署。"

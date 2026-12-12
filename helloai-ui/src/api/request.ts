@@ -36,7 +36,13 @@ const ERROR_BY_CALLER_RULES: ErrorBypassRule[] = [
   // 博查 Key 状态探针（设置页脱敏回显）：旧后端无此 GET（405）时由调用方回退到
   // 配置批量读取的 ******** 掩码展示，不弹红条。
   // 仅放行 GET：同路径的 PUT（保存 Key）失败必须弹后端 msg，不能一并静默。
-  { prefix: '/admin/config/webSearchApiKey', method: 'get' }
+  { prefix: '/admin/config/webSearchApiKey', method: 'get' },
+  // LLM 模型发现探针（LP-1/LP-7 添加模型三段式）：发现失败是预期内的降级路径——
+  // Key 无效（上游 401）/协议不支持/网络不通都由弹窗内部落「手工录入」兜底并给
+  // 定向文案。不放行的话全局拦截器会把上游 JSON 原文整段弹红，与组件的兜底
+  // 提示重复且吓人（LOG-20261212：deepseek 无效 Key 实测弹两条矛盾提示）。
+  // 仅放行 POST：本路径只有发现这一种 POST。
+  { prefix: '/admin/llm-providers/discoverModels', method: 'post' }
 ]
 
 function shouldLetCallerHandleError(url: string | undefined, method?: string): boolean {

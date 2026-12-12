@@ -68,12 +68,49 @@ export interface LlmProviderModelResponse {
   isDefault: number
   enabled: number
   sortOrder: number
+  /** G-061/LP-3：上下文窗口 token 上限（provider 未公开时为 null）。 */
+  contextWindowTokens?: number | null
+  /** G-061/LP-3：最大输出 token 上限（provider 未公开时为 null）。 */
+  maxOutputTokens?: number | null
 }
 
 /** 批量保存 Provider 模型配置请求体（saveAll）。 */
 export interface SaveProviderModelsRequest {
   modelNames: string[]
   defaultModel: string
+  /** G-061/LP-3：模型名 → token 上限（发现驱动导入时透传，缺省不传则不落 token 列）。 */
+  tokenLimits?: Record<string, TokenLimits>
+}
+
+/** 单个模型的 token 上限（LP-1 发现 / LP-3 落库透传）。 */
+export interface TokenLimits {
+  contextWindowTokens?: number | null
+  maxOutputTokens?: number | null
+}
+
+/** 厂商预设目录项（LP-6：`GET /admin/llm-providers/presets` 单源下发，九宫格第一步数据源）。 */
+export interface LlmProviderPreset {
+  providerCode: string
+  providerName: string
+  monogram: string
+  brandColor: string
+  tagline: string
+  protocolType: ProtocolType
+  baseUrl: string
+  defaultModel: string
+  catalogId: string
+  apiKeyUrl?: string
+  /** 是否有迁移种子（内置 9 家 true；新版发现驱动型如小米 false）。 */
+  seeded: boolean
+  /** 是否支持「发现模型」（仅 OPENAI_COMPATIBLE 为 true）。 */
+  discoverable: boolean
+}
+
+/** 「发现模型」候选（LP-1：`POST /admin/llm-providers/discoverModels/{id}` 返回，不落库）。 */
+export interface DiscoveredModel {
+  name: string
+  contextWindowTokens?: number | null
+  maxOutputTokens?: number | null
 }
 
 /** 协议类型选项（前端下拉）。 */
@@ -99,40 +136,35 @@ export interface ApiKeyVerifyResult {
 }
 
 /**
- * API Key 保存结果（`M-6`，后端 saveApiKeyById / saveApiKeyByProvider 响应）。
- * `created=false` 表示同 provider 下该 Key 已存在（未重复保存）。
+ * API Key 保存结果（`G-064` 单行覆盖，后端 saveApiKeyById / saveApiKeyByProvider 响应）。
+ * 保存即覆盖当前 Key，不再有「已存在、未落库」分支。
  */
 export interface ApiKeySaveResult {
-  created: boolean
   /** Key 指纹（SHA-256 前缀，24 字符）；不可逆，不暴露明文。 */
   fingerprint?: string
   message?: string
 }
 
 /**
- * API Key **批量**保存结果（`M-7`，后端 saveApiKeysById 响应）。
+ * API Key **批量**粘贴结果（`G-064`，后端 saveApiKeysById 响应）。
  *
- * - `added` / `alreadyExists` 构成验收口径文案「新增 N 把 / 已存在 M 把」；
- * - `primaryActivated=true` 表示该供应商此前无启用凭证，本批首把已生效；
- *   否则新增的 Key 全部落为**备位**（不覆盖正在使用的主 Key），转正属 `M-8`。
+ * 拆分后只取**最后一把**覆盖当前 Key；`parsed` 仅用于告知忽略了几把。
  */
 export interface ApiKeyBatchSaveResult {
-  added: number
-  alreadyExists: number
-  primaryActivated: boolean
-  /** 新落库各把的指纹（24 字符，不可逆），顺序与输入一致。 */
-  addedFingerprints?: string[]
+  parsed: number
+  /** 实际保存的那把 Key 的指纹（24 字符，不可逆）。 */
+  fingerprint?: string
   message?: string
 }
 
-/** `M-8` Key 列表的一行（不含密文）。 */
+/** `G-064` Key 管理的一行（不含密文）。 */
 export interface LlmProviderApiKeyItem {
   id: LongId
-  /** `ACTIVE`（启用位 / 主）| `DISABLED`（备位）| `EXPIRED`（轮换淘汰的历史行）。 */
+  /** `ACTIVE`（当前生效）| `DISABLED`（历史停用）| `EXPIRED`（升级前遗留的历史行）。 */
   status: 'ACTIVE' | 'DISABLED' | 'EXPIRED'
-  /** 是否当前启用位（后端由 status 推导，前端不再重复该判据）。 */
+  /** 是否当前生效（后端由 status 推导）。 */
   primary: boolean
-  /** 明文指纹（24 字符，不可逆）；切换 / 停用时用它点名。 */
+  /** 明文指纹（24 字符，不可逆）。 */
   fingerprint?: string
   /** 脱敏展示值（前 4 + … + 后 4）；secretRef 型或解密失败时为 null。 */
   masked?: string | null
@@ -140,13 +172,13 @@ export interface LlmProviderApiKeyItem {
   remark?: string
 }
 
-/** `M-8` 主备操作结果（切换 / 停用 / 删除）。 */
+/** Key 管理操作结果（当前仅删除）。 */
 export interface LlmProviderApiKeyChange {
   credentialId: LongId
   fingerprint?: string
   previousActiveId?: LongId | null
   activeId?: LongId | null
-  /** 本次是否改变了「哪一把是启用位」（后端由前后 activeId 推导）。 */
+  /** 本次是否改变了「当前生效的那一把」（删除当前生效 Key 后为 true）。 */
   activeChanged: boolean
 }
 
@@ -225,7 +257,7 @@ export const settingsApi = {
   /**
    * 写入 API Key（请求体为纯字符串的 apiKey 明文）。
    *
-   * @returns `created=false` ⇒ 该 Key 已存在（`M-6` 同 provider 内同指纹去重）
+   * `G-064` 单行覆盖：保存即覆盖当前 Key，重复保存同一把也成功。
    */
   saveLlmProviderApiKey(id: LongId, apiKey: string) {
     return request.put<any, ApiKeySaveResult>(paths.admin.llmProviderApiKey(id), apiKey, {
@@ -233,30 +265,20 @@ export const settingsApi = {
     })
   },
   /**
-   * `M-7` 批量写入 API Key：请求体为纯字符串，可一次粘贴多把
-   * （换行 / 逗号 / 分号 / 空格分隔，服务端剥引号 + 输入内去重）。
-   *
-   * @returns 「新增 N 把 / 已存在 M 把」计数；`primaryActivated` 标明首把是否已生效
+   * 批量粘贴 API Key：请求体为纯字符串，可一次粘贴多把
+   * （换行 / 逗号 / 分号 / 空格分隔）；`G-064` 只取最后一把覆盖当前 Key。
    */
   saveLlmProviderApiKeys(id: LongId, rawText: string) {
     return request.put<any, ApiKeyBatchSaveResult>(paths.admin.llmProviderApiKeys(id), rawText, {
       headers: { 'Content-Type': 'text/plain' }
     })
   },
-  // ---- `M-8` 多 Key 主备（手动切换 / 停用 / 删除；无自动 failover）----
-  /** Key 列表（主 / 备 / 历史，不含密文；明文仅以 masked 脱敏形态出现）。 */
+  // ---- `G-064` 平台级 Key 管理（单行覆盖：列表 / 删除）----
+  /** Key 列表（正常只有当前生效的一把，不含密文；明文仅以 masked 脱敏形态出现）。 */
   listLlmProviderApiKeys(id: LongId) {
     return request.get<any, LlmProviderApiKeyItem[]>(paths.admin.llmProviderApiKeyList(id))
   },
-  /** 手动把指定备位升为启用位（原启用位降为备位）。 */
-  activateLlmProviderApiKey(id: LongId, credentialId: LongId) {
-    return request.put<any, LlmProviderApiKeyChange>(paths.admin.llmProviderApiKeyActivate(id, credentialId))
-  },
-  /** 停用；停用启用位时后端会自动把最旧备位顶为启用位，无备位可顶则报错。 */
-  deactivateLlmProviderApiKey(id: LongId, credentialId: LongId) {
-    return request.put<any, LlmProviderApiKeyChange>(paths.admin.llmProviderApiKeyDeactivate(id, credentialId))
-  },
-  /** 删除（软删）；删除启用位时同样先顶替。 */
+  /** 删除（软删）；删除当前生效 Key 后供应商回到「未配置」。 */
   deleteLlmProviderApiKey(id: LongId, credentialId: LongId) {
     return request.delete<any, LlmProviderApiKeyChange>(paths.admin.llmProviderApiKeyDelete(id, credentialId))
   },
@@ -267,13 +289,25 @@ export const settingsApi = {
     })
   },
   // ---- 模型管理（V49，模型多选配置）----
+  /** LP-6：厂商预设目录（九宫格第一步数据源，provider-preset.json 单源）。 */
+  listProviderPresets() {
+    return request.get<any, LlmProviderPreset[]>(paths.admin.llmProviderPresets)
+  },
+  /** LP-1：发现 Provider 候选模型（POST `{baseUrl}/v1/models`，仅展示不落库）。 */
+  discoverProviderModels(id: LongId) {
+    return request.post<any, DiscoveredModel[]>(paths.admin.llmProviderDiscoverModels(id), null, {
+      timeout: 15000
+    })
+  },
   listProviderModels(id: LongId) {
     return request.get<any, LlmProviderModelResponse[]>(paths.admin.llmProviderModels(id))
   },
-  addProviderModel(id: LongId, modelName: string, isDefault: boolean) {
+  addProviderModel(id: LongId, modelName: string, isDefault: boolean, tokenLimits?: TokenLimits) {
     return request.post<any, LlmProviderModelResponse>(paths.admin.llmProviderModelCreate(id), {
       modelName,
-      isDefault
+      isDefault,
+      contextWindowTokens: tokenLimits?.contextWindowTokens ?? null,
+      maxOutputTokens: tokenLimits?.maxOutputTokens ?? null
     })
   },
   saveAllProviderModels(id: LongId, data: SaveProviderModelsRequest) {

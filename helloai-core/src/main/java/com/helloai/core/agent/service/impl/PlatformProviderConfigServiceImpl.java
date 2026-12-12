@@ -6,7 +6,6 @@ import com.helloai.core.agent.dto.ApiKeySaveOutcome;
 import com.helloai.common.base.BizException;
 import com.helloai.common.config.AgentProviderProperties;
 import com.helloai.common.constant.CredentialAuditAction;
-import com.helloai.common.constant.CredentialOwnerType;
 import com.helloai.common.crypto.CredentialCryptoService;
 import com.helloai.core.shared.util.KeyTextSplitter;
 import com.helloai.core.shared.util.SecretMask;
@@ -24,7 +23,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -50,10 +48,7 @@ import java.util.List;
 @RequiredArgsConstructor
 public class PlatformProviderConfigServiceImpl implements PlatformProviderConfigService {
 
-    /** PLATFORM 级凭证的固定占位归属 ID（与 vault 侧平台级查询口径一致）。 */
-    private static final long PLATFORM_OWNER_ID = 0L;
-
-    /** 平台级 Key 管理动作的操作者标识（复用 `M-8` 审计动作常量，避免在本域另造一份口径）。 */
+    /** 平台级 Key 管理动作的操作者标识（复用审计动作常量，避免在本域另造一份口径）。 */
     private static final String OPERATOR_ADMIN = CredentialAuditAction.OPERATOR_ADMIN;
 
     private final CredentialVaultService credentialVaultService;
@@ -124,16 +119,15 @@ public class PlatformProviderConfigServiceImpl implements PlatformProviderConfig
     }
 
     /**
-     * 保存（轮换）平台级 API Key：AES 加密 → vault PLATFORM 级 rotate → 清空 ChatModel 缓存。
+     * 保存（覆盖）平台级 API Key：AES 加密 → vault PLATFORM 级单行覆盖 → 清空 ChatModel 缓存。
      *
-     * <p>`M-6` 起带**同 provider 内同 Key 去重**：写入前先把该 provider 的历史行指纹补齐
-     * （`V111` 之前的行指纹为 NULL，由 {@code backfillFingerprints} 自愈），再判定是否已有
-     * 同指纹凭证；命中则**不重复落库**，返回 {@code created=false} + 「已存在」文案。</p>
+     * <p>`G-064` 起无判重：同一 provider 永远只有一条 ACTIVE，重复保存同一把 Key 也成功
+     * （覆盖为同值）；保存另一把即完成轮换，不累积历史行。</p>
      *
      * <p>缓存全清后旧实例不再命中，下次调用按新 key 自动重建；正在执行的调用持有旧实例引用，
      * 完成后无引用即被 GC，可接受。</p>
      *
-     * @return 保存结果（是否新增 + 指纹）
+     * @return 保存结果（本次写入的指纹）
      */
     @Transactional(rollbackFor = Exception.class)
     public ApiKeySaveOutcome saveApiKey(String provider, String apiKey) {
@@ -144,34 +138,20 @@ public class PlatformProviderConfigServiceImpl implements PlatformProviderConfig
             throw new BizException("apiKey 不能为空");
         }
         String fingerprint = CredentialFingerprint.of(apiKey);
-        // `M-6`：先补齐历史行指纹（幂等），否则「二次录入」对升级前录入过的 Key 判不出来
-        credentialVaultService.backfillFingerprints(
-                CredentialOwnerType.PLATFORM, PLATFORM_OWNER_ID, provider);
-        if (credentialVaultService.existsFingerprint(
-                CredentialOwnerType.PLATFORM, PLATFORM_OWNER_ID, provider, fingerprint)) {
-            log.info("平台级 API Key 已存在，跳过写入: provider={}, fingerprint={}", provider, fingerprint);
-            return ApiKeySaveOutcome.ofAlreadyExists(fingerprint);
-        }
         String encrypted = credentialCryptoService.encryptToBase64(apiKey);
         credentialVaultService.rotatePlatformApiKey(provider, encrypted, null,
                 "平台配置动态化（系统设置页写入）", fingerprint);
         providerChatModelCache.clear();
-        log.info("平台级 API Key 已轮换并清理 ChatModel 缓存: provider={}, fingerprint={}",
+        log.info("平台级 API Key 已覆盖并清理 ChatModel 缓存: provider={}, fingerprint={}",
                 provider, fingerprint);
-        return ApiKeySaveOutcome.ofCreated(fingerprint);
+        return ApiKeySaveOutcome.ofSaved(fingerprint);
     }
 
     /**
-     * `M-7` 批量保存平台级 API Key。
+     * 批量保存平台级 API Key（`G-064` 收敛为「最后一把为准」）。
      *
-     * <p>流程：拆分（{@link KeyTextSplitter}，迁自 magpie {@code SplitKeys}）→ 补齐历史行指纹
-     * （同 `M-6` 前置）→ **一次性全批判重**（分类为"新增 / 已存在"）→ 按「是否已有启用位」决定
-     * 首把升 ACTIVE 还是全部落 DISABLED 备位 → 计数返回。</p>
-     *
-     * <p><b>为何先全批判重、再统一落库</b>：本批各把互不相同（{@link KeyTextSplitter} 已按
-     * magpie 口径在输入内去重），故"先全判"与"边判边落"在本批内**结果相同**；采用前者是为了让
-     * 计数**不依赖"拆分器一定会去重"这一前提** —— 若将来拆分策略放宽（例如允许同批重复），
-     * 边判边落的写法会把同批刚落库的重复把计成"已存在"，使「新增 N 把」静默退化。</p>
+     * <p>拆分（{@link KeyTextSplitter}，迁自 magpie {@code SplitKeys}）后只取**最后一把**调用
+     * {@link #saveApiKey}；单行覆盖模型下多把没有落库意义，判重 / 备位已退役。</p>
      */
     @Transactional(rollbackFor = Exception.class)
     public ApiKeyBatchSaveOutcome saveApiKeys(String provider, String rawText) {
@@ -182,55 +162,17 @@ public class PlatformProviderConfigServiceImpl implements PlatformProviderConfig
         if (keys.isEmpty()) {
             throw new BizException("未解析到任何 API Key（支持换行 / 逗号 / 分号 / 空格分隔）");
         }
-        // `M-6` 同款前置：先补齐历史行指纹，否则「升级前录入过的 Key」判不出重复
-        credentialVaultService.backfillFingerprints(
-                CredentialOwnerType.PLATFORM, PLATFORM_OWNER_ID, provider);
-
-        List<String> newKeys = new ArrayList<>();
-        int alreadyExists = 0;
-        for (String key : keys) {
-            String fingerprint = CredentialFingerprint.of(key);
-            if (credentialVaultService.existsFingerprint(
-                    CredentialOwnerType.PLATFORM, PLATFORM_OWNER_ID, provider, fingerprint)) {
-                alreadyExists++;
-            } else {
-                newKeys.add(key);
-            }
-        }
-        if (newKeys.isEmpty()) {
-            log.info("批量录入：全部已存在，未落任何行: provider={}, alreadyExists={}", provider, alreadyExists);
-            return ApiKeyBatchSaveOutcome.of(0, alreadyExists, false, List.of());
-        }
-
-        // 已有启用位 ⇒ 本批新增全部进备位（不覆盖正在用的主 Key，对齐 magpie AddKeys）
-        boolean hadActive = credentialVaultService.hasActivePlatformCredential(provider);
-        boolean primaryActivated = false;
-        List<String> addedFingerprints = new ArrayList<>(newKeys.size());
-        for (int i = 0; i < newKeys.size(); i++) {
-            String key = newKeys.get(i);
-            String fingerprint = CredentialFingerprint.of(key);
-            String encrypted = credentialCryptoService.encryptToBase64(key);
-            if (!hadActive && i == 0) {
-                credentialVaultService.rotatePlatformApiKey(provider, encrypted, null,
-                        "`M-7` 批量录入（首把升为启用位）", fingerprint);
-                primaryActivated = true;
-            } else {
-                credentialVaultService.saveDisabledPlatformApiKeyCredential(provider, encrypted,
-                        "`M-7` 批量录入（备位，待 `M-8` 启用）", fingerprint);
-            }
-            addedFingerprints.add(fingerprint);
-        }
-        providerChatModelCache.clear();
-        log.info("批量录入完成: provider={}, added={}, alreadyExists={}, primaryActivated={}",
-                provider, addedFingerprints.size(), alreadyExists, primaryActivated);
-        return ApiKeyBatchSaveOutcome.of(addedFingerprints.size(), alreadyExists,
-                primaryActivated, addedFingerprints);
+        String lastKey = keys.get(keys.size() - 1);
+        ApiKeySaveOutcome outcome = saveApiKey(provider, lastKey);
+        log.info("批量录入收敛为最后一把: provider={}, split={}, fingerprint={}",
+                provider, keys.size(), outcome.fingerprint());
+        return ApiKeyBatchSaveOutcome.of(keys.size(), outcome.fingerprint());
     }
 
-    // ── `M-8` 多 Key 主备：列表 / 手动切换 / 停用 / 删除（**无**自动 failover，红线 `N-1`）──
+    // ── 平台级 Key：列表 / 删除（`G-064` 单行覆盖模型）────────────────────
 
     /**
-     * `M-8` 列出该 provider 的平台级 API Key 条目（主 / 备 / 历史）。只读，不清缓存。
+     * 列出该 provider 的平台级 API Key 条目（正常只有一条 ACTIVE）。只读，不清缓存。
      */
     @Override
     public List<PlatformApiKeyView> listApiKeys(String provider) {
@@ -241,35 +183,7 @@ public class PlatformProviderConfigServiceImpl implements PlatformProviderConfig
     }
 
     /**
-     * `M-8` 手动切换启用位。编排 = 校验 + 改启用位（system 域，事务内先降后升）+ 清缓存。
-     */
-    @Transactional(rollbackFor = Exception.class)
-    @Override
-    public PlatformApiKeyChange activateApiKey(String provider, Long credentialId) {
-        requireCredentialId(credentialId);
-        requireProvider(provider);
-        PlatformApiKeyChange change =
-                credentialVaultService.activatePlatformApiKeyCredential(credentialId, provider, OPERATOR_ADMIN);
-        clearChatModelCache(provider, "手动切换启用位");
-        return change;
-    }
-
-    /**
-     * `M-8` 停用平台级 Key（停用启用位时自动顶替最旧备位；无备位可顶则拒绝）。
-     */
-    @Transactional(rollbackFor = Exception.class)
-    @Override
-    public PlatformApiKeyChange deactivateApiKey(String provider, Long credentialId) {
-        requireCredentialId(credentialId);
-        requireProvider(provider);
-        PlatformApiKeyChange change =
-                credentialVaultService.deactivatePlatformApiKeyCredential(credentialId, provider, OPERATOR_ADMIN);
-        clearChatModelCache(provider, "停用平台级 Key");
-        return change;
-    }
-
-    /**
-     * `M-8` 删除（软删）平台级 Key。
+     * 删除（软删）平台级 Key：清空该 provider 的唯一生效 Key，随后 provider 显示为未配置。
      */
     @Transactional(rollbackFor = Exception.class)
     @Override

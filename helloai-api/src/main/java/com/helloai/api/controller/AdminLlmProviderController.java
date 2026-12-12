@@ -7,16 +7,21 @@ import com.helloai.api.dto.admin.LlmProviderApiKeyChangeResponse;
 import com.helloai.api.dto.admin.LlmProviderApiKeyItemResponse;
 import com.helloai.api.dto.admin.LlmProviderApiKeyResponse;
 import com.helloai.api.dto.admin.LlmProviderModelResponse;
+import com.helloai.api.dto.admin.LlmProviderPresetResponse;
 import com.helloai.api.dto.admin.LlmProviderResponse;
 import com.helloai.api.dto.admin.UpdateLlmProviderRequest;
 import com.helloai.common.base.R;
 import com.helloai.core.agent.SkillCapabilityRequirements;
 import com.helloai.core.agent.dto.ApiKeyBatchSaveOutcome;
 import com.helloai.core.agent.dto.ApiKeySaveOutcome;
+import com.helloai.core.agent.dto.DiscoveredModel;
+import com.helloai.core.agent.service.LlmProviderCatalogService;
 import com.helloai.core.agent.service.LlmProviderKeyVerifyService;
+import com.helloai.core.agent.service.LlmProviderModelDiscoveryService;
 import com.helloai.core.agent.service.PlatformProviderConfigService;
 import com.helloai.core.system.entity.LlmProvider;
 import com.helloai.core.system.entity.LlmProviderModel;
+import com.helloai.core.system.dto.DiscoveredTokenLimits;
 import com.helloai.core.system.port.ModelCapabilities;
 import com.helloai.core.system.port.PlatformApiKeyChange;
 import com.helloai.core.system.service.LlmProviderModelQueryService;
@@ -39,7 +44,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.stream.Collectors;
 
 /**
@@ -53,12 +57,10 @@ import java.util.stream.Collectors;
  *   <li>PUT    /api/admin/llm-providers/updateById/{id} 修改（局部更新）</li>
  *   <li>DELETE /api/admin/llm-providers/deleteById/{id} 删除（内置不可）</li>
  *   <li>PUT    /api/admin/llm-providers/toggleById/{id} 启用 / 禁用</li>
- *   <li>PUT    /api/admin/llm-providers/saveApiKeyById/{id}  写入 API Key（走 credential_vault）</li>
- *   <li>PUT    /api/admin/llm-providers/saveApiKeysById/{id} 批量写入 API Key（`M-7`，一次粘贴多把）</li>
- *   <li>GET    /api/admin/llm-providers/listApiKeysByProviderId/{id}  Key 列表（`M-8`，主 / 备 / 历史）</li>
- *   <li>PUT    /api/admin/llm-providers/activateApiKeyByProviderIdAndCredentialId/{id}/{credentialId}   手动切换启用位（`M-8`）</li>
- *   <li>PUT    /api/admin/llm-providers/deactivateApiKeyByProviderIdAndCredentialId/{id}/{credentialId} 停用（`M-8`）</li>
- *   <li>DELETE /api/admin/llm-providers/deleteApiKeyByProviderIdAndCredentialId/{id}/{credentialId}     删除（`M-8`，软删）</li>
+ *   <li>PUT    /api/admin/llm-providers/saveApiKeyById/{id}  写入 API Key（`G-064` 单行覆盖当前 Key）</li>
+ *   <li>PUT    /api/admin/llm-providers/saveApiKeysById/{id} 批量粘贴多把（`G-064` 以最后一把为准）</li>
+ *   <li>GET    /api/admin/llm-providers/listApiKeysByProviderId/{id}  Key 列表（正常只有当前一把）</li>
+ *   <li>DELETE /api/admin/llm-providers/deleteApiKeyByProviderIdAndCredentialId/{id}/{credentialId}     删除（`G-064`，软删）</li>
  *   <li>POST   /api/admin/llm-providers/verifyApiKeyById/{id} 验证 API Key（最小请求探测）</li>
  *   <li>GET    /api/admin/llm-providers/listModelsByProviderId/{id}           模型列表（含禁用）</li>
  *   <li>POST   /api/admin/llm-providers/addModelByProviderId/{id}               添加模型</li>
@@ -83,6 +85,8 @@ public class AdminLlmProviderController {
     private final LlmProviderKeyVerifyService llmProviderKeyVerifyService;
     private final LlmProviderModelService llmProviderModelService;
     private final LlmProviderModelQueryService llmProviderModelQueryService;
+    private final LlmProviderModelDiscoveryService llmProviderModelDiscoveryService;
+    private final LlmProviderCatalogService llmProviderCatalogService;
 
     @SaCheckPermission("llm-provider:view")
     @GetMapping("/list")
@@ -165,13 +169,13 @@ public class AdminLlmProviderController {
     }
 
     /**
-     * 写入（轮换）平台级 API Key——key 走 credential_vault（PLATFORM 级 AES-GCM 加密）。
+     * 写入（覆盖）平台级 API Key——key 走 credential_vault（PLATFORM 级 AES-GCM 加密）。
      *
      * <p>请求体为纯字符串（apiKey 明文），使用 {@link String} 直接接收避免 Jackson 把数字等
      * 误识别为 JSON 节点。空值返回 400。</p>
      *
-     * <p>`M-6`：同一 provider 下同一 Key 二次录入 ⇒ 返回 {@code created=false} +
-     * 「已存在」文案，**不重复落库**；响应含 Key 指纹（不暴露明文）。</p>
+     * <p>`G-064` 单行覆盖：同一 provider 永远只有一条 ACTIVE；保存任意一把（包括重复保存同一把）
+     * 都原地覆盖当前行，不累积历史行。响应含 Key 指纹（不暴露明文）。</p>
      */
     @SaCheckPermission("llm-provider:key")
     @PutMapping("/saveApiKeyById/{id}")
@@ -184,20 +188,16 @@ public class AdminLlmProviderController {
             return R.fail("Provider 不存在");
         }
         ApiKeySaveOutcome outcome = platformProviderConfigService.saveApiKey(p.getProviderCode(), apiKey);
-        log.info("管理员配置平台级 API Key: id={}, provider={}, created={}, fingerprint={}",
-                id, p.getProviderCode(), outcome.created(), outcome.fingerprint());
+        log.info("管理员配置平台级 API Key: id={}, provider={}, fingerprint={}",
+                id, p.getProviderCode(), outcome.fingerprint());
         return R.ok(LlmProviderApiKeyResponse.from(outcome));
     }
 
     /**
-     * `M-7` **批量**写入平台级 API Key：一次粘贴多把（换行 / 逗号 / 分号 / 空格分隔）。
+     * **批量粘贴**平台级 API Key：一次粘贴多把（换行 / 逗号 / 分号 / 空格分隔）。
      *
-     * <p>请求体同样是纯字符串（可能含多把），空值返回 400。服务端拆分 + 剥引号 + 输入内去重，
-     * 再逐把与库内指纹比对：命中即跳过、不重复落库。</p>
-     *
-     * <p>`M-8` 之前 `credential_vault` 仍是「同 (owner, provider, type) 只可一条 ACTIVE」，
-     * 故本批**只有在该 provider 尚无启用凭证时**才把首把升为 ACTIVE，其余与已在主 Key 之后新增的
-     * 一把一律落 {@code DISABLED} 备位（不覆盖正在使用的主 Key）—— 备位转正归 `M-8`。</p>
+     * <p>`G-064` 单行模型：拆分后**只取最后一把**覆盖当前 Key，其余忽略（多把并存已退役）。
+     * 请求体是纯字符串，空值返回 400。</p>
      */
     @SaCheckPermission("llm-provider:key")
     @PutMapping("/saveApiKeysById/{id}")
@@ -212,21 +212,17 @@ public class AdminLlmProviderController {
         }
         ApiKeyBatchSaveOutcome outcome =
                 platformProviderConfigService.saveApiKeys(p.getProviderCode(), rawText);
-        log.info("管理员批量配置平台级 API Key: id={}, provider={}, added={}, alreadyExists={}, primaryActivated={}",
-                id, p.getProviderCode(), outcome.added(), outcome.alreadyExists(),
-                outcome.primaryActivated());
+        log.info("管理员批量配置平台级 API Key（取最后一把）: id={}, provider={}, parsed={}, fingerprint={}",
+                id, p.getProviderCode(), outcome.parsed(), outcome.fingerprint());
         return R.ok(LlmProviderApiKeyBatchResponse.from(outcome));
     }
 
     // ══════════════════════════════════════════════════════════════
-    //  `M-8` 多 Key 主备管理
-    //
-    //  红线 `N-1`：只做**手动**主/备切换。不做按健康度 / 配额 / 限流的自动换 Key
-    //  （不移植 magpie internal/gateway/fallback.go），也不做加权 routing。
+    //  平台级 Key 管理（`G-064` 单行覆盖模型：只保留列表与删除）
     // ══════════════════════════════════════════════════════════════
 
     /**
-     * `M-8` 列出该 Provider 的平台级 API Key（主 / 备 / 历史，不含密文）。
+     * 列出该 Provider 的平台级 API Key（正常只有当前生效的一把，不含密文）。
      *
      * <p>只读端点，故复用 {@code llm-provider:view} 权限，与 {@code /list} 同级。</p>
      */
@@ -246,54 +242,9 @@ public class AdminLlmProviderController {
     }
 
     /**
-     * `M-8` 手动把指定备位升为启用位（原启用位降为备位）。
+     * 删除（软删）平台级 Key：清空该 Provider 的唯一生效 Key，可重新保存一把。
      *
-     * <p>路径同时带 {@code providerId} 与 {@code credentialId}：后者必须属于前者，
-     * 否则服务层 fail-close 拒绝（防跨 Provider 误操作）。</p>
-     */
-    @SaCheckPermission("llm-provider:key")
-    @PutMapping("/activateApiKeyByProviderIdAndCredentialId/{id}/{credentialId}")
-    public R<LlmProviderApiKeyChangeResponse> activateApiKey(
-            @PathVariable("id") Long id,
-            @PathVariable("credentialId") Long credentialId) {
-        LlmProvider p = providerService.getById(id);
-        if (p == null) {
-            return R.fail("Provider 不存在");
-        }
-        PlatformApiKeyChange change =
-                platformProviderConfigService.activateApiKey(p.getProviderCode(), credentialId);
-        log.info("管理员手动切换平台级 API Key 启用位: id={}, provider={}, previousActiveId={}, newActiveId={}",
-                id, p.getProviderCode(), change.previousActiveId(), change.activeId());
-        return R.ok(LlmProviderApiKeyChangeResponse.from(change));
-    }
-
-    /**
-     * `M-8` 停用平台级 Key。
-     *
-     * <p>停用**启用位**时自动把最旧的一把备位顶为启用位；无备位可顶则拒绝
-     * （不得让 provider 静默变成「未配置」）。停用**备位**是幂等空操作。</p>
-     */
-    @SaCheckPermission("llm-provider:key")
-    @PutMapping("/deactivateApiKeyByProviderIdAndCredentialId/{id}/{credentialId}")
-    public R<LlmProviderApiKeyChangeResponse> deactivateApiKey(
-            @PathVariable("id") Long id,
-            @PathVariable("credentialId") Long credentialId) {
-        LlmProvider p = providerService.getById(id);
-        if (p == null) {
-            return R.fail("Provider 不存在");
-        }
-        PlatformApiKeyChange change =
-                platformProviderConfigService.deactivateApiKey(p.getProviderCode(), credentialId);
-        log.info("管理员停用平台级 API Key: id={}, provider={}, credentialId={}, newActiveId={}",
-                id, p.getProviderCode(), credentialId, change.activeId());
-        return R.ok(LlmProviderApiKeyChangeResponse.from(change));
-    }
-
-    /**
-     * `M-8` 删除（软删）平台级 Key。
-     *
-     * <p>删除**启用位**时同样先顶替；删除**备位 / 历史行**直接放行。软删保留行以备审计追溯
-     * （{@code credential_audit_log} 仍有指向它的记录）。</p>
+     * <p>软删保留行以备审计追溯（{@code credential_audit_log} 仍有指向它的记录）。</p>
      */
     @SaCheckPermission("llm-provider:key")
     @DeleteMapping("/deleteApiKeyByProviderIdAndCredentialId/{id}/{credentialId}")
@@ -306,9 +257,8 @@ public class AdminLlmProviderController {
         }
         PlatformApiKeyChange change =
                 platformProviderConfigService.deleteApiKey(p.getProviderCode(), credentialId);
-        log.info("管理员删除平台级 API Key: id={}, provider={}, credentialId={}, wasActive={}, newActiveId={}",
-                id, p.getProviderCode(), credentialId,
-                Objects.equals(change.previousActiveId(), credentialId), change.activeId());
+        log.info("管理员删除平台级 API Key: id={}, provider={}, credentialId={}, previousActiveId={}",
+                id, p.getProviderCode(), credentialId, change.previousActiveId());
         return R.ok(LlmProviderApiKeyChangeResponse.from(change));
     }
 
@@ -322,6 +272,33 @@ public class AdminLlmProviderController {
     @PostMapping("/verifyApiKeyById/{id}")
     public R<Map<String, Object>> verifyApiKey(@PathVariable("id") Long id) {
         return R.ok(llmProviderKeyVerifyService.verifyById(id));
+    }
+
+    /**
+     * `G-061/LP-1` 发现 Provider 的候选模型（`GET {baseUrl}/v1/models`）。
+     *
+     * <p>前置：provider 存在且 {@code OPENAI_COMPATIBLE}（ANTHROPIC 无 `/v1/models` 等价物）、
+     * Base URL 已配、API Key 已配。返回候选清单<b>仅展示、不落库</b>（D1 勾选后才入库）。
+     * 权限复用 {@code listModelsByProviderId} 同级 {@code llm-provider:view}。</p>
+     */
+    @SaCheckPermission("llm-provider:view")
+    @PostMapping("/discoverModels/{id}")
+    public R<List<DiscoveredModel>> discoverModels(@PathVariable("id") Long id) {
+        return R.ok(llmProviderModelDiscoveryService.discoverModels(id));
+    }
+
+    /**
+     * `LP-6` 厂商预设目录（「添加模型」弹窗第一步 - 厂商九宫格）。
+     *
+     * <p>{@code provider-preset.json} 单源只读下发：协议 / 默认 baseUrl / 默认模型（hint）/
+     * 展示元数据（monogram/brandColor/tagline）。不落库。权限复用 {@code llm-provider:view}。</p>
+     */
+    @SaCheckPermission("llm-provider:view")
+    @GetMapping("/presets")
+    public R<List<LlmProviderPresetResponse>> presets() {
+        return R.ok(llmProviderCatalogService.listPresets().stream()
+                .map(LlmProviderPresetResponse::from)
+                .collect(Collectors.toList()));
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -357,7 +334,10 @@ public class AdminLlmProviderController {
         }
         String modelName = (String) body.get("modelName");
         Boolean isDefault = (Boolean) body.getOrDefault("isDefault", false);
-        LlmProviderModel saved = llmProviderModelService.addModel(id, p.getProviderCode(), modelName, isDefault);
+        Integer ctxTokens = asNullableInt(body.get("contextWindowTokens"));
+        Integer outTokens = asNullableInt(body.get("maxOutputTokens"));
+        LlmProviderModel saved = llmProviderModelService.addModel(
+                id, p.getProviderCode(), modelName, isDefault, ctxTokens, outTokens);
         return R.ok(toModelResponse(saved));
     }
 
@@ -375,7 +355,8 @@ public class AdminLlmProviderController {
         @SuppressWarnings("unchecked")
         List<String> modelNames = (List<String>) body.get("modelNames");
         String defaultModel = (String) body.get("defaultModel");
-        llmProviderModelService.saveProviderModels(id, p.getProviderCode(), modelNames, defaultModel);
+        Map<String, DiscoveredTokenLimits> tokenLimits = parseTokenLimits(body.get("tokenLimits"));
+        llmProviderModelService.saveProviderModels(id, p.getProviderCode(), modelNames, defaultModel, tokenLimits);
         return R.ok();
     }
 
@@ -472,7 +453,46 @@ public class AdminLlmProviderController {
         r.setIsDefault(m.getIsDefault());
         r.setEnabled(m.getEnabled());
         r.setSortOrder(m.getSortOrder());
+        r.setContextWindowTokens(m.getContextWindowTokens());
+        r.setMaxOutputTokens(m.getMaxOutputTokens());
         return r;
+    }
+
+    /** 整数请求体字段兜底：null / 空串 / 非法 → null（容忍，不因 optional 字段类型漂移 500）。 */
+    private static Integer asNullableInt(Object v) {
+        if (v == null) {
+            return null;
+        }
+        if (v instanceof Number n) {
+            return n.intValue();
+        }
+        String s = String.valueOf(v).trim();
+        if (s.isEmpty()) {
+            return null;
+        }
+        try {
+            return Integer.valueOf(s);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /** 解析「发现结果 token 上限」映射（归一 modelName → DiscoveredTokenLimits）；无/非法 → null。 */
+    private static Map<String, DiscoveredTokenLimits> parseTokenLimits(Object raw) {
+        if (!(raw instanceof Map<?, ?> map)) {
+            return null;
+        }
+        Map<String, DiscoveredTokenLimits> out = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> e : map.entrySet()) {
+            String name = String.valueOf(e.getKey()).trim();
+            if (name.isEmpty() || !(e.getValue() instanceof Map<?, ?> lm)) {
+                continue;
+            }
+            Integer ctx = asNullableInt(lm.get("contextWindowTokens"));
+            Integer outTok = asNullableInt(lm.get("maxOutputTokens"));
+            out.put(name, new DiscoveredTokenLimits(ctx, outTok));
+        }
+        return out.isEmpty() ? null : out;
     }
 
     private LlmProviderResponse toResponse(LlmProvider p) {

@@ -3,44 +3,25 @@ package com.helloai.api.dto.admin;
 import com.helloai.core.agent.dto.ApiKeyBatchSaveOutcome;
 import lombok.Data;
 
-import java.util.List;
-
 /**
- * 平台级 API Key **批量**保存结果（`M-7`）。
- *
- * <p>把服务层的「这批里新增了几把 / 几把已经在了」透出给前端，使一次粘贴多把 Key 后
- * 得到「新增 N 把 / 已存在 M 把」的可读结论，而不是逐把弹窗。</p>
+ * 平台级 API Key 批量粘贴结果（`G-064`：以最后一把为准，单行覆盖）。
  */
 @Data
 public class LlmProviderApiKeyBatchResponse {
 
-    /** 本次新落库的把数。 */
-    private int added;
+    /** 输入中解析出的 Key 把数（其余被忽略）。 */
+    private int parsed;
 
-    /** 命中同 provider 内已有指纹、被跳过的把数。 */
-    private int alreadyExists;
+    /** 实际保存的那把 Key 的指纹（24 字符，不可逆、不暴露明文）。 */
+    private String fingerprint;
 
-    /**
-     * 本批是否把**首把**升为启用位。
-     *
-     * <p>{@code true} = 该 provider 原本没有 ACTIVE 凭证，首把已生效；
-     * {@code false} = 原本已有启用中的主 Key，本批新增**全部落在备位**
-     * （不覆盖正在使用的主 Key）。备位转正属 `M-8`。</p>
-     */
-    private boolean primaryActivated;
-
-    /** 新落库各把的指纹（24 字符，不可逆、不暴露明文），顺序与输入一致。 */
-    private List<String> addedFingerprints;
-
-    /** 可读结论，形如「新增 3 把 / 已存在 2 把」。 */
+    /** 可读结论，形如「已保存最后一把（共解析 3 把）」。 */
     private String message;
 
     public static LlmProviderApiKeyBatchResponse from(ApiKeyBatchSaveOutcome outcome) {
         LlmProviderApiKeyBatchResponse response = new LlmProviderApiKeyBatchResponse();
-        response.setAdded(outcome.added());
-        response.setAlreadyExists(outcome.alreadyExists());
-        response.setPrimaryActivated(outcome.primaryActivated());
-        response.setAddedFingerprints(outcome.addedFingerprints());
+        response.setParsed(outcome.parsed());
+        response.setFingerprint(outcome.fingerprint());
         response.setMessage(outcome.message());
         return response;
     }

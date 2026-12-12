@@ -1,7 +1,7 @@
 <template>
   <el-dialog
     v-model="visible"
-    title="管理 API Key（主 / 备）"
+    title="管理 API Key"
     width="860px"
     append-to-body
     @close="emit('update:modelValue', false)"
@@ -17,11 +17,11 @@
         class="keys-alert"
       >
         <template #title>
-          平台不启用自动故障切换：同一时刻只有标为「启用」的那一把参与调用。
+          每个供应商只保留一把生效 Key，保存新 Key 会原地覆盖当前 Key（不保留历史）。
         </template>
         <div class="keys-alert-body">
-          切换 / 停用 / 删除都由你手动发起；停用或删除**启用位**时，会把**最旧的备位**自动顶为启用位，
-          没有备位可顶则会被拒绝（避免该供应商静默变成「未配置」）。
+          需要更换 Key 时直接在该供应商处「配置 Key」重新保存即可；删除当前 Key 后供应商会回到
+          「未配置」，可再保存一把。
         </div>
       </el-alert>
 
@@ -30,11 +30,11 @@
         size="small"
         border
         class="keys-table"
-        empty-text="该供应商尚未配置任何 API Key"
+        empty-text="该供应商尚未配置 API Key"
       >
         <el-table-column
           label="状态"
-          width="92"
+          width="100"
         >
           <template #default="{ row }">
             <el-tag
@@ -82,27 +82,10 @@
         </el-table-column>
         <el-table-column
           label="操作"
-          width="188"
+          width="100"
           fixed="right"
         >
           <template #default="{ row }">
-            <el-button
-              v-if="row.status === 'DISABLED'"
-              size="small"
-              type="primary"
-              plain
-              @click="handleActivate(row)"
-            >
-              设为启用
-            </el-button>
-            <el-button
-              v-if="row.status === 'ACTIVE'"
-              size="small"
-              plain
-              @click="handleDeactivate(row)"
-            >
-              停用
-            </el-button>
             <el-button
               size="small"
               type="danger"
@@ -116,7 +99,7 @@
       </el-table>
 
       <div class="keys-hint">
-        指纹 = 明文的 SHA-256 前缀（24 字符，不可逆），用于区分与点名多把 Key；
+        指纹 = 明文的 SHA-256 前缀（24 字符，不可逆），用于确认当前生效的是哪一把 Key；
         它不会暴露明文，也不能由指纹反推 Key。
       </div>
     </div>
@@ -154,7 +137,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   'update:modelValue': [v: boolean]
-  /** 主备状态有任何变化时通知父级（父级据此刷新 Provider 列表上的脱敏值 / 是否已配置）。 */
+  /** Key 有变化时通知父级（父级据此刷新 Provider 列表上的脱敏值 / 是否已配置）。 */
   changed: []
 }>()
 
@@ -185,9 +168,9 @@ async function load() {
 }
 
 function statusLabel(row: LlmProviderApiKeyItem): string {
-  if (row.status === 'ACTIVE') return '启用中'
-  if (row.status === 'DISABLED') return '备位'
-  return '已淘汰'
+  if (row.status === 'ACTIVE') return '当前生效'
+  if (row.status === 'DISABLED') return '已停用'
+  return '历史遗留'
 }
 
 function statusTagType(row: LlmProviderApiKeyItem): 'success' | 'info' | 'warning' {
@@ -196,53 +179,13 @@ function statusTagType(row: LlmProviderApiKeyItem): 'success' | 'info' | 'warnin
   return 'warning'
 }
 
-/** 继承位（当前启用位之外还有多少把备位）——决定「停用 / 删除启用位」是否会触发顶替。 */
-function standbyCount(): number {
-  return rows.value.filter(r => r.status === 'DISABLED').length
-}
-
-/** 把「会触发顶替」的后果说清楚再让用户确认，而不是操作完才发现换了 Key。 */
-function successionWarning(): string {
-  const n = standbyCount()
-  if (n === 0) {
-    return '\n\n注意：当前没有备位可顶替，后端会拒绝本次操作。请先新增一把备位。'
-  }
-  return `\n\n本次会自动把最旧的一把备位（共 ${n} 把备位）顶为启用位。`
-}
-
-async function handleActivate(row: LlmProviderApiKeyItem) {
-  try {
-    await ElMessageBox.confirm(
-      `将把该 Key 设为启用位，原启用位会降为备位。${row.masked ? `\n\n目标：${row.masked}` : ''}`,
-      '切换启用位',
-      { type: 'warning' }
-    )
-  } catch {
-    return
-  }
-  await run(() => settingsApi.activateLlmProviderApiKey(props.provider!.id, row.id),
-    (r) => (r.activeChanged ? '已切换启用位' : '启用位未变化'))
-}
-
-async function handleDeactivate(row: LlmProviderApiKeyItem) {
-  try {
-    await ElMessageBox.confirm(
-      `停用后该 Key 不再参与调用。${row.masked ? `\n\n目标：${row.masked}` : ''}${successionWarning()}`,
-      '停用 Key',
-      { type: 'warning' }
-    )
-  } catch {
-    return
-  }
-  await run(() => settingsApi.deactivateLlmProviderApiKey(props.provider!.id, row.id),
-    (r) => (r.activeChanged ? '已停用，并顶替了新的启用位' : '已停用'))
-}
-
 async function handleDelete(row: LlmProviderApiKeyItem) {
-  const extra = row.status === 'ACTIVE' ? successionWarning() : ''
+  const consequence = row.status === 'ACTIVE'
+    ? '\n\n删除后该供应商将回到「未配置」，需要重新保存一把 Key 才能继续调用。'
+    : ''
   try {
     await ElMessageBox.confirm(
-      `删除后该 Key 不再出现在列表中（软删，审计记录仍保留）。${row.masked ? `\n\n目标：${row.masked}` : ''}${extra}`,
+      `删除后该 Key 不再出现在列表中（软删，审计记录仍保留）。${row.masked ? `\n\n目标：${row.masked}` : ''}${consequence}`,
       '删除 Key',
       { type: 'warning', confirmButtonText: '删除' }
     )
@@ -250,7 +193,7 @@ async function handleDelete(row: LlmProviderApiKeyItem) {
     return
   }
   await run(() => settingsApi.deleteLlmProviderApiKey(props.provider!.id, row.id),
-    (r) => (r.activeChanged ? '已删除，并顶替了新的启用位' : '已删除'))
+    () => '已删除')
 }
 
 /** 统一执行：成功后刷新列表 + 通知父级 + 提示；失败由请求层弹错，这里兜底一句。 */
@@ -265,7 +208,6 @@ async function run(
     await load()
     emit('changed')
   } catch {
-    // 业务拒绝（如「唯一启用 Key 不可停用」）由统一异常出口弹可读错误，此处不覆盖
     await load()
   }
 }

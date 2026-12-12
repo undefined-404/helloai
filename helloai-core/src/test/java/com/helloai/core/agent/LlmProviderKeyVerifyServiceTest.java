@@ -2,6 +2,7 @@ package com.helloai.core.agent;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helloai.core.agent.service.impl.LlmProviderKeyVerifyServiceImpl;
+import com.helloai.core.agent.service.LlmProviderCatalogService;
 import com.helloai.core.agent.service.LlmProviderKeyVerifyService;
 import com.helloai.core.agent.service.PlatformProviderConfigService;
 import com.helloai.core.system.port.LlmProviderProfile;
@@ -37,13 +38,15 @@ class LlmProviderKeyVerifyServiceTest {
     private LlmProviderService providerService;
     @Mock
     private PlatformProviderConfigService platformProviderConfigService;
+    @Mock
+    private LlmProviderCatalogService catalogService;
 
     private LlmProviderKeyVerifyService verifyService;
 
     @BeforeEach
     void setUp() {
         verifyService = new LlmProviderKeyVerifyServiceImpl(
-                providerService, platformProviderConfigService, new ObjectMapper());
+                providerService, platformProviderConfigService, catalogService, new ObjectMapper());
     }
 
     private LlmProviderProfile provider(String defaultModel) {

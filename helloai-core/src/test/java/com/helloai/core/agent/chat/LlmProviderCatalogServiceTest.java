@@ -1,6 +1,7 @@
 package com.helloai.core.agent.chat;
 
 import com.helloai.common.config.AgentExecutionProperties;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helloai.core.agent.chat.provider.LlmProviderChatClientFactoryRegistry;
 import com.helloai.core.agent.entity.Agent;
 import com.helloai.core.agent.service.LlmProviderCatalogService;
@@ -53,7 +54,7 @@ class LlmProviderCatalogServiceTest {
         platformProviderConfigService = mock(PlatformProviderConfigService.class);
         modelQueryService = mock(LlmProviderModelQueryService.class);
         catalogService = new LlmProviderCatalogServiceImpl(queryService, executionProperties,
-                factoryRegistry, platformProviderConfigService, modelQueryService);
+                factoryRegistry, platformProviderConfigService, modelQueryService, new ObjectMapper());
     }
 
     private LlmProviderProfile llmProvider(String providerCode, String providerName,

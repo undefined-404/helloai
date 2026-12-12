@@ -10,7 +10,6 @@ import com.helloai.common.constant.CredentialOwnerType;
 import com.helloai.common.constant.CredentialStatus;
 import com.helloai.common.constant.CredentialType;
 import com.helloai.common.crypto.CredentialCryptoService;
-import com.helloai.core.system.crypto.CredentialFingerprint;
 import com.helloai.core.system.entity.CredentialAuditLog;
 import com.helloai.core.system.entity.CredentialVault;
 import com.helloai.core.system.port.CredentialSecret;
@@ -137,92 +136,6 @@ public class CredentialVaultServiceImpl extends ServiceImpl<CredentialVaultMappe
                 .count() > 0;
     }
 
-    // ── `M-6` Key 指纹：同 provider 内同 Key 去重 / 历史行惰性回填 ──────────
-
-    /**
-     * 判断指定归属 + provider 下是否已存在同指纹凭证（不限状态，含历史 EXPIRED/DISABLED 行）。
-     */
-    @Override
-    public boolean existsFingerprint(CredentialOwnerType ownerType, Long ownerId,
-                                     String provider, String fingerprint) {
-        if (fingerprint == null || fingerprint.isBlank()) {
-            return false;
-        }
-        return lambdaQuery()
-                .eq(CredentialVault::getOwnerType, ownerType)
-                .eq(CredentialVault::getOwnerId, ownerId)
-                .eq(CredentialVault::getProvider, provider)
-                .eq(CredentialVault::getCredentialType, CredentialType.API_KEY)
-                .eq(CredentialVault::getFingerprint, fingerprint)
-                .count() > 0;
-    }
-
-    /**
-     * 列出指定归属 + provider 的全部 API Key 凭证（含历史行）。
-     */
-    private List<CredentialVault> listByOwnerAndProvider(CredentialOwnerType ownerType, Long ownerId,
-                                                         String provider) {
-        return lambdaQuery()
-                .eq(CredentialVault::getOwnerType, ownerType)
-                .eq(CredentialVault::getOwnerId, ownerId)
-                .eq(CredentialVault::getProvider, provider)
-                .eq(CredentialVault::getCredentialType, CredentialType.API_KEY)
-                .list();
-    }
-
-    /**
-     * 仅当该行当前无指纹时写入（只补不覆盖，幂等）。
-     */
-    private boolean updateFingerprintIfAbsent(Long id, String fingerprint) {
-        if (id == null || fingerprint == null || fingerprint.isBlank()) {
-            return false;
-        }
-        return lambdaUpdate()
-                .eq(CredentialVault::getId, id)
-                .and(w -> w.isNull(CredentialVault::getFingerprint)
-                        .or().eq(CredentialVault::getFingerprint, ""))
-                .set(CredentialVault::getFingerprint, fingerprint)
-                .update();
-    }
-
-    /**
-     * `M-6` 惰性回填历史行指纹。
-     *
-     * <p>解密属「凭证素材」职责，落在本域内可避免 agent 域 import {@code system.entity}
-     * （RM5 批 3 已为此建立只读快照先例）。逐行 best-effort：单行解密失败只记 WARN 并跳过，
-     * **不阻断**管理员保存密钥。</p>
-     */
-    @Override
-    public int backfillFingerprints(CredentialOwnerType ownerType, Long ownerId, String provider) {
-        int filled = 0;
-        for (CredentialVault row : listByOwnerAndProvider(ownerType, ownerId, provider)) {
-            if (row.getFingerprint() != null && !row.getFingerprint().isBlank()) {
-                continue;
-            }
-            String encrypted = row.getEncryptedValue();
-            if (encrypted == null || encrypted.isBlank()) {
-                // secretRef 型凭证：无明文可摘要，保持 NULL（合法）
-                continue;
-            }
-            String computed;
-            try {
-                computed = CredentialFingerprint.of(credentialCryptoService.decryptFromBase64(encrypted));
-            } catch (Exception e) {
-                log.warn("历史凭证指纹回填跳过（解密失败）: id={}, provider={}, reason={}",
-                        row.getId(), provider, e.getMessage());
-                continue;
-            }
-            if (updateFingerprintIfAbsent(row.getId(), computed)) {
-                filled++;
-            }
-        }
-        if (filled > 0) {
-            log.info("凭证指纹已回填: ownerType={}, ownerId={}, provider={}, rows={}",
-                    ownerType, ownerId, provider, filled);
-        }
-        return filled;
-    }
-
     /**
      * 以最小 upsert 方式保存 Agent 的 API Key 凭证。
      *
@@ -248,40 +161,6 @@ public class CredentialVaultServiceImpl extends ServiceImpl<CredentialVaultMappe
                                                         String remark, String fingerprint) {
         return saveApiKeyCredential(CredentialOwnerType.PLATFORM, 0L, provider,
                 encryptedValue, secretRef, null, remark, fingerprint);
-    }
-
-    // ── `M-7` 批量录入：备位（DISABLED）落库 ─────────────────────────────
-
-    /**
-     * 落一条平台级**备位** API Key 凭证（{@code status=DISABLED}），**不动当前 ACTIVE 凭证**。
-     *
-     * <p>与 {@link #savePlatformApiKeyCredential} 的关键区别：后者会把原 ACTIVE 降级并新落一条
-     * ACTIVE（"顶替"语义），本方法**只追加备位**（"并存"语义）—— 这正是 `M-7` 批量录入需要的：
-     * 已有主 Key 时粘贴多把不能让正在使用的那把被顶掉（对齐 magpie {@code AddKeys}）。</p>
-     *
-     * <p>并发安全由 DB 兜底：`uk_credential_vault_*_active` 部分唯一索引**只覆盖
-     * {@code status='ACTIVE'}** 的行，备位行不参与该约束，故多条 DISABLED 可共存。</p>
-     */
-    @Transactional(rollbackFor = Exception.class)
-    @Override
-    public CredentialVault saveDisabledPlatformApiKeyCredential(String provider,
-                                                                String encryptedValue,
-                                                                String remark, String fingerprint) {
-        CredentialVault vault = new CredentialVault();
-        vault.setOwnerType(CredentialOwnerType.PLATFORM);
-        vault.setOwnerId(0L);
-        vault.setProvider(provider);
-        vault.setCredentialType(CredentialType.API_KEY);
-        vault.setEncryptedValue(encryptedValue);
-        vault.setStatus(CredentialStatus.DISABLED);
-        vault.setRemark(remark);
-        vault.setFingerprint(fingerprint);
-        save(vault);
-        // 审计复用 BIND（"新增一条绑定"），detail 标明备位语义以便与启用位区分
-        recordAudit(vault, CredentialAuditAction.BIND, CredentialAuditAction.OPERATOR_ADMIN,
-                "batch add as standby (DISABLED)");
-        log.info("平台级备位 API Key 已落库: provider={}, fingerprint={}", provider, fingerprint);
-        return vault;
     }
 
     private CredentialVault saveApiKeyCredential(CredentialOwnerType ownerType, Long ownerId,
@@ -353,15 +232,60 @@ public class CredentialVaultServiceImpl extends ServiceImpl<CredentialVaultMappe
     }
 
     /**
-     * 轮换平台级 API Key 凭证（旧凭证 → EXPIRED，新凭证 → ACTIVE），ownerId 固定占位 0。
+     * 轮换平台级 API Key 凭证：**原地覆盖当前 ACTIVE 行**，ownerId 固定占位 0。
+     *
+     * <p>`G-064` 用户裁定：平台每个 provider 只保留一把 Key，轮换多少次都只更新同一行，
+     * 不再产生 EXPIRED 历史行；无 ACTIVE 行（首次保存）时插入一行 ACTIVE。
+     * 因此不存在「历史行挡路」的恢复互锁（`G-063`）。Agent 级轮换语义不受影响。</p>
      */
     @Transactional(rollbackFor = Exception.class)
     @Override
     public CredentialVault rotatePlatformApiKey(String provider,
                                                 String encryptedValue, String secretRef,
                                                 String remark, String fingerprint) {
-        return rotateApiKey(CredentialOwnerType.PLATFORM, 0L, provider,
-                encryptedValue, secretRef, remark, fingerprint);
+        CredentialVault active = getActiveApiKey(CredentialOwnerType.PLATFORM, PLATFORM_OWNER_ID, provider);
+        String finalRemark = remark != null ? remark : "credential rotation";
+
+        if (active == null) {
+            CredentialVault created = new CredentialVault();
+            created.setOwnerType(CredentialOwnerType.PLATFORM);
+            created.setOwnerId(PLATFORM_OWNER_ID);
+            created.setProvider(provider);
+            created.setCredentialType(CredentialType.API_KEY);
+            created.setEncryptedValue(encryptedValue);
+            created.setSecretRef(secretRef);
+            created.setStatus(CredentialStatus.ACTIVE);
+            created.setRemark(finalRemark);
+            created.setFingerprint(fingerprint);
+            save(created);
+            recordAudit(created, CredentialAuditAction.ROTATE, CredentialAuditAction.OPERATOR_ADMIN,
+                    finalRemark);
+            log.info("平台级 API Key 首次落库: provider={}, id={}, fingerprint={}",
+                    provider, created.getId(), fingerprint);
+            return created;
+        }
+
+        String previousFingerprint = active.getFingerprint();
+        boolean ok = lambdaUpdate()
+                .eq(CredentialVault::getId, active.getId())
+                .eq(CredentialVault::getStatus, CredentialStatus.ACTIVE)
+                .set(CredentialVault::getEncryptedValue, encryptedValue)
+                .set(CredentialVault::getSecretRef, secretRef)
+                .set(CredentialVault::getFingerprint, fingerprint)
+                .set(CredentialVault::getRemark, finalRemark)
+                .update();
+        if (!ok) {
+            throw new BizException("平台级 API Key 轮换冲突（CAS）: provider=" + provider);
+        }
+        active.setEncryptedValue(encryptedValue);
+        active.setSecretRef(secretRef);
+        active.setFingerprint(fingerprint);
+        active.setRemark(finalRemark);
+        recordAudit(active, CredentialAuditAction.ROTATE, CredentialAuditAction.OPERATOR_ADMIN,
+                "in-place rotate (id=" + active.getId() + ", previousFingerprint=" + previousFingerprint + ")");
+        log.info("平台级 API Key 已原地覆盖: provider={}, id={}, fingerprint={}",
+                provider, active.getId(), fingerprint);
+        return active;
     }
 
     private CredentialVault rotateApiKey(CredentialOwnerType ownerType, Long ownerId,
@@ -402,14 +326,13 @@ public class CredentialVaultServiceImpl extends ServiceImpl<CredentialVaultMappe
         return newVault;
     }
 
-    // ── `M-8` 多 Key 主备：列表 / 手动切换 / 停用 / 删除 ──────────────────
+    // ── 平台级 Key：列表 / 删除（`G-064` 单行覆盖模型）─────────────────────
 
     /**
      * 列出某 provider 下平台级 API Key 条目快照（不含密文）。
      *
-     * <p><b>状态序在内存中排，不写进 SQL</b>：{@code CASE WHEN status=...} 是方言敏感的
-     * （PG/MySQL 语法不同），而单个 provider 的 Key 条目数是个位数 ⇒ 用
-     * {@link #statusRank} 在内存排序更可移植，且排序规则集中在一处（不散落到 SQL 字符串里）。</p>
+     * <p>`G-064` 后平台 Key 单行覆盖，正常只有一条 ACTIVE；仍按状态排序是为了让
+     * 升级前的历史 EXPIRED 行排到末位（不做数据迁移，靠展示顺序弱化）。</p>
      */
     @Override
     public List<PlatformApiKeyView> listPlatformApiKeyViews(String provider) {
@@ -433,100 +356,26 @@ public class CredentialVaultServiceImpl extends ServiceImpl<CredentialVaultMappe
     }
 
     /**
-     * `M-8` 手动切换启用位：指定备位升 {@code ACTIVE}，原 {@code ACTIVE} 降 {@code DISABLED}。
-     */
-    @Transactional(rollbackFor = Exception.class)
-    @Override
-    public PlatformApiKeyChange activatePlatformApiKeyCredential(Long credentialId, String provider,
-                                                                 String operator) {
-        CredentialVault target = requirePlatformApiKeyCredential(credentialId, provider);
-        if (target.getStatus() == CredentialStatus.ACTIVE) {
-            throw new BizException("该 Key 已是启用位，无需切换: id=" + credentialId);
-        }
-        if (target.getStatus() == CredentialStatus.EXPIRED) {
-            throw new BizException("EXPIRED 凭证为轮换淘汰终态，不可启用: id=" + credentialId);
-        }
-        CredentialVault previous = getActivePlatformApiKey(provider);
-        Long previousId = previous == null ? null : previous.getId();
-        // ★先降后升：uk_credential_vault_*_active 部分唯一索引只允许一条 ACTIVE，
-        //   顺序颠倒会在两步之间同时存在两条 ACTIVE ⇒ 唯一约束冲突
-        if (previous != null) {
-            demoteActive(previous, operator,
-                    "manual switch: replaced by credential id=" + credentialId);
-        }
-        promoteStandby(target, operator,
-                "manual switch: promoted to active (previousActiveId=" + previousId + ")");
-        log.info("平台级 API Key 已手动切换: provider={}, previousActiveId={}, newActiveId={}",
-                provider, previousId, target.getId());
-        return new PlatformApiKeyChange(target.getId(), target.getFingerprint(),
-                previousId, target.getId());
-    }
-
-    /**
-     * `M-8` 停用平台级 API Key；停用**启用位**时先顶替（无备位可顶则拒绝）。
-     */
-    @Transactional(rollbackFor = Exception.class)
-    @Override
-    public PlatformApiKeyChange deactivatePlatformApiKeyCredential(Long credentialId, String provider,
-                                                                   String operator) {
-        CredentialVault target = requirePlatformApiKeyCredential(credentialId, provider);
-        if (target.getStatus() == CredentialStatus.EXPIRED) {
-            throw new BizException("EXPIRED 凭证为轮换淘汰终态，不可停用: id=" + credentialId);
-        }
-        if (target.getStatus() == CredentialStatus.DISABLED) {
-            // 已是备位（本就不参与路由）⇒ 幂等空操作，沿用 revokeCredential 对 DISABLED 的宽容
-            CredentialVault active = getActivePlatformApiKey(provider);
-            Long activeId = active == null ? null : active.getId();
-            log.info("平台级 API Key 已是备位，停用为空操作: provider={}, id={}", provider, credentialId);
-            return new PlatformApiKeyChange(target.getId(), target.getFingerprint(), activeId, activeId);
-        }
-        // status == ACTIVE：先判能否顶替（fail fast），再同一事务内先降后升
-        CredentialVault successor = requireStandbyForSuccession(provider);
-        demoteActive(target, operator, "manual deactivate (platform active)");
-        promoteStandby(successor, operator,
-                "auto promoted on deactivate of previous active (id=" + credentialId + ")");
-        log.info("平台级 API Key 已停用并顶替: provider={}, deactivatedId={}, newActiveId={}",
-                provider, credentialId, successor.getId());
-        return new PlatformApiKeyChange(target.getId(), target.getFingerprint(),
-                target.getId(), successor.getId());
-    }
-
-    /**
-     * `M-8` 删除平台级 API Key（软删）；删除**启用位**时先顶替（无备位可顶则拒绝）。
+     * 删除平台级 API Key（软删）。
+     *
+     * <p>`G-064` 单行模型：删除即清空该 provider 的唯一生效 Key，provider 回到「未配置」，
+     * 可重新保存一把。备位顶替已随 `M-8` 主备退役，不再存在。</p>
      */
     @Transactional(rollbackFor = Exception.class)
     @Override
     public PlatformApiKeyChange deletePlatformApiKeyCredential(Long credentialId, String provider,
                                                                String operator) {
         CredentialVault target = requirePlatformApiKeyCredential(credentialId, provider);
-        // 先固定原状态：后续先降后升会改写 target.status，审计文案须描述「删除时它是什么」
         CredentialStatus originalStatus = target.getStatus();
-        boolean wasActive = originalStatus == CredentialStatus.ACTIVE;
-
-        Long activeId;
-        if (wasActive) {
-            // 删除启用位 ⇒ 与停用同一条判据：不得让 provider 失去启用位
-            CredentialVault successor = requireStandbyForSuccession(provider);
-            demoteActive(target, operator, "manual delete of previous active");
-            promoteStandby(successor, operator,
-                    "auto promoted on delete of previous active (id=" + credentialId + ")");
-            activeId = successor.getId();
-        } else {
-            CredentialVault active = getActivePlatformApiKey(provider);
-            activeId = active == null ? null : active.getId();
-        }
-
         // @TableLogic 软删：UPDATE credential_vault SET deleted = 1 WHERE id = ? AND deleted = 0
         removeById(credentialId);
         recordAudit(target, CredentialAuditAction.DELETE, normalizeOperator(operator),
-                "soft delete (status at delete=" + originalStatus.name() + ")");
-        log.info("平台级 API Key 已删除: provider={}, id={}, wasActive={}, newActiveId={}",
-                provider, credentialId, wasActive, activeId);
+                "soft delete (status at delete=" + originalStatus.name() + ", single-row model)");
+        log.info("平台级 API Key 已删除: provider={}, id={}, wasActive={}",
+                provider, credentialId, originalStatus == CredentialStatus.ACTIVE);
         return new PlatformApiKeyChange(credentialId, target.getFingerprint(),
-                wasActive ? credentialId : activeId, activeId);
+                originalStatus == CredentialStatus.ACTIVE ? credentialId : null, null);
     }
-
-    // ── `M-8` 私有判据实现（唯一实现点，勿在调用方另写一份）────────────────
 
     /**
      * 取平台级 API Key 凭证并校验归属 / provider（跨 provider 误操作是真实风险，故 fail-close）。
@@ -551,68 +400,7 @@ public class CredentialVaultServiceImpl extends ServiceImpl<CredentialVaultMappe
         return row;
     }
 
-    /**
-     * **启用位不可缺失**判据的唯一实现（`M-8`）。
-     *
-     * <p>取该 provider **最旧**的一把备位作为继任者（对齐 magpie 取「下一把在用的」，
-     * 见 {@code keys.go:369-379}）；一把都没有 ⇒ fail-close。</p>
-     *
-     * <p><b>为何必须拒绝而不是放行</b>：放行会让该 provider 静默变成「未配置」
-     * （{@code getActive*} 查不到 ACTIVE），线上表现为「模型突然不可用」而无任何显式信号。
-     * magpie 同样拒绝（{@code keys.go:397}「that's the only key in use; turn another on first」）。</p>
-     *
-     * @return 继任的备位凭证（用方负责先降后升）
-     */
-    private CredentialVault requireStandbyForSuccession(String provider) {
-        List<CredentialVault> standbys = baseMapper.selectList(new LambdaQueryWrapper<CredentialVault>()
-                .eq(CredentialVault::getOwnerType, CredentialOwnerType.PLATFORM)
-                .eq(CredentialVault::getOwnerId, PLATFORM_OWNER_ID)
-                .eq(CredentialVault::getProvider, provider)
-                .eq(CredentialVault::getCredentialType, CredentialType.API_KEY)
-                .eq(CredentialVault::getStatus, CredentialStatus.DISABLED)
-                .orderByAsc(CredentialVault::getCreateTime)
-                .orderByAsc(CredentialVault::getId)
-                .last("LIMIT 1"));
-        if (standbys.isEmpty()) {
-            throw new BizException("这是该 Provider 唯一的启用 Key，停用 / 删除会让整个 Provider "
-                    + "变成「未配置」。请先新增一把备位（或直接写入新 Key），再操作当前这把: provider=" + provider);
-        }
-        return standbys.get(0);
-    }
-
-    /** 把一行由 {@code ACTIVE} 降为 {@code DISABLED}（CAS，状态被并发改动即抛错回滚）。 */
-    private void demoteActive(CredentialVault row, String operator, String detail) {
-        boolean ok = lambdaUpdate()
-                .eq(CredentialVault::getId, row.getId())
-                .eq(CredentialVault::getStatus, CredentialStatus.ACTIVE)
-                .set(CredentialVault::getStatus, CredentialStatus.DISABLED)
-                .set(CredentialVault::getRemark,
-                        appendRemark(row, "deactivated at " + OffsetDateTime.now()))
-                .update();
-        if (!ok) {
-            throw new BizException("启用位状态冲突，降级失败（CAS）: id=" + row.getId());
-        }
-        row.setStatus(CredentialStatus.DISABLED);
-        recordAudit(row, CredentialAuditAction.REVOKE, normalizeOperator(operator), detail);
-    }
-
-    /** 把一行由 {@code DISABLED} 升为 {@code ACTIVE}（CAS）。 */
-    private void promoteStandby(CredentialVault row, String operator, String detail) {
-        boolean ok = lambdaUpdate()
-                .eq(CredentialVault::getId, row.getId())
-                .eq(CredentialVault::getStatus, CredentialStatus.DISABLED)
-                .set(CredentialVault::getStatus, CredentialStatus.ACTIVE)
-                .set(CredentialVault::getRemark,
-                        appendRemark(row, "activated at " + OffsetDateTime.now()))
-                .update();
-        if (!ok) {
-            throw new BizException("备位状态冲突，启用失败（CAS）: id=" + row.getId());
-        }
-        row.setStatus(CredentialStatus.ACTIVE);
-        recordAudit(row, CredentialAuditAction.ACTIVATE, normalizeOperator(operator), detail);
-    }
-
-    /** 列表排序档位：启用位在前，其次备位，再次轮换淘汰的历史行（未知状态排最后）。 */
+    /** 列表排序档位：启用位在前，其次历史备位，再次轮换淘汰的历史行（未知状态排最后）。 */
     private static int statusRank(CredentialStatus status) {
         if (status == CredentialStatus.ACTIVE) {
             return 0;
@@ -634,7 +422,7 @@ public class CredentialVaultServiceImpl extends ServiceImpl<CredentialVaultMappe
     /**
      * 行内脱敏（best-effort）：密文不可解 / 无密文（{@code secretRef} 型）⇒ {@code null}，不阻断列表。
      *
-     * <p>与 {@link #backfillFingerprints} 同风格：单行失败只 WARN。列表的可用性不应被
+     * <p>单行失败只 WARN：列表的可用性不应被
      * 某一行密钥的历史遗留问题拖垮（例如轮换过 AES 主密钥后的旧行）。</p>
      */
     private String maskOrNull(CredentialVault row) {
@@ -668,15 +456,12 @@ public class CredentialVaultServiceImpl extends ServiceImpl<CredentialVaultMappe
         if (vault.getStatus() == CredentialStatus.EXPIRED) {
             throw new BizException("EXPIRED 凭证为轮换淘汰终态，不可逆，禁止停用: id=" + id);
         }
-        // `M-8` 平台级启用位不得缺失：旧端点 POST /api/credentials/revoke/{id} 也必须走同一判据，
-        // 否则守卫只在新端点上「存在」，却可被旧入口绕过（「规则存在」≠「全路径强制」）
+        // `G-064` 平台级 Key 已收敛为单行覆盖：停用 / 顶替语义退役，
+        // 旧通用端点 POST /api/credentials/revoke/{id} 也不得绕过（规则须全路径强制）
         if (vault.getOwnerType() == CredentialOwnerType.PLATFORM
-                && vault.getStatus() == CredentialStatus.ACTIVE) {
-            CredentialVault successor = requireStandbyForSuccession(vault.getProvider());
-            demoteActive(vault, operator, "manual revoke (platform active)");
-            promoteStandby(successor, operator,
-                    "auto promoted on revoke of previous active (id=" + id + ")");
-            return vault;
+                && vault.getCredentialType() == CredentialType.API_KEY) {
+            throw new BizException("平台级 API Key 为单行覆盖模型，不支持停用；"
+                    + "请改用删除（清空当前 Key）或直接保存新 Key 覆盖: id=" + id);
         }
         boolean ok = lambdaUpdate()
                 .eq(CredentialVault::getId, id)

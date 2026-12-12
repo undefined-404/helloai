@@ -2,7 +2,6 @@ package com.helloai.core.agent.chat;
 
 import com.helloai.common.base.BizException;
 import com.helloai.common.config.AgentProviderProperties;
-import com.helloai.common.constant.CredentialOwnerType;
 import com.helloai.common.constant.CredentialStatus;
 import com.helloai.common.crypto.CredentialCryptoService;
 import com.helloai.core.system.crypto.CredentialFingerprint;
@@ -22,7 +21,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -32,23 +30,23 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
-import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.OffsetDateTime;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 
 /**
- * PlatformProviderConfigService 读取优先级单测（C2 credential_vault 迁移收口）。
+ * PlatformProviderConfigService 读写口径单测。
  *
  * <p>锁定平台级「过渡期双活」读取优先级：API Key = vault PLATFORM 级 ACTIVE 凭证
  * （secretRef 环境变量优先、否则解密 encrypted_value）&gt; yml 兜底 &gt; null；
  * vault 记录损坏（secretRef 空环境变量）时回退 yml 而非抛错，保证老环境平滑迁移。</p>
+ *
+ * <p>写入侧锁定 `G-064` 单行覆盖模型：保存即原地覆盖唯一 ACTIVE 行（无判重、无历史行），
+ * 批量粘贴收敛为「最后一把为准」；删除即清空该 provider 的 Key。</p>
  */
 @ExtendWith(MockitoExtension.class)
 class PlatformProviderConfigServiceTest {
@@ -200,212 +198,90 @@ class PlatformProviderConfigServiceTest {
     }
 
     @Nested
-    @DisplayName("saveApiKey 同 provider 内同 Key 去重（M-6）")
-    class SaveApiKeyDedup {
+    @DisplayName("`G-064` saveApiKey 原地覆盖（单行模型）")
+    class SaveApiKeyOverwrite {
 
         @Test
-        @DisplayName("首次录入 ⇒ created=true，落库带明文指纹，并清 ChatModel 缓存")
-        void shouldCreateWhenFingerprintAbsent() {
+        @DisplayName("保存即轮换覆盖唯一 ACTIVE 行，返回指纹与「已保存」结论，并清 ChatModel 缓存")
+        void shouldRotateInPlaceAndClearCache() {
             String fingerprint = CredentialFingerprint.of("sk-new");
-            when(credentialVaultService.existsFingerprint(
-                    CredentialOwnerType.PLATFORM, 0L, PROVIDER, fingerprint)).thenReturn(false);
             when(credentialCryptoService.encryptToBase64("sk-new")).thenReturn("cipher-new");
 
             ApiKeySaveOutcome outcome = configService.saveApiKey(PROVIDER, "sk-new");
 
-            assertThat(outcome.created()).isTrue();
             assertThat(outcome.fingerprint()).isEqualTo(fingerprint).hasSize(24);
+            assertThat(outcome.message()).isEqualTo(ApiKeySaveOutcome.MSG_SAVED);
             verify(credentialVaultService).rotatePlatformApiKey(
                     eq(PROVIDER), eq("cipher-new"), isNull(), anyString(), eq(fingerprint));
             verify(providerChatModelCache).clear();
         }
 
         @Test
-        @DisplayName("同一 Key 二次录入 ⇒ created=false，不落库、不清缓存")
-        void shouldNotPersistWhenFingerprintExists() {
-            when(credentialVaultService.existsFingerprint(
-                    CredentialOwnerType.PLATFORM, 0L, PROVIDER, CredentialFingerprint.of("sk-dup")))
-                    .thenReturn(true);
+        @DisplayName("无判重：同一把 Key 重复保存每次都走覆盖（覆盖为同值），不清判重分支")
+        void shouldAlwaysRotateEvenForSameKey() {
+            when(credentialCryptoService.encryptToBase64("sk-same")).thenReturn("cipher-same");
 
-            ApiKeySaveOutcome outcome = configService.saveApiKey(PROVIDER, "sk-dup");
+            configService.saveApiKey(PROVIDER, "sk-same");
+            configService.saveApiKey(PROVIDER, "sk-same");
 
-            assertThat(outcome.created()).isFalse();
-            assertThat(outcome.message()).isEqualTo(ApiKeySaveOutcome.MSG_ALREADY_EXISTS);
-            assertThat(outcome.fingerprint()).isEqualTo(CredentialFingerprint.of("sk-dup"));
-            verify(credentialVaultService, never()).rotatePlatformApiKey(
-                    any(), any(), any(), any(), any());
-            verify(providerChatModelCache, never()).clear();
+            verify(credentialVaultService, times(2)).rotatePlatformApiKey(
+                    eq(PROVIDER), eq("cipher-same"), isNull(), anyString(),
+                    eq(CredentialFingerprint.of("sk-same")));
+            verify(providerChatModelCache, times(2)).clear();
         }
 
         @Test
-        @DisplayName("判重作用域 = PLATFORM + ownerId 0 + 该 provider（同 Key 跨 provider 不误判）")
-        void shouldScopeDedupByOwnerAndProvider() {
-            configService.saveApiKey(PROVIDER, "sk-x");
-
-            verify(credentialVaultService).existsFingerprint(
-                    CredentialOwnerType.PLATFORM, 0L, PROVIDER, CredentialFingerprint.of("sk-x"));
-        }
-
-        @Test
-        @DisplayName("历史行指纹回填必须发生在判重之前（否则升级前录入的 Key 判不出来）")
-        void shouldBackfillBeforeDedup() {
-            configService.saveApiKey(PROVIDER, "sk-order");
-
-            InOrder order = inOrder(credentialVaultService);
-            order.verify(credentialVaultService).backfillFingerprints(
-                    CredentialOwnerType.PLATFORM, 0L, PROVIDER);
-            order.verify(credentialVaultService).existsFingerprint(
-                    eq(CredentialOwnerType.PLATFORM), eq(0L), eq(PROVIDER), anyString());
-        }
-
-        @Test
-        @DisplayName("provider / apiKey 为空仍 fail-close")
+        @DisplayName("provider / apiKey 为空仍 fail-close（不加密、不落库、不清缓存）")
         void shouldRejectBlankInputs() {
             assertThatThrownBy(() -> configService.saveApiKey(" ", "sk"))
                     .isInstanceOf(BizException.class).hasMessageContaining("provider");
             assertThatThrownBy(() -> configService.saveApiKey(PROVIDER, " "))
                     .isInstanceOf(BizException.class).hasMessageContaining("apiKey");
+
+            verify(credentialCryptoService, never()).encryptToBase64(anyString());
+            verify(providerChatModelCache, never()).clear();
         }
     }
 
     @Nested
-    @DisplayName("`M-7` saveApiKeys 批量录入")
+    @DisplayName("`G-064` saveApiKeys 批量粘贴 = 最后一把为准")
     class SaveApiKeysBatch {
 
-        /**
-         * 带状态的判重桩：`rotatePlatformApiKey` / `saveDisabledPlatformApiKeyCredential` 落库后
-         * 同指纹会被后续 `existsFingerprint` 看见，从而让"同一批文本提交两次"能真实复现去重。
-         */
-        private void stubStatefulVault() {
-            Set<String> stored = new HashSet<>();
-            when(credentialVaultService.existsFingerprint(any(), any(), any(), anyString()))
-                    .thenAnswer(inv -> stored.contains(inv.getArgument(3, String.class)));
-            when(credentialVaultService.rotatePlatformApiKey(any(), any(), any(), any(), anyString()))
-                    .thenAnswer(inv -> {
-                        stored.add(inv.getArgument(4, String.class));
-                        return null;
-                    });
-            when(credentialVaultService.saveDisabledPlatformApiKeyCredential(
-                    any(), any(), any(), anyString()))
-                    .thenAnswer(inv -> {
-                        stored.add(inv.getArgument(3, String.class));
-                        return null;
-                    });
-        }
-
         @Test
-        @DisplayName("拆分混写分隔符 ⇒ 全部落库；无启用位时首把升 ACTIVE、其余落 DISABLED 备位")
-        void shouldActivateFirstAndStoreRestAsStandbyWhenNoActive() {
+        @DisplayName("混写分隔符 ⇒ 只加密并覆盖最后一把，其余丢弃")
+        void shouldSaveOnlyLastKeyFromMixedText() {
             when(credentialCryptoService.encryptToBase64(anyString()))
                     .thenAnswer(inv -> "cipher-" + inv.getArgument(0, String.class));
 
             ApiKeyBatchSaveOutcome outcome =
                     configService.saveApiKeys(PROVIDER, "sk-1\nsk-2，sk-3；sk-4 sk-5");
 
-            assertThat(outcome.added()).isEqualTo(5);
-            assertThat(outcome.alreadyExists()).isZero();
-            assertThat(outcome.primaryActivated()).isTrue();
-            assertThat(outcome.message()).isEqualTo("新增 5 把 / 已存在 0 把");
-            assertThat(outcome.addedFingerprints())
-                    .containsExactly(CredentialFingerprint.of("sk-1"), CredentialFingerprint.of("sk-2"),
-                            CredentialFingerprint.of("sk-3"), CredentialFingerprint.of("sk-4"),
-                            CredentialFingerprint.of("sk-5"));
+            assertThat(outcome.parsed()).isEqualTo(5);
+            assertThat(outcome.fingerprint()).isEqualTo(CredentialFingerprint.of("sk-5"));
+            assertThat(outcome.message()).isEqualTo("已保存最后一把（共解析 5 把）");
 
-            // 首把升启用位（轮换），其余四把一律进备位
-            verify(credentialVaultService).rotatePlatformApiKey(
-                    eq(PROVIDER), eq("cipher-sk-1"), isNull(), anyString(),
-                    eq(CredentialFingerprint.of("sk-1")));
-            verify(credentialVaultService, times(4)).saveDisabledPlatformApiKeyCredential(
-                    eq(PROVIDER), anyString(), anyString(), anyString());
-            verify(credentialVaultService, never()).saveDisabledPlatformApiKeyCredential(
-                    eq(PROVIDER), eq("cipher-sk-1"), anyString(), anyString());
-            verify(providerChatModelCache).clear();
-        }
-
-        @Test
-        @DisplayName("★已有启用位 ⇒ 本批新增全部进备位，绝不覆盖正在使用的主 Key")
-        void shouldNeverRotateWhenActiveExists() {
-            when(credentialVaultService.hasActivePlatformCredential(PROVIDER)).thenReturn(true);
-            when(credentialCryptoService.encryptToBase64(anyString()))
-                    .thenAnswer(inv -> "cipher-" + inv.getArgument(0, String.class));
-
-            ApiKeyBatchSaveOutcome outcome = configService.saveApiKeys(PROVIDER, "sk-a sk-b");
-
-            assertThat(outcome.added()).isEqualTo(2);
-            assertThat(outcome.primaryActivated()).isFalse();
-            verify(credentialVaultService, never()).rotatePlatformApiKey(
-                    any(), any(), any(), any(), any());
-            verify(credentialVaultService, times(2)).saveDisabledPlatformApiKeyCredential(
-                    eq(PROVIDER), anyString(), anyString(), anyString());
-        }
-
-        @Test
-        @DisplayName("混合批次 ⇒ 已存在的跳过（不落库、不加密），只对新增计数")
-        void shouldSkipExistingKeysInMixedBatch() {
-            when(credentialVaultService.existsFingerprint(
-                    CredentialOwnerType.PLATFORM, 0L, PROVIDER, CredentialFingerprint.of("sk-old")))
-                    .thenReturn(true);
-            when(credentialCryptoService.encryptToBase64(anyString()))
-                    .thenAnswer(inv -> "cipher-" + inv.getArgument(0, String.class));
-
-            ApiKeyBatchSaveOutcome outcome =
-                    configService.saveApiKeys(PROVIDER, "sk-old sk-new1 sk-new2");
-
-            assertThat(outcome.added()).isEqualTo(2);
-            assertThat(outcome.alreadyExists()).isEqualTo(1);
-            assertThat(outcome.message()).isEqualTo("新增 2 把 / 已存在 1 把");
-            // 已存在的把连加密都不做（避免无谓的密码学开销）
-            verify(credentialCryptoService, never()).encryptToBase64("sk-old");
-        }
-
-        @Test
-        @DisplayName("输入内重复只算一把（拆分器去重），不会虚增「新增」")
-        void shouldDedupWithinInput() {
-            when(credentialCryptoService.encryptToBase64(anyString()))
-                    .thenAnswer(inv -> "cipher-" + inv.getArgument(0, String.class));
-
-            ApiKeyBatchSaveOutcome outcome = configService.saveApiKeys(PROVIDER, "sk-a sk-a,sk-a\nsk-a");
-
-            assertThat(outcome.added()).isEqualTo(1);
-            assertThat(outcome.alreadyExists()).isZero();
-            verify(credentialVaultService).rotatePlatformApiKey(
-                    eq(PROVIDER), eq("cipher-sk-a"), isNull(), anyString(),
-                    eq(CredentialFingerprint.of("sk-a")));
-        }
-
-        @Test
-        @DisplayName("★幂等：同一批文本提交两次 ⇒ 第二次「新增 0 把 / 已存在 N 把」，不重复落库")
-        void shouldBeIdempotentAcrossCalls() {
-            stubStatefulVault();
-            when(credentialCryptoService.encryptToBase64(anyString()))
-                    .thenAnswer(inv -> "cipher-" + inv.getArgument(0, String.class));
-
-            ApiKeyBatchSaveOutcome first = configService.saveApiKeys(PROVIDER, "sk-a sk-b");
-            ApiKeyBatchSaveOutcome second = configService.saveApiKeys(PROVIDER, "sk-a sk-b");
-
-            assertThat(first.added()).isEqualTo(2);
-            assertThat(first.alreadyExists()).isZero();
-            assertThat(second.added()).isZero();
-            assertThat(second.alreadyExists()).isEqualTo(2);
-            assertThat(second.message()).isEqualTo("新增 0 把 / 已存在 2 把");
-            assertThat(second.primaryActivated()).isFalse();
-            // 第二遍一把都没落：轮换与备位写入各只发生第一遍的量
+            verify(credentialCryptoService, times(1)).encryptToBase64("sk-5");
+            verify(credentialCryptoService, never()).encryptToBase64("sk-1");
             verify(credentialVaultService, times(1)).rotatePlatformApiKey(
-                    any(), any(), any(), any(), anyString());
-            verify(credentialVaultService, times(1)).saveDisabledPlatformApiKeyCredential(
-                    any(), any(), any(), anyString());
+                    eq(PROVIDER), eq("cipher-sk-5"), isNull(), anyString(),
+                    eq(CredentialFingerprint.of("sk-5")));
+            verify(providerChatModelCache, times(1)).clear();
         }
 
         @Test
-        @DisplayName("历史行回填必须发生在判重之前（与单把 saveApiKey 同一前置）")
-        void shouldBackfillBeforeDedup() {
-            configService.saveApiKeys(PROVIDER, "sk-order");
+        @DisplayName("输入内重复先去重再取最后一把（拆分器去重保序）")
+        void shouldDedupWithinInputBeforePickingLast() {
+            when(credentialCryptoService.encryptToBase64(anyString()))
+                    .thenAnswer(inv -> "cipher-" + inv.getArgument(0, String.class));
 
-            InOrder order = inOrder(credentialVaultService);
-            order.verify(credentialVaultService).backfillFingerprints(
-                    CredentialOwnerType.PLATFORM, 0L, PROVIDER);
-            order.verify(credentialVaultService).existsFingerprint(
-                    eq(CredentialOwnerType.PLATFORM), eq(0L), eq(PROVIDER), anyString());
+            ApiKeyBatchSaveOutcome outcome = configService.saveApiKeys(PROVIDER, "sk-a sk-b sk-a");
+
+            // 去重后 [sk-a, sk-b]，最后一把是 sk-b
+            assertThat(outcome.parsed()).isEqualTo(2);
+            assertThat(outcome.fingerprint()).isEqualTo(CredentialFingerprint.of("sk-b"));
+            verify(credentialVaultService, times(1)).rotatePlatformApiKey(
+                    eq(PROVIDER), eq("cipher-sk-b"), isNull(), anyString(),
+                    eq(CredentialFingerprint.of("sk-b")));
         }
 
         @Test
@@ -419,12 +295,16 @@ class PlatformProviderConfigServiceTest {
                     .isInstanceOf(BizException.class).hasMessageContaining("未解析");
             assertThatThrownBy(() -> configService.saveApiKeys(PROVIDER, null))
                     .isInstanceOf(BizException.class).hasMessageContaining("未解析");
+
+            verify(credentialVaultService, never()).rotatePlatformApiKey(
+                    any(), any(), any(), any(), anyString());
+            verify(providerChatModelCache, never()).clear();
         }
     }
 
     @Nested
-    @DisplayName("`M-8` 多 Key 主备：编排与缓存失效")
-    class MultiKeyStandby {
+    @DisplayName("`G-064` 列表 / 删除")
+    class KeyManagement {
 
         @Test
         @DisplayName("listApiKeys：委托 vault 列表；只读操作不清 ChatModel 缓存")
@@ -442,34 +322,10 @@ class PlatformProviderConfigServiceTest {
         }
 
         @Test
-        @DisplayName("★activateApiKey：启用位变了必须清 ChatModel 缓存，否则新 Key 不生效（旧实例仍持旧 Key）")
-        void shouldClearCacheOnActivate() {
-            when(credentialVaultService.activatePlatformApiKeyCredential(2L, PROVIDER, "admin"))
-                    .thenReturn(new PlatformApiKeyChange(2L, "fp-s", 1L, 2L));
-
-            PlatformApiKeyChange change = configService.activateApiKey(PROVIDER, 2L);
-
-            assertThat(change.activeId()).isEqualTo(2L);
-            assertThat(change.previousActiveId()).isEqualTo(1L);
-            verify(providerChatModelCache).clear();
-        }
-
-        @Test
-        @DisplayName("★deactivateApiKey：无条件的缓存失效（停用 / 顶替都可能在动启用位）")
-        void shouldClearCacheOnDeactivate() {
-            when(credentialVaultService.deactivatePlatformApiKeyCredential(1L, PROVIDER, "admin"))
-                    .thenReturn(new PlatformApiKeyChange(1L, "fp-a", 1L, 2L));
-
-            configService.deactivateApiKey(PROVIDER, 1L);
-
-            verify(providerChatModelCache).clear();
-        }
-
-        @Test
         @DisplayName("★deleteApiKey：删除后必须清缓存（已删除的 Key 不可再被调用）")
         void shouldClearCacheOnDelete() {
             when(credentialVaultService.deletePlatformApiKeyCredential(3L, PROVIDER, "admin"))
-                    .thenReturn(new PlatformApiKeyChange(3L, "fp-e", 1L, 1L));
+                    .thenReturn(new PlatformApiKeyChange(3L, "fp-e", 3L, null));
 
             configService.deleteApiKey(PROVIDER, 3L);
 
@@ -479,32 +335,28 @@ class PlatformProviderConfigServiceTest {
         @Test
         @DisplayName("provider / credentialId 为空 ⇒ fail-close：不触库、不清缓存")
         void shouldRejectInvalidArgumentsBeforeTouchingVault() {
-            assertThatThrownBy(() -> configService.activateApiKey(" ", 1L))
-                    .isInstanceOf(BizException.class).hasMessageContaining("provider");
-            assertThatThrownBy(() -> configService.activateApiKey(PROVIDER, null))
-                    .isInstanceOf(BizException.class).hasMessageContaining("credentialId");
-            assertThatThrownBy(() -> configService.deactivateApiKey(PROVIDER, null))
-                    .isInstanceOf(BizException.class).hasMessageContaining("credentialId");
             assertThatThrownBy(() -> configService.deleteApiKey(" ", 1L))
                     .isInstanceOf(BizException.class).hasMessageContaining("provider");
+            assertThatThrownBy(() -> configService.deleteApiKey(PROVIDER, null))
+                    .isInstanceOf(BizException.class).hasMessageContaining("credentialId");
+            assertThatThrownBy(() -> configService.deleteApiKey(null, null))
+                    .isInstanceOf(BizException.class).hasMessageContaining("credentialId");
             assertThatThrownBy(() -> configService.listApiKeys(null))
                     .isInstanceOf(BizException.class).hasMessageContaining("provider");
 
-            verify(credentialVaultService, never()).activatePlatformApiKeyCredential(any(), anyString(), anyString());
-            verify(credentialVaultService, never()).deactivatePlatformApiKeyCredential(any(), anyString(), anyString());
             verify(credentialVaultService, never()).deletePlatformApiKeyCredential(any(), anyString(), anyString());
             verify(providerChatModelCache, never()).clear();
         }
 
         @Test
-        @DisplayName("vault 层拒绝（如「唯一启用 Key 不可停用」）⇒ 异常透传，且不清缓存")
+        @DisplayName("vault 层拒绝（如凭证不存在/归属不符）⇒ 异常透传，且不清缓存")
         void shouldPropagateVaultRejectionAndKeepCache() {
-            when(credentialVaultService.deactivatePlatformApiKeyCredential(1L, PROVIDER, "admin"))
-                    .thenThrow(new BizException("这是该 Provider 唯一的启用 Key"));
+            when(credentialVaultService.deletePlatformApiKeyCredential(9L, PROVIDER, "admin"))
+                    .thenThrow(new BizException("凭证不属于该 provider"));
 
-            assertThatThrownBy(() -> configService.deactivateApiKey(PROVIDER, 1L))
+            assertThatThrownBy(() -> configService.deleteApiKey(PROVIDER, 9L))
                     .isInstanceOf(BizException.class)
-                    .hasMessageContaining("唯一的启用 Key");
+                    .hasMessageContaining("不属于该 provider");
 
             verify(providerChatModelCache, never()).clear();
         }

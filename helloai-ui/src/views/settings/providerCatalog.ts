@@ -1,22 +1,21 @@
 /**
- * 预置 LLM 供应商目录（「添加模型」弹窗第一步）。
+ * 预置 LLM 供应商目录（「添加模型」弹窗第一步·有种子预置的静态九宫格）。
  *
- * 与 V46 迁移种子到 llm_provider 的 builtin 行对应，
  * providerCode 为唯一关联键：选中预置项 = 为既有内置供应商写入/覆盖 API Key；
  * 目录之外选择「自定义供应商」才走 createLlmProvider 新建流程。
  *
- * <p><b>★取值口径（四方必须一致，改一处必核另三方）</b>：本目录的
- * {@code protocolType / baseUrl / defaultModel} 是**平台内置供应商的规范注册信息**，
- * 唯一真值来源：
- * <ol>
- *   <li>{@code helloai-start/src/main/resources/application.yml} 的 {@code helloai.providers.*}；</li>
- *   <li>迁移种子与订正：{@code V46}（provider 种子）/ {@code V49}（模型目录）/ {@code V61}（moonshot 下线）/
- *       {@code V101}（defaultModel 与目录默认位对齐）/ {@code V108}（minimax 换代）；</li>
- *   <li>Java 兜底常量：{@code LlmProviderKeyVerifyServiceImpl.FALLBACK_MODELS}（D-d，404 命门）
- *       与 {@code DeepSeekProviderChatClientFactory.DEFAULT_MODEL}（D-e）；</li>
- *   <li>{@code llm_provider_model} 中该 provider 的 {@code is_default=1} 模型。</li>
- * </ol>
- * 四方一致性由 {@code scripts/shell/verify-provider-catalog-parity.sh} 守卫（接入门禁 3）。
+ * <p><b>★取值口径（LP-6 起唯一事实来源 = {@code provider-preset.json}）</b>：
+ * {@code protocolType / baseUrl / defaultModel / catalogId} 是**平台内置供应商的规范注册信息**，
+ * 单源定于 {@code helloai-core/src/main/resources/provider-preset.json}（后端
+ * {@code LlmProviderCatalogService.listPresets()} 经 {@code GET /api/admin/llm-providers/presets}
+ * 下发）。本目录<b>仅保留展示元数据 + 有种子预置的九宫格供第一步勾选</b>；仍携带的
+ * 结构字段是 preset 的<b>镜像</b>（新供应商走 const 前端静态目录 → 后端 preset 端点渲染为演进目标）。
+ * 一致性由 {@code scripts/shell/verify-provider-catalog-parity.sh} 守卫（接入门禁 3），
+ * 该脚本以 preset 为源、对本目录做「镜像比对」（存在即比、缺失不拦）。
+ *
+ * <p><b>发现驱动预置</b>（LP-6：小米 MiMo，seeded=false）：不进本静态九宫格，由后端 preset
+ * 端点渲染并在「填 key → 发现下拉 → 勾选导入」链路上展示（LP-7 落地）。
+ *
  * <p><b>{@code catalogId}</b> 是该厂商在 <b>models.dev</b> 目录中的键（⇐ magpie {@code PresetDef.Catalog}），
  * 为 {@code defaultModel} 的归属锚点；{@code M-3}（模型目录种子）据此拉取模型清单落 {@code llm_provider_model}。
  * <b>教训</b>：本目录曾长期留存 {@code deepseek-chat} / {@code moonshot-v1-8k} /
@@ -48,6 +47,11 @@ export interface CatalogProvider {
   catalogId: string
   /** 官方 API Key 获取页（表单「获取 API 密钥」链接）⇐ magpie `KeysURL`；本地 / 免 Key 供应商可缺省。 */
   apiKeyUrl?: string
+  /**
+   * 是否支持「发现模型」（拉取 `{baseUrl}/v1/models`）。镜像 `provider-preset.json` 的
+   * `discoverable`：仅 OPENAI_COMPATIBLE 为 true。后端 preset 单源下发，本目录「存在即比」。
+   */
+  discoverable?: boolean
 }
 
 export const PROVIDER_CATALOG: CatalogProvider[] = [
@@ -63,7 +67,10 @@ export const PROVIDER_CATALOG: CatalogProvider[] = [
     // 官方现行名只有 deepseek-flash / deepseek-v4-pro；'deepseek-v4-flash' 为废弃别名（V109:17 留痕）
     defaultModel: 'deepseek-flash',
     catalogId: 'deepseek',
-    apiKeyUrl: 'https://platform.deepseek.com/api_keys'
+    apiKeyUrl: 'https://platform.deepseek.com/api_keys',
+    // 支持 /v1/models 发现（2026-12-12 实测该端点返回 401 为 Key 无效鉴权，非路径缺失）：
+    // 与 preset `discoverable=true` 一致。
+    discoverable: true
   },
   {
     providerCode: 'moonshot',
@@ -172,4 +179,24 @@ export const PROVIDER_CATALOG: CatalogProvider[] = [
 /** 按 providerCode 查目录条目；未命中返回 null（自定义供应商）。 */
 export function findCatalogProvider(providerCode: string): CatalogProvider | null {
   return PROVIDER_CATALOG.find(p => p.providerCode === providerCode) || null
+}
+
+/**
+ * 「添加模型」弹窗第一步（厂商九宫格）选中项。
+ *
+ * <p>LP-7：九宫格数据源 = 后端 `GET /api/admin/llm-providers/presets`
+ * （provider-preset.json 单源），故选中项是 {@link LlmProviderPreset} 的展示映射；
+ * 其结构字段与 {@link CatalogProvider}（静态镜像）字段对齐，可直接复用该类型。</p>
+ *
+ * <p>「自定义模型」卡片则以 {@link CUSTOM_PROVIDER_CODE} 为 providerCode 表示，
+ * 由 {@link isCustomPickerEntry} 判定，进入 AddModelFormDialog 后走手工 baseUrl 回退流程。</p>
+ */
+export type PickerEntry = CatalogProvider
+
+/** 厂商九宫格中「自定义模型」卡片的 providerCode 占位值（非真实 provider）。 */
+export const CUSTOM_PROVIDER_CODE = '__custom__'
+
+/** 判定九宫格选中项是否为「自定义模型」卡片。 */
+export function isCustomPickerEntry(entry: PickerEntry | null | undefined): boolean {
+  return !!entry && entry.providerCode === CUSTOM_PROVIDER_CODE
 }

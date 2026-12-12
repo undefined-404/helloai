@@ -1,9 +1,12 @@
 package com.helloai.core.agent.service.impl;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helloai.core.agent.chat.AgentProviderResolver;
 import com.helloai.core.agent.service.LlmProviderCatalogService;
 import com.helloai.core.agent.service.LlmProviderCatalogService.ModelOption;
 import com.helloai.core.agent.service.LlmProviderCatalogService.ProviderCatalogItem;
+import com.helloai.core.agent.service.LlmProviderCatalogService.ProviderPreset;
 import com.helloai.core.agent.service.PlatformProviderConfigService;
 import com.helloai.common.base.BizException;
 import com.helloai.common.config.AgentExecutionProperties;
@@ -13,10 +16,14 @@ import com.helloai.core.system.port.LlmProviderModelRef;
 import com.helloai.core.system.port.LlmProviderProfile;
 import com.helloai.core.system.service.LlmProviderModelQueryService;
 import com.helloai.core.system.service.LlmProviderQueryService;
+import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Service;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -48,6 +55,41 @@ public class LlmProviderCatalogServiceImpl implements LlmProviderCatalogService 
     private final PlatformProviderConfigService platformProviderConfigService;
     /** 模型注册表（system 域只读查询；`agent → system` 顺向依赖）。 */
     private final LlmProviderModelQueryService llmProviderModelQueryService;
+
+    private final ObjectMapper objectMapper;
+
+    /** 厂商预设目录（{@code provider-preset.json} 反序列化；按 providerCode 索引）。 */
+    private Map<String, ProviderPreset> presetByCode = Map.of();
+
+    @PostConstruct
+    void loadPresets() {
+        List<ProviderPreset> presets;
+        try (InputStream in = new ClassPathResource("provider-preset.json").getInputStream()) {
+            presets = objectMapper.readValue(in, new TypeReference<>() {
+            });
+        } catch (IOException e) {
+            throw new IllegalStateException("加载 provider-preset.json 失败", e);
+        }
+        Map<String, ProviderPreset> idx = new HashMap<>(presets.size() * 2);
+        for (ProviderPreset p : presets) {
+            idx.put(p.providerCode().toLowerCase(Locale.ROOT), p);
+        }
+        this.presetByCode = idx;
+    }
+
+    @Override
+    public List<ProviderPreset> listPresets() {
+        return new ArrayList<>(presetByCode.values());
+    }
+
+    @Override
+    public String presetDefaultModel(String providerCode) {
+        if (providerCode == null) {
+            return null;
+        }
+        ProviderPreset preset = presetByCode.get(providerCode.toLowerCase(Locale.ROOT));
+        return preset == null ? null : preset.defaultModel();
+    }
 
     /**
      * 枚举全部已配置的 provider 及其可用性。
@@ -186,7 +228,7 @@ public class LlmProviderCatalogServiceImpl implements LlmProviderCatalogService 
     /**
      * 判断 llm_provider 记录是否被某个 ChatClient 工厂支持。
      *
-     * <p>仅凭 protocolType 判定：deepseek 走专用 Factory；其他按协议类型分发。
+     * <p>仅凭 protocolType 判定（deepseek 已走 OPENAI_COMPATIBLE，无专用 Factory）。
      * 真正的 ChatClient 创建校验留给 {@link LlmProviderChatClientFactoryRegistry}。</p>
      */
     private boolean isFactorySupported(LlmProviderProfile provider) {
@@ -194,9 +236,6 @@ public class LlmProviderCatalogServiceImpl implements LlmProviderCatalogService 
             return false;
         }
         String type = provider.protocolType().toUpperCase(Locale.ROOT);
-        if ("deepseek".equalsIgnoreCase(provider.providerCode())) {
-            return true;
-        }
         return "OPENAI_COMPATIBLE".equals(type) || "ANTHROPIC_COMPATIBLE".equals(type);
     }
 }

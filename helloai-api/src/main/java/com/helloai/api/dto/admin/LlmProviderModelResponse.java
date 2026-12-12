@@ -34,4 +34,14 @@ public class LlmProviderModelResponse {
      * 排序号（越小越靠前）
      */
     private Integer sortOrder;
+
+    /**
+     * G-061/LP-3：上下文窗口 token 上限（provider 未公开时为 null）
+     */
+    private Integer contextWindowTokens;
+
+    /**
+     * G-061/LP-3：最大输出 token 上限（provider 未公开时为 null）
+     */
+    private Integer maxOutputTokens;
 }

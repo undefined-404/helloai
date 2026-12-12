@@ -1,9 +1,11 @@
 package com.helloai.core.system.service;
 
 import com.baomidou.mybatisplus.extension.service.IService;
+import com.helloai.core.system.dto.DiscoveredTokenLimits;
 import com.helloai.core.system.entity.LlmProviderModel;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * LLM Provider 模型业务服务（CRUD + 默认模型管理）。
@@ -27,6 +29,17 @@ public interface LlmProviderModelService extends IService<LlmProviderModel> {
     void saveProviderModels(Long providerId, String providerCode, List<String> modelNames, String defaultModel);
 
     /**
+     * 批量保存 Provider 的模型配置（多选，发现结果透传 token 上限）。
+     *
+     * <p>逻辑同 {@link #saveProviderModels(Long, String, List, String)}，另按「归一 modelName →
+     * {@code DiscoveredTokenLimits}」映射写入 V166 的上下文/输出 token 两列。无映射的模型保持 null。</p>
+     *
+     * @param tokenLimits 发现结果归一出的 token 上限映射（可为 null）
+     */
+    void saveProviderModels(Long providerId, String providerCode, List<String> modelNames, String defaultModel,
+                            Map<String, DiscoveredTokenLimits> tokenLimits);
+
+    /**
      * 设置 Provider 的默认模型。
      *
      * @param providerId Provider ID
@@ -38,6 +51,15 @@ public interface LlmProviderModelService extends IService<LlmProviderModel> {
      * 添加单个模型到 Provider。
      */
     LlmProviderModel addModel(Long providerId, String providerCode, String modelName, boolean isDefault);
+
+    /**
+     * 添加单个模型到 Provider，携带「发现模型」归一出的 token 上限（LP-3）。
+     *
+     * <p>新增模型能力未知 ⇒ 写保守面谓词；token 列随行写入（可为 null，未知缺省 NULL 不兜错）。
+     * 未携带 token 的场景（手工录入）应走 {@link #addModel} 四参重载。</p>
+     */
+    LlmProviderModel addModel(Long providerId, String providerCode, String modelName, boolean isDefault,
+                              Integer contextWindowTokens, Integer maxOutputTokens);
 
     /**
      * 删除模型（逻辑删除）。

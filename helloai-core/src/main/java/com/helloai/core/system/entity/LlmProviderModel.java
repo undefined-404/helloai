@@ -40,6 +40,12 @@ public class LlmProviderModel extends BaseEntity {
     /** 列表排序（数值越小越靠前）。 */
     private Integer sortOrder;
 
+    /** `G-061/LP-3` 上下文窗口上限（token），「发现模型」best-effort 归一；未公开为 null。 */
+    private Integer contextWindowTokens;
+
+    /** `G-061/LP-3` 单次输出上限（token），「发现模型」best-effort 归一；未公开为 null。 */
+    private Integer maxOutputTokens;
+
     /**
      * 模型能力谓词（JSONB，`M-9` 起为技能判定的唯一依据）。
      *

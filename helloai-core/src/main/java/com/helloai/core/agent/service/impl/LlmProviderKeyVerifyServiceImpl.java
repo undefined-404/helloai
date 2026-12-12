@@ -2,6 +2,7 @@ package com.helloai.core.agent.service.impl;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.helloai.core.agent.service.LlmProviderCatalogService;
 import com.helloai.core.agent.service.LlmProviderKeyVerifyService;
 import com.helloai.core.agent.service.PlatformProviderConfigService;
 import com.helloai.core.system.port.LlmProviderProfile;
@@ -33,7 +34,8 @@ import java.util.Map;
  * <p>请求体固定为最小载荷（{@code max_tokens=1} + 单条 "ping" 消息），
  * 连接超时 5s / 请求超时 20s，避免验证操作拖慢设置页。</p>
  *
- * <p>模型取值：{@code llm_provider.default_model} &gt; 内置供应商兜底表；
+ * <p>模型取值：{@code llm_provider.default_model} &gt; {@code provider-preset.json} 预设
+ * defaultModel（LP-6 单源，替代原 FALLBACK_MODELS）；
  * 均为空时不发起请求，直接返回失败（提示先配置默认模型）。</p>
  */
 @Slf4j
@@ -42,40 +44,22 @@ public class LlmProviderKeyVerifyServiceImpl implements LlmProviderKeyVerifyServ
 
     private static final String PROTOCOL_ANTHROPIC = "ANTHROPIC_COMPATIBLE";
 
-    /**
-     * 内置供应商兜底模型（default_model 为空时使用，仅作最小探测）。
-     *
-     * <p><b>★取值纪律</b>：兜底值须恒等于「目录默认位」{@code llm_provider_model.is_default=1}
-     * （迁移真值：{@code V49} 目录 + {@code V61}/{@code V101} 订正）；否则兜底路径会拿一个已不在
-     * 目录内的模型去探测 ⇒ provider 返回 404 ⇒ 密钥验证失败。此处正是 {@code V61} 所述
-     * 「验证失败（HTTP 404）的直接根因」路径（{@code D-d}）。本表与 {@code providerCatalog.ts} /
-     * {@code application.yml} 由 {@code scripts/shell/verify-provider-catalog-parity.sh} 守卫
-     * （已接入 {@code scripts/ci/ci-gate.sh} 门禁 3）。</p>
-     */
-    private static final Map<String, String> FALLBACK_MODELS = Map.of(
-            // V155 对齐官方《模型细节》文档：官方现行名为 deepseek-flash；
-            // 'deepseek-v4-flash' 是废弃别名（官方回包已把它解析成 deepseek-flash）
-            "deepseek", "deepseek-flash",
-            // moonshot-v1 系列已于 2026-08-31 官方下线（404），兜底模型同步切 kimi-k3
-            "moonshot", "kimi-k3",
-            // MiniMax-M2.5 / M2.7 全系列即将下线，兜底模型同步切现役 MiniMax-M3（V108 迁移同步）
-            "minimax", "MiniMax-M3",
-            "dashscope", "qwen3.7-plus"
-    );
-
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(20);
 
     private final LlmProviderService providerService;
     private final PlatformProviderConfigService platformProviderConfigService;
+    private final LlmProviderCatalogService catalogService;
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
 
     public LlmProviderKeyVerifyServiceImpl(LlmProviderService providerService,
                                            PlatformProviderConfigService platformProviderConfigService,
+                                           LlmProviderCatalogService catalogService,
                                            ObjectMapper objectMapper) {
         this.providerService = providerService;
         this.platformProviderConfigService = platformProviderConfigService;
+        this.catalogService = catalogService;
         this.objectMapper = objectMapper;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(CONNECT_TIMEOUT)
@@ -100,7 +84,7 @@ public class LlmProviderKeyVerifyServiceImpl implements LlmProviderKeyVerifyServ
         }
         String model = platformProviderConfigService.getDefaultModel(code);
         if (model == null || model.isBlank()) {
-            model = FALLBACK_MODELS.get(code);
+            model = catalogService.presetDefaultModel(code);
         }
         if (model == null || model.isBlank()) {
             return result(false, "未配置默认模型，请先在模型管理中设置后再验证", null, start);
