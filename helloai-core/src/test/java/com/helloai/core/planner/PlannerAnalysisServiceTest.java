@@ -441,20 +441,24 @@ class PlannerAnalysisServiceTest {
     // ══════════════════════════════════════════════════════════════
 
     @Test
-    @DisplayName("confirm：草案批量转正 PENDING，Task → IN_PROGRESS，无条件逐条分发")
+    @DisplayName("confirm：草案批量转正 PENDING，准入获执行权，随后逐条分发")
     void shouldConfirmDraftsAndDispatch() {
         TaskView task = awaitingConfirmTask();
         when(taskService.getView(TASK_ID)).thenReturn(task);
         List<SubTaskView> drafts = List.of(draft(1L), draft(2L));
         when(planDraftService.listByTask(TASK_ID)).thenReturn(stagedFrom(drafts));
         when(subTaskService.getView(anyLong())).thenAnswer(inv -> confirmedDraft(inv.getArgument(0)));
+        // `GT-14-C`：抢到执行权才派发。缺这条 stub 时 mock 默认 false ⇒ 走排队分支，两条派发断言必红
+        when(taskWorkspaceQueueService.admitAndAdvance(TASK_ID, "plan_confirm")).thenReturn(true);
 
         List<SubTaskView> confirmed = plannerAnalysisService.confirmPlan(TASK_ID);
 
         assertThat(confirmed).hasSize(2);
         // `TD-16e`：转正收成一次整批调用（一个事务），不再逐条 changeStatus
         verify(subTaskService).materializeFromStaging(eq(TASK_ID), anyList(), anyMap(), isNull());
-        verify(taskService).updateStatus(TASK_ID, TaskStatus.IN_PROGRESS);
+        // `GT-14-C`：`IN_PROGRESS` 的推进已收进准入事务（`admitAndAdvance` 内部落库），
+        // 本类不再直接 `updateStatus` ⇒ 对 `taskService` 断言 status 只会永远 never（假绿）
+        verify(taskWorkspaceQueueService).admitAndAdvance(TASK_ID, "plan_confirm");
         verify(taskTimelineService).recordEvent(
                 eq(TASK_ID), isNull(), eq("task_plan_confirmed"),
                 eq(AgentRole.PLANNER), isNull(), anyMap());
@@ -479,7 +483,9 @@ class PlannerAnalysisServiceTest {
                 .hasMessageContaining("非法状态转换");
 
         // 这就是「半成功」的反面：写入段失败后，收尾动作一个都不能发生
-        verify(taskService, never()).updateStatus(anyLong(), any(TaskStatus.class));
+        // `GT-14-C` 订正：`updateStatus` 已收进准入事务，本类根本不调它 ⇒ 对它 verify never 恒真，
+        // 等于没断言。真正决定「要不要推进状态」的是准入这一句，断言必须落在它上面（判据 32）
+        verify(taskWorkspaceQueueService, never()).admitAndAdvance(anyLong(), anyString());
         verify(planDraftRoundService, never()).confirmRound(anyLong());
         verify(subTaskService, never()).updateContextInNewTx(anyLong(), anyMap());
         verify(subTaskDispatchService, never()).dispatchPendingSubTaskAuto(anyLong(), any(AgentRole.class));
@@ -515,6 +521,7 @@ class PlannerAnalysisServiceTest {
         List<SubTaskView> drafts = List.of(draft(1L), draft(2L));
         when(planDraftService.listByTask(TASK_ID)).thenReturn(stagedFrom(drafts));
         when(subTaskService.getView(anyLong())).thenAnswer(inv -> confirmedDraft(inv.getArgument(0)));
+        when(taskWorkspaceQueueService.admitAndAdvance(TASK_ID, "plan_confirm")).thenReturn(true);
         doThrow(new BizException("无可用 Agent"))
                 .when(subTaskDispatchService).dispatchPendingSubTaskAuto(1L, AgentRole.EXECUTOR);
 
@@ -522,6 +529,27 @@ class PlannerAnalysisServiceTest {
 
         assertThat(confirmed).hasSize(2);
         verify(subTaskDispatchService).dispatchPendingSubTaskAuto(2L, AgentRole.EXECUTOR);
+    }
+
+    @Test
+    @DisplayName("★confirm：未获执行权（同工作区前序任务在跑）⇒ 一条都不派发，确认本身仍然成功")
+    void shouldNotDispatchAnySubTaskWhenQueued() {
+        when(taskService.getView(TASK_ID)).thenReturn(awaitingConfirmTask());
+        List<SubTaskView> drafts = List.of(draft(1L), draft(2L));
+        when(planDraftService.listByTask(TASK_ID)).thenReturn(stagedFrom(drafts));
+        when(subTaskService.getView(anyLong())).thenAnswer(inv -> confirmedDraft(inv.getArgument(0)));
+        // 抢不到租约 ⇒ 任务落 QUEUED，子任务保持 PENDING 等接续路径
+        when(taskWorkspaceQueueService.admitAndAdvance(TASK_ID, "plan_confirm")).thenReturn(false);
+
+        List<SubTaskView> confirmed = plannerAnalysisService.confirmPlan(TASK_ID);
+
+        // 排队是可恢复态，不是失败：草案转正与收尾都必须照做，否则任务会卡在「已确认但无草案」
+        assertThat(confirmed).hasSize(2);
+        verify(subTaskDispatchService, never()).dispatchPendingSubTaskAuto(anyLong(), any(AgentRole.class));
+        verify(planDraftRoundService).confirmRound(TASK_ID);
+        verify(taskTimelineService).recordEvent(
+                eq(TASK_ID), isNull(), eq("task_plan_confirmed"),
+                eq(AgentRole.PLANNER), isNull(), anyMap());
     }
 
     @Test
