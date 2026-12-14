@@ -54,4 +54,14 @@ public interface RequirementConversationService extends IService<RequirementConv
      */
     int updateGitGate(Long conversationId, String gitIntentDecision,
                       String gitRepoUrl, String gitPreflightJson);
+
+    /**
+     * GT-14-F2：会话绑定项目工作区（`requirement_conversation.workspace_id` 唯一写点）。
+     *
+     * <p>四条 fail-close 校验任一不符即拒绝且不写库：会话归属当前登录用户；
+     * workspace 行 deleted=0；其 project 行 deleted=0；该 project 落在当前用户的
+     * 可选项目集合内（`ProjectCatalogService#isProjectSelectable`，与列表同一口径）。
+     * 只用 owner_id 判归属，不用 createBy（MetaObjectHandler 恒填 "system"，是假守卫）。</p>
+     */
+    void bindWorkspace(Long conversationId, Long workspaceId);
 }

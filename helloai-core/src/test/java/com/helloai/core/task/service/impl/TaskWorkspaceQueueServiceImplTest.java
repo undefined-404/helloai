@@ -154,6 +154,15 @@ class TaskWorkspaceQueueServiceImplTest {
     }
 
     @Test
+    @DisplayName("releaseManually：release_reason 为 null => 400 拒绝，不释放")
+    void releaseManually_nullReason_rejected() {
+        assertThatThrownBy(() -> service.releaseManually(1L, null))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("release_reason");
+        verify(workspaceLeaseService, never()).release(anyLong(), anyString());
+    }
+
+    @Test
     @DisplayName("reconcile：终态任务的租约补偿释放，并接续排队队头为 IN_PROGRESS")
     void reconcile_releasesTerminalAndResumesQueue() {
         WorkspaceLease lease = lease(1L, WS);

@@ -62,9 +62,12 @@ class TaskDerivationServiceImplTest {
     private com.helloai.core.task.mapper.SubTaskMapper subTaskMapper;
     @Mock
     private com.helloai.core.task.service.SubTaskStateMachineService subTaskStateMachineService;
+    @Mock
+    private com.helloai.core.agent.service.ProjectCatalogService projectCatalogService;
 
     private TaskDerivationServiceImpl service() {
-        return new TaskDerivationServiceImpl(taskMapper, subTaskMapper, subTaskStateMachineService);
+        return new TaskDerivationServiceImpl(taskMapper, subTaskMapper, subTaskStateMachineService,
+                projectCatalogService);
     }
 
     private static Task parent(int depth) {
@@ -424,5 +427,19 @@ class TaskDerivationServiceImplTest {
                 .isInstanceOf(BizException.class)
                 .hasMessageContaining("仅重构中状态可派生独立任务");
         verify(subTaskStateMachineService, never()).changeStatus(anyLong(), any(), any(), anyMap());
+    }
+
+    @Test
+    @DisplayName("派生守卫：继承的 workspace 所属项目已下架 ⇒ 400 拒绝，不 insert")
+    void shouldRejectRetiredProjectWorkspace() {
+        Task parentTask = parent(0);
+        parentTask.setWorkspaceId(9001L);
+        when(taskMapper.selectById(PARENT_TASK_ID)).thenReturn(parentTask);
+        when(projectCatalogService.isWorkspaceUsable(9001L)).thenReturn(false);
+
+        assertThatThrownBy(() -> service().createPlanDerivation(PARENT_TASK_ID, CODE, draft()))
+                .isInstanceOf(BizException.class)
+                .hasMessage("所属项目已下架，请重新选择项目");
+        verify(taskMapper, never()).insert(any(Task.class));
     }
 }

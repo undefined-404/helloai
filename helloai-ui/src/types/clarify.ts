@@ -230,6 +230,16 @@ export interface AssistantProfile {
   greeting: string
 }
 
+/** GT-14-F2：工作台可选项目（列表与绑定弹层共用）。 */
+export interface SelectableProject {
+  id: LongId
+  name: string
+  repoUrl: string
+  defaultBranch: string | null
+  /** 该项目当前在线工作区（会话绑定的目标）；null=暂无工作区 */
+  workspaceId?: LongId | null
+}
+
 /** PA-4 工作台「最近任务」条目 */
 export interface WorkbenchRecentTask {
   id: LongId
@@ -238,11 +248,13 @@ export interface WorkbenchRecentTask {
   createTime: string
 }
 
-/** PA-4 工作台任务概况第一屏（执行中任务 + 子任务三态） */
+/** PA-4 工作台任务概况第一屏（执行中/排队中任务 + 子任务三态） */
 export interface WorkbenchTaskOverview {
   /** 执行中任务数（task.status = IN_PROGRESS） */
   inProgressTasks: number
-  /** 待分配子任务数 */
+  /** 排队中任务数（task.status = QUEUED） */
+  queuedTasks: number
+  /** 待分配子任务数（不含父任务处于 QUEUED 的子任务） */
   pendingDispatch: number
   /** 待审查子任务数 */
   pendingReview: number

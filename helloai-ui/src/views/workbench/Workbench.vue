@@ -16,6 +16,10 @@
           </div>
         </div>
         <div class="wb-topbar-ops">
+          <button class="wb-project-chip" type="button" title="选择项目" @click="openProjectDialog">
+            <el-icon><Folder /></el-icon>
+            <span>{{ currentProjectName || '选择项目' }}</span>
+          </button>
           <span class="wb-model-chip" :title="modelChipTitle">
             <span class="wb-model-dot" />
             <span>{{ modelLabel }}</span>
@@ -692,6 +696,19 @@
                 <span class="wb-task-time">{{ fmtTime(t.createTime) }}</span>
               </div>
             </div>
+            <!-- GT-14：持有租约 ⟺ status=IN_PROGRESS（admitAndAdvance 的 target 判定）⇒ 只在该态出现，
+                 否则对 DONE / 无 workspace 的存量任务点必被打回「任务未持有工作区租约」 -->
+            <button
+              v-if="t.status === 'IN_PROGRESS'"
+              class="wb-task-release"
+              type="button"
+              title="人工释放工作区租约"
+              :disabled="releasingTaskId === String(t.id)"
+              @click.stop="confirmReleaseLease(t)"
+            >
+              <el-icon v-if="releasingTaskId === String(t.id)"><Loading /></el-icon>
+              <span v-else>释放</span>
+            </button>
           </div>
         </section>
 
@@ -785,6 +802,44 @@
       </div>
     </el-dialog>
 
+    <!-- GT-14-F2：选择项目（只读列表，选中即绑定当前会话；无删除/下架入口） -->
+    <el-dialog
+      v-model="projectDialogOpen"
+      class="wb-project-dialog"
+      title="选择项目"
+      width="640px"
+      append-to-body
+    >
+      <div class="wb-project-list">
+        <div v-if="!activeId" class="wb-project-hint">
+          当前未打开会话，请先开启或选择对话后再选择项目。
+        </div>
+        <div v-if="projectLoading" class="wb-project-state">加载中…</div>
+        <div v-else-if="!selectableProjects.length" class="wb-project-state">
+          暂无可选项目（需先绑定仓库凭证）
+        </div>
+        <div
+          v-for="p in selectableProjects"
+          :key="String(p.id)"
+          class="wb-project-row"
+          :class="{ 'is-active': currentProjectId === String(p.id) }"
+          role="button"
+          tabindex="0"
+          @click="chooseProject(p)"
+          @keydown.enter.prevent="chooseProject(p)"
+        >
+          <div class="wb-project-main">
+            <div class="wb-project-name">{{ p.name }}</div>
+            <div class="wb-project-repo">
+              {{ p.repoUrl }}<template v-if="p.defaultBranch"> · {{ p.defaultBranch }}</template>
+            </div>
+          </div>
+          <span v-if="String(p.id) === currentProjectId" class="wb-project-current">当前</span>
+          <span v-else-if="!p.workspaceId" class="wb-project-current is-muted">暂无工作区</span>
+        </div>
+      </div>
+    </el-dialog>
+
   </div>
 </template>
 
@@ -802,12 +857,14 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   ArrowDown, ArrowUp, Bell, ChatDotRound, Check, CircleCheckFilled, CircleClose, Clock, Close, Connection,
-  CopyDocument, Delete, Document, Download, EditPen, Grid, Histogram, Loading, MagicStick, Microphone,
+  CopyDocument, Delete, Document, Download, EditPen, Folder, Grid, Histogram, Loading, MagicStick, Microphone,
   MoreFilled, Plus, Refresh, Search, Stamp, Tickets, Tools, User
 } from '@element-plus/icons-vue'
 import MarkdownView from '@/components/MarkdownView.vue'
 import WebSearchBar from '@/views/requirement/WebSearchBar.vue'
 import { clarifyApi } from '@/api/clarify'
+import { projectApi } from '@/api/projects'
+import { taskApi } from '@/api/task'
 import { streamAssistantCreate, streamAssistantSend, streamAssistantRegenerate, type ChatStreamHandlers } from '@/api/chatStream'
 import { skillApi, type ChatSkillOption } from '@/api/skill'
 import { quotaApi, type QuotaSnapshot } from '@/api/quota'
@@ -822,7 +879,8 @@ import { fmtTime, splitDateTime } from '@/utils/tableConfig'
 import type {
   ArtifactItem, AssistantConversationHit, ChatAttachmentItem, ClarifyAssistantPayload,
   ClarifyConversationDetail, ContextUsage, LlmModelOption, LongId, RequirementConversation,
-  RequirementMessage, RoundProcessTrace, WebSearchTrace, Workbench, WorkbenchActiveAgent
+  RequirementMessage, RoundProcessTrace, SelectableProject, WebSearchTrace, Workbench, WorkbenchActiveAgent,
+  WorkbenchRecentTask
 } from '@/types'
 
 const router = useRouter()
@@ -1215,6 +1273,12 @@ const workbench = ref<Workbench | null>(null)
 const detail = ref<ClarifyConversationDetail | null>(null)
 const activeId = ref<LongId | null>(null)
 const conversations = ref<RequirementConversation[]>([])
+// ── GT-14-F2：项目选择 / 人工释放工作区租约 ──
+const projectDialogOpen = ref(false)
+const projectLoading = ref(false)
+const projectBinding = ref(false)
+const selectableProjects = ref<SelectableProject[]>([])
+const releasingTaskId = ref<string | null>(null)
 // ── PA-18 历史对话弹窗（检索 / 游标翻页 / 删除）──
 const historyOpen = ref(false)
 const historyQuery = ref('')
@@ -1352,6 +1416,7 @@ const currentTitle = computed(() => {
 
 const taskOverview = computed(() => workbench.value?.taskOverview ?? {
   inProgressTasks: 0,
+  queuedTasks: 0,
   pendingDispatch: 0,
   pendingReview: 0,
   pendingManual: 0
@@ -1364,6 +1429,22 @@ const hiddenAgentHint = computed(() =>
 const recentTasks = computed(() => workbench.value?.recentTasks ?? [])
 const artifacts = computed(() => workbench.value?.artifacts ?? [])
 
+// ── GT-14-F2：当前会话绑定的项目回显 ──
+const currentProjectId = computed(() => {
+  const wsId = detail.value?.conversation?.workspaceId
+  if (wsId == null) return ''
+  const hit = selectableProjects.value.find(p => p.workspaceId != null
+    && String(p.workspaceId) === String(wsId))
+  return hit ? String(hit.id) : ''
+})
+const currentProjectName = computed(() => {
+  const wsId = detail.value?.conversation?.workspaceId
+  if (wsId == null) return ''
+  const hit = selectableProjects.value.find(p => p.workspaceId != null
+    && String(p.workspaceId) === String(wsId))
+  return hit?.name ?? ''
+})
+
 // 右栏各模块固定高度，只展示设计稿约定的条数，其余走「管理 / 查看全部 / 更多」
 const visibleAgents = computed(() => activeAgents.value.slice(0, 3))
 const visibleTasks = computed(() => recentTasks.value.slice(0, 3))
@@ -1371,7 +1452,7 @@ const visibleArtifacts = computed(() => artifacts.value.slice(0, 2))
 
 /** 任务概况 2×2 计数卡（设计稿：标题 + 数值 + 状态点说明）。 */
 const statCards = computed(() => [
-  { label: '总任务', value: taskOverview.value.inProgressTasks, hint: '执行中', color: '#7C5CFC' },
+  { label: '总任务', value: taskOverview.value.inProgressTasks, hint: `执行中 · 排队中 ${taskOverview.value.queuedTasks}`, color: '#7C5CFC' },
   { label: '待分配', value: taskOverview.value.pendingDispatch, hint: '等待分配', color: '#F59E0B' },
   { label: '待审查', value: taskOverview.value.pendingReview, hint: '等待复核', color: '#0EA5E9' },
   { label: '待人工', value: taskOverview.value.pendingManual, hint: '你的确认', color: '#EF4444' }
@@ -1470,6 +1551,76 @@ async function loadModelOptions() {
       if (selectedModelType.value != null) selectedModelType.value = null
     }
   } catch { /* 拦截器已弹错 */ }
+}
+
+// ── GT-14-F2：项目选择 ──
+async function loadSelectableProjects() {
+  projectLoading.value = true
+  try {
+    selectableProjects.value = await projectApi.selectable()
+  } catch { /* 拦截器已弹错 */ } finally {
+    projectLoading.value = false
+  }
+}
+
+async function openProjectDialog() {
+  projectDialogOpen.value = true
+  await loadSelectableProjects()
+}
+
+async function chooseProject(project: SelectableProject) {
+  if (projectBinding.value) return
+  if (activeId.value == null) {
+    ElMessage.warning('请先开启或选择会话后再选择项目')
+    return
+  }
+  if (project.workspaceId == null) {
+    ElMessage.warning('该项目暂无可用工作区，请先派发任务创建后再试')
+    return
+  }
+  projectBinding.value = true
+  try {
+    await clarifyApi.bindWorkspace(activeId.value, project.workspaceId)
+    detail.value = await clarifyApi.detail(activeId.value)
+    ElMessage.success(`已选择项目：${project.name}`)
+    projectDialogOpen.value = false
+  } catch { /* 拦截器已弹错 */ } finally {
+    projectBinding.value = false
+  }
+}
+
+// ── GT-14-F2：人工释放工作区租约（确认弹窗 + 原因必填）──
+async function confirmReleaseLease(task: WorkbenchRecentTask) {
+  if (releasingTaskId.value) return
+  let reason = ''
+  try {
+    const res = await ElMessageBox.prompt(
+      `确认释放任务「${task.title}」占用的工作区租约？释放后将按队列让位给下一个等待任务。`,
+      '人工释放工作区租约',
+      {
+        type: 'warning',
+        confirmButtonText: '确认释放',
+        cancelButtonText: '取消',
+        inputPlaceholder: '释放原因（必填）',
+        inputValidator: (value: string) => (value?.trim() ? true : '释放原因不能为空')
+      }
+    )
+    reason = (res.value || '').trim()
+  } catch {
+    return
+  }
+  if (!reason) {
+    ElMessage.warning('释放原因不能为空')
+    return
+  }
+  releasingTaskId.value = String(task.id)
+  try {
+    await taskApi.releaseWorkspaceLease(task.id, reason)
+    ElMessage.success('工作区租约已释放')
+    await loadWorkbench()
+  } catch { /* 拦截器已弹错 */ } finally {
+    releasingTaskId.value = null
+  }
 }
 
 async function loadConversations() {
@@ -2165,6 +2316,7 @@ onMounted(() => {
   void loadWorkbench()
   void loadQuota()
   void loadModelOptions()
+  void loadSelectableProjects()
   void loadConversations()
   startStream()
 })
@@ -2327,6 +2479,29 @@ html.dark .wb-page {
   background: var(--wb-main-bg);
   color: var(--wb-ink);
   font-size: 12px;
+}
+.wb-project-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 180px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--wb-card-border);
+  background: var(--wb-main-bg);
+  color: var(--wb-ink);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.wb-project-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-project-chip:hover {
+  background: var(--wb-chip-soft);
 }
 .wb-model-dot {
   width: 6px;
@@ -3655,6 +3830,29 @@ html.dark .wb-page {
   font-size: 10px;
   color: var(--wb-ink-faint);
 }
+.wb-task-release {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--wb-card-border);
+  border-radius: 6px;
+  background: var(--wb-chip-soft);
+  color: var(--wb-ink-sub);
+  font-size: 10px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s, color 0.15s;
+}
+.wb-task-release:hover {
+  background: var(--wb-chip);
+  color: var(--wb-ink-strong);
+}
+.wb-task-release:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
 
 /* ── 最近产物（设计稿：52 高白卡，2 条） ── */
 .wb-artifact {
@@ -4021,5 +4219,68 @@ html.dark .wb-page {
 }
 .wb-history-end {
   padding: 12px 0;
+}
+/* ── GT-14-F2：项目选择弹窗 ── */
+.wb-project-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wb-project-hint {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--wb-tint);
+  color: var(--wb-primary-text);
+  font-size: 12px;
+}
+.wb-project-state {
+  padding: 24px 0;
+  text-align: center;
+  font-size: 12px;
+  color: var(--wb-ink-sub);
+}
+.wb-project-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.wb-project-row:hover {
+  background: var(--wb-chip-soft);
+}
+.wb-project-row.is-active {
+  background: var(--wb-tint);
+  border-color: var(--wb-tint-border);
+}
+.wb-project-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.wb-project-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--wb-ink-strong);
+}
+.wb-project-repo {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--wb-ink-sub);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-project-current {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--wb-primary-text);
+  font-weight: 600;
+}
+.wb-project-current.is-muted {
+  color: var(--wb-ink-sub);
+  font-weight: 400;
 }
 </style>

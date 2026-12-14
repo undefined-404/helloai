@@ -96,7 +96,8 @@ class TaskServiceImplTest {
                 agentInboxService, agentService, subTaskService, teamService,
                 mock(com.helloai.core.task.port.TaskPlanDraftPort.class),
                 // SL-2：任务终态事件发布口（本类不校验发布行为，置 mock 即可）
-                mock(org.springframework.context.ApplicationEventPublisher.class)));
+                mock(org.springframework.context.ApplicationEventPublisher.class),
+                mock(com.helloai.core.agent.service.ProjectCatalogService.class)));
         ReflectionTestUtils.setField(service, "baseMapper", taskMapper);
     }
 

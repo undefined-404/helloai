@@ -18,6 +18,7 @@ import com.helloai.core.agent.port.TeamMemberView;
 import com.helloai.core.agent.port.AgentProfileSnapshot;
 import com.helloai.core.agent.service.AgentInboxService;
 import com.helloai.core.agent.service.AgentService;
+import com.helloai.core.agent.service.ProjectCatalogService;
 import com.helloai.core.agent.service.TeamService;
 import com.helloai.core.task.entity.Attachment;
 import com.helloai.core.task.entity.Module;
@@ -96,6 +97,8 @@ public class TaskServiceImpl extends ServiceImpl<TaskMapper, Task> implements Ta
      * 不感知沙箱实现（`CODE_STYLE` §6：发布方不依赖消费方）。
      */
     private final ApplicationEventPublisher applicationEventPublisher;
+    /** GT-14-F2：任务创建守卫——继承到的 workspace 所属项目已下架时 fail-close（禁回落 task-{T}）。 */
+    private final ProjectCatalogService projectCatalogService;
 
     // ══════════════════════════════════════════════════════════════
     //  基础 CRUD（§6.3 收口：条件构造与写操作归 Service）
@@ -650,6 +653,9 @@ public class TaskServiceImpl extends ServiceImpl<TaskMapper, Task> implements Ta
 
     @Override
     public TaskView createFromDraft(TaskDraft draft) {
+        if (draft.workspaceId() != null && !projectCatalogService.isWorkspaceUsable(draft.workspaceId())) {
+            throw new BizException(400, ProjectCatalogService.PROJECT_RETIRED_MESSAGE);
+        }
         Task task = new Task();
         task.setTitle(draft.title());
         task.setDescription(draft.description());

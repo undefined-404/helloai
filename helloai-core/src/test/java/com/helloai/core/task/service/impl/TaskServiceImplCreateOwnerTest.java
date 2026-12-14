@@ -26,7 +26,7 @@ class TaskServiceImplCreateOwnerTest {
     private TaskServiceImpl service() {
         TaskServiceImpl impl = spy(new TaskServiceImpl(
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
-                null, null));
+                null, null, null));
         doReturn(true).when(impl).save(any());
         return impl;
     }

@@ -49,9 +49,10 @@ public interface WorkbenchQueryService {
     /** 活跃 Agent 状态：空闲待命。 */
     String STATUS_STANDBY = "STANDBY";
 
-    /** 任务概况第一屏：执行中任务 + 子任务三态计数。 */
-    record TaskOverview(long inProgressTasks, long pendingDispatch, long pendingReview, long pendingManual) {
-        public static final TaskOverview EMPTY = new TaskOverview(0, 0, 0, 0);
+    /** 任务概况第一屏：执行中/排队中任务 + 子任务三态计数。 */
+    record TaskOverview(long inProgressTasks, long queuedTasks, long pendingDispatch,
+                        long pendingReview, long pendingManual) {
+        public static final TaskOverview EMPTY = new TaskOverview(0, 0, 0, 0, 0);
     }
 
     /** 右栏「活跃 Agent」条目：Agent 名册 + 该 Agent 名下工作量状态。 */

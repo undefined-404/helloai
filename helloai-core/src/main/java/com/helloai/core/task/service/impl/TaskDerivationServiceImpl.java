@@ -6,6 +6,7 @@ import com.helloai.common.base.BizException;
 import com.helloai.common.constant.SubTaskStatus;
 import com.helloai.common.constant.TaskStatus;
 import com.helloai.common.util.ExecutionEnv;
+import com.helloai.core.agent.service.ProjectCatalogService;
 import com.helloai.core.task.entity.SubTask;
 import com.helloai.core.task.entity.Task;
 import com.helloai.core.task.mapper.SubTaskMapper;
@@ -40,12 +41,20 @@ public class TaskDerivationServiceImpl implements TaskDerivationService {
     /** `ADR-008` §19.7：全局层级上限（根 0 + 最多两级派生）。 */
     private static final int GLOBAL_MAX_DEPTH = 2;
 
+    private void assertWorkspaceUsable(Long workspaceId) {
+        if (workspaceId != null && !projectCatalogService.isWorkspaceUsable(workspaceId)) {
+            throw new BizException(400, ProjectCatalogService.PROJECT_RETIRED_MESSAGE);
+        }
+    }
+
     private static final String REASON_PLAN = "PLAN";
     private static final String REASON_RESTRUCTURE = "RESTRUCTURE";
 
     private final TaskMapper taskMapper;
     private final SubTaskMapper subTaskMapper;
     private final SubTaskStateMachineService subTaskStateMachineService;
+    /** GT-14-F2：派生任务继承 workspace 时同样 fail-close（所属项目已下架即拒建）。 */
+    private final ProjectCatalogService projectCatalogService;
 
     @Override
     public TaskView findActivePlanDerivation(Long parentTaskId, String parentDraftCode) {
@@ -99,6 +108,7 @@ public class TaskDerivationServiceImpl implements TaskDerivationService {
         derived.setStatus(TaskStatus.PENDING);
         derived.setOwnerId(parent.getOwnerId());
         // GT-14：派生任务继承父任务的 workspace（同一仓库基线，不新建）
+        assertWorkspaceUsable(parent.getWorkspaceId());
         derived.setWorkspaceId(parent.getWorkspaceId());
         derived.setSlaMinutes(parent.getSlaMinutes());
         derived.setPriority(draft.priority() != null ? draft.priority() : parent.getPriority());
@@ -192,7 +202,9 @@ public class TaskDerivationServiceImpl implements TaskDerivationService {
         derived.setContext(inheritExecutionEnv(draft.context(), parentTask.getContext()));
         derived.setOwnerId(draft.ownerId() != null ? draft.ownerId() : parentTask.getOwnerId());
         // GT-14：草稿显式带了 workspace 用它，否则继承父任务（同一仓库基线）
-        derived.setWorkspaceId(draft.workspaceId() != null ? draft.workspaceId() : parentTask.getWorkspaceId());
+        Long resolvedWorkspaceId = draft.workspaceId() != null ? draft.workspaceId() : parentTask.getWorkspaceId();
+        assertWorkspaceUsable(resolvedWorkspaceId);
+        derived.setWorkspaceId(resolvedWorkspaceId);
         // 继承父任务的执行口径（archetype 只严不宽；SLA / 优先级 / 策略沿用，避免派生任务跑偏）
         derived.setSlaMinutes(parentTask.getSlaMinutes());
         derived.setPriority(parentTask.getPriority());
@@ -249,7 +261,9 @@ public class TaskDerivationServiceImpl implements TaskDerivationService {
         derived.setContext(inheritExecutionEnv(draft.context(), parent.getContext()));
         derived.setOwnerId(draft.ownerId() != null ? draft.ownerId() : parent.getOwnerId());
         // GT-14：草稿显式带了 workspace 用它，否则继承父任务（同一仓库基线）
-        derived.setWorkspaceId(draft.workspaceId() != null ? draft.workspaceId() : parent.getWorkspaceId());
+        Long resolvedWorkspaceId = draft.workspaceId() != null ? draft.workspaceId() : parent.getWorkspaceId();
+        assertWorkspaceUsable(resolvedWorkspaceId);
+        derived.setWorkspaceId(resolvedWorkspaceId);
         // 执行口径沿用父任务（同 createRestructureTask）：派生任务跑在同一台机器、同一套
         // SLA / 优先级 / 策略下，只严不宽
         derived.setSlaMinutes(parent.getSlaMinutes());

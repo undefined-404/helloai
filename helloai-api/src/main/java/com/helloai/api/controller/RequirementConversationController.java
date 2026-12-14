@@ -5,6 +5,7 @@ import com.helloai.api.dto.requirement.ArtifactItemVO;
 import com.helloai.api.dto.requirement.AssistantProfileVO;
 import com.helloai.api.dto.requirement.ClarifyMessageRequest;
 import com.helloai.api.dto.requirement.AssistantTaskConvertRequest;
+import com.helloai.api.dto.requirement.BindConversationWorkspaceRequest;
 import com.helloai.api.dto.requirement.FinalizeTaskRequest;
 import com.helloai.api.dto.requirement.GitIntentRequest;
 import com.helloai.api.dto.requirement.SkillRunStatusVO;
@@ -737,6 +738,15 @@ public class RequirementConversationController {
             @RequestBody(required = false) Map<String, String> body) {
         requireConversation(id);
         gitCredentialBindingService.unbindConversation(id, body == null ? null : body.get("repoUrl"));
+        return R.ok();
+    }
+
+    /** GT-14-F2：会话绑定项目工作区（唯一写点；三条 fail-close 校验在服务层，仅要求登录）。 */
+    @PutMapping("/{id}/workspace")
+    public R<Void> bindWorkspace(
+            @PathVariable("id") Long id,
+            @Valid @RequestBody BindConversationWorkspaceRequest req) {
+        requirementConversationService.bindWorkspace(id, req.getWorkspaceId());
         return R.ok();
     }
 

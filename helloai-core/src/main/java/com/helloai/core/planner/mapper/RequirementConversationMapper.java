@@ -48,6 +48,14 @@ public interface RequirementConversationMapper extends BaseMapper<RequirementCon
                       @Param("preflightJson") String preflightJson);
 
     /**
+     * GT-14-F2：会话绑定项目工作区（唯一写点：由 owner 校验 + workspace/project 在线校验通过后调用）。
+     *
+     * @return 1 = 成功；0 = 会话不存在或已删除
+     */
+    int updateWorkspaceId(@Param("conversationId") Long conversationId,
+                          @Param("workspaceId") Long workspaceId);
+
+    /**
      * `PA-18` 取存活会话 id 并加行锁（删除事务与助理落库事务的第一条语句）。
      *
      * <p><b>只返回 id 不返回实体</b>：自定义 SQL 返回整实体不会套用 {@code autoResultMap}，

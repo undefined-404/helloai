@@ -317,6 +317,10 @@ export const clarifyApi = {
     return request.post<any, { ok: boolean; authMode: string; username: string }>(
       paths.clarifications.gitCredentialBind(id), body)
   },
+  // GT-14-F2：会话绑定项目工作区（owner / workspace / project 三条校验在服务端）
+  bindWorkspace(id: LongId, workspaceId: LongId) {
+    return request.put<any, void>(paths.clarifications.bindWorkspace(id), { workspaceId })
+  },
   // 重新生成: FINALIZED 会话原任务已删除时，复用终稿重建任务
   regenerate(id: LongId) {
     return request.post<any, Task>(paths.clarifications.regenerate(id))

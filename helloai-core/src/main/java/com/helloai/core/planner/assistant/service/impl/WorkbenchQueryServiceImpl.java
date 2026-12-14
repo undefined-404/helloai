@@ -108,6 +108,7 @@ public class WorkbenchQueryServiceImpl implements WorkbenchQueryService {
         SubTaskQueryService.TaskOverview overview = subTaskQueryService.overviewForOwner(userId);
         return new TaskOverview(
                 overview.inProgressTasks(),
+                overview.queuedTasks(),
                 overview.pendingDispatch(),
                 overview.pendingReview(),
                 overview.pendingManual());

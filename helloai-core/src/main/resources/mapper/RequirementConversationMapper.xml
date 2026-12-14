@@ -53,6 +53,15 @@
           AND deleted = 0
     </update>
 
+    <!-- GT-14-F2：会话绑定工作区（单列定点写入，唯一写点）。 -->
+    <update id="updateWorkspaceId">
+        UPDATE requirement_conversation
+        SET workspace_id = #{workspaceId},
+            update_time = now()
+        WHERE id = #{conversationId}
+          AND deleted = 0
+    </update>
+
     <!-- PA-18：删除事务与助理落库事务的第一条语句；只取 id，避免实体 jsonb 列绕过 autoResultMap。 -->
     <select id="selectAliveIdForUpdate" resultType="java.lang.Long">
         SELECT id

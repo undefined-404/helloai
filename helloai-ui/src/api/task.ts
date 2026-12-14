@@ -49,6 +49,10 @@ export const taskApi = {
   stopTask(id: LongId) {
     return request.post<any, Task>(paths.tasks.updateStatusById(id), { status: 'CANCELLED' })
   },
+  // GT-14-F2：人工释放工作区租约（releaseReason 必填，服务端同样校验）
+  releaseWorkspaceLease(id: LongId, releaseReason: string) {
+    return request.post<any, void>(paths.tasks.releaseWorkspaceLease(id), { releaseReason })
+  },
   // V26 触发 AI 拆解（拆解异步化）: 仅 PENDING 可调，提交即返回（Task 转 PLANNING），
   // LLM 拆解段后台异步执行，草案经 planDrafts 轮询获取；快进快出，保留 llm 档位绰绰有余
   plan(id: LongId) {

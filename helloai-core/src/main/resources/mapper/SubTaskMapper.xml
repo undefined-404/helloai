@@ -386,7 +386,11 @@
              WHERE t.deleted = 0
                AND t.status = 'IN_PROGRESS'
                AND (t.owner_id = #{ownerId} OR t.owner_id IS NULL)) AS in_progress_tasks,
-            COUNT(*) FILTER (WHERE st.status = 'PENDING') AS pending_dispatch,
+            (SELECT COUNT(*) FROM task t
+             WHERE t.deleted = 0
+               AND t.status = 'QUEUED'
+               AND (t.owner_id = #{ownerId} OR t.owner_id IS NULL)) AS queued_tasks,
+            COUNT(*) FILTER (WHERE st.status = 'PENDING' AND t.status != 'QUEUED') AS pending_dispatch,
             COUNT(*) FILTER (WHERE st.status = 'REVIEW') AS pending_review,
             COUNT(*) FILTER (WHERE st.status IN ('BLOCKED', 'DEAD_LETTER', 'RESTRUCTURING')) AS pending_manual
         FROM sub_task st

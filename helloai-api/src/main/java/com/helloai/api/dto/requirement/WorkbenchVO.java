@@ -25,8 +25,9 @@ public record WorkbenchVO(AssistantProfileVO profile,
                           List<RecentTaskVO> recentTasks,
                           List<ArtifactItemVO> artifacts) {
 
-    /** 任务概况第一屏：执行中任务 + 子任务三态计数。 */
+    /** 任务概况第一屏：执行中/排队中任务 + 子任务三态计数。 */
     public record TaskOverviewVO(long inProgressTasks,
+                                 long queuedTasks,
                                  long pendingDispatch,
                                  long pendingReview,
                                  long pendingManual) {
@@ -62,10 +63,10 @@ public record WorkbenchVO(AssistantProfileVO profile,
 
     private static TaskOverviewVO toOverview(TaskOverview overview) {
         if (overview == null) {
-            return new TaskOverviewVO(0, 0, 0, 0);
+            return new TaskOverviewVO(0, 0, 0, 0, 0);
         }
-        return new TaskOverviewVO(overview.inProgressTasks(), overview.pendingDispatch(),
-                overview.pendingReview(), overview.pendingManual());
+        return new TaskOverviewVO(overview.inProgressTasks(), overview.queuedTasks(),
+                overview.pendingDispatch(), overview.pendingReview(), overview.pendingManual());
     }
 
     private static ActiveAgentVO toAgent(ActiveAgent agent) {

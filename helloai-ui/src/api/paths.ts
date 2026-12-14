@@ -49,7 +49,13 @@ export const paths = {
     // SP-16 草案评审人工收尾：单条删除（批内减法）/ 整批重新自检（只跑规则闸）
     deleteDraftByCode: (taskId: string | number, code: string) =>
       `/tasks/deleteDraftByCode/${enc(taskId)}/${enc(code)}`,
-    recheckPlanDrafts: (taskId: string | number) => `/tasks/recheckPlanDrafts/${enc(taskId)}`
+    recheckPlanDrafts: (taskId: string | number) => `/tasks/recheckPlanDrafts/${enc(taskId)}`,
+    // GT-14-F2：人工释放工作区租约（原因必填）
+    releaseWorkspaceLease: (id: string | number) => `/tasks/workspaceLease/releaseById/${enc(id)}`
+  },
+  // GT-14-F2：工作台可选项目（只读，仅登录）
+  projects: {
+    selectable: '/projects/selectable'
   },
   planDrafts: {
     // AD-5a-3：暂存区草案列表（草案 id 空间与 sub_task 分离；空列表时调用方回落旧接口）
@@ -262,6 +268,8 @@ export const paths = {
     gitPreflight: (id: string | number) => `/requirement-conversations/gitPreflightById/${enc(id)}`,
     gitIntentDecision: (id: string | number) => `/requirement-conversations/gitIntentDecisionById/${enc(id)}`,
     gitCredentialBind: (id: string | number) => `/requirement-conversations/gitCredentialBindById/${enc(id)}`,
+    // GT-14-F2：会话绑定项目工作区（唯一写点）
+    bindWorkspace: (id: string | number) => `/requirement-conversations/${enc(id)}/workspace`,
     regenerate: (id: string | number) => `/requirement-conversations/regenerateById/${enc(id)}`,
     abandon: (id: string | number) => `/requirement-conversations/abandonById/${enc(id)}`,
     deleteById: (id: string | number) => `/requirement-conversations/deleteById/${enc(id)}`

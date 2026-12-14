@@ -80,6 +80,7 @@ public class SubTaskQueryServiceImpl implements SubTaskQueryService {
         }
         return new TaskOverview(
                 nvl(row.getInProgressTasks()),
+                nvl(row.getQueuedTasks()),
                 nvl(row.getPendingDispatch()),
                 nvl(row.getPendingReview()),
                 nvl(row.getPendingManual()));

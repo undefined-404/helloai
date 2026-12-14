@@ -627,6 +627,8 @@ export interface RequirementConversation {
   // 「会话挂在父任务下」），产出任务在这列。读侧统一「derivedTaskId 优先，回退 taskId」——
   // 拿 taskId 当产出会让「查看任务」跳到父任务（因此在 X 上误点拒绝重拆）。
   derivedTaskId?: LongId | null
+  /** GT-14：会话选定的项目工作区（软引用；null=未绑定，建任务走旧路径） */
+  workspaceId?: LongId | null
   createTime: string
   updateTime: string
 }

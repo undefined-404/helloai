@@ -39,7 +39,7 @@ class TaskServiceImplRecentViewsTest {
     private TaskServiceImpl serviceWith(IPage<Task> pageResult) {
         TaskServiceImpl impl = spy(new TaskServiceImpl(
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
-                null, null));
+                null, null, null));
         doReturn(pageResult).when(impl).page(any(), any());
         return impl;
     }

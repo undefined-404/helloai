@@ -9,6 +9,7 @@ import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.time.OffsetDateTime;
+import java.util.List;
 
 /**
  * `G-066` 云端项目（V167）。
@@ -65,4 +66,8 @@ public interface ProjectMapper extends BaseMapper<Project> {
      */
     @Select("SELECT update_time FROM project WHERE id = #{id} AND deleted = 1")
     OffsetDateTime selectRetiredTimeById(@Param("id") Long id);
+
+    /** GT-14-F2：全部在线项目（供与用户绑定仓库归一化后做等值匹配）。 */
+    @Select("SELECT * FROM project WHERE deleted = 0 ORDER BY id")
+    List<Project> selectLive();
 }
