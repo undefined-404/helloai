@@ -56,6 +56,19 @@ public class WorkspaceRetentionProperties {
     private long failureRetentionHours = 168L;
 
     /**
+     * 项目下架后，其共享工作区目录 {@code workspace-{W}} 的保留小时数（默认 168 = 7 天）。
+     *
+     * <p><b>起点是 {@code project.update_time}</b>（＝下架时刻，见 {@code ProjectMapper#retireById}），
+     * 不是目录 mtime：共享目录的最后提交时间与「这个项目还在不在」无关，用 mtime 判会把一个刚提交过
+     * 但已下架的项目永远留着。</p>
+     *
+     * <p><b>为什么与 {@link #failureRetentionHours} 分开</b>：那个是「任务失败现场要人回看」，这个是
+     * 「项目下架后给人工留的挽回窗口」（下架可能点错、可能是误判）。两者数值现在相同，但语义不同——
+     * 将来调其中一个不该牵连另一个。</p>
+     */
+    private long projectRetentionHours = 168L;
+
+    /**
      * 工作区根的总占用上限（GB，默认 50）；超出后按 LRU 淘汰。
      *
      * <p><b>为什么时间窗之外还需要配额</b>：时间窗挡不住<b>量</b>——一百个任务同时在 24h 窗口内

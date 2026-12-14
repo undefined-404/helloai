@@ -267,7 +267,7 @@ helloai:
   workspace:
     retention:
       enabled: ${HELLOAI_WORKSPACE_RETENTION_ENABLED:false}
-      # 只观察不删：仍走完整判定（共享目录三判据 + 配额计算），只把「本来会删哪些」打进日志。
+      # 只观察不删：仍走完整判定（共享目录四判据 + 配额计算），只把「本来会删哪些」打进日志。
       dry-run: ${HELLOAI_WORKSPACE_RETENTION_DRY_RUN:true}
     # GT-14 串行执行租约：TTL = 多久没续租视为持有者已死（巡检每 30s 轮续租，到期回收）。
     lease:

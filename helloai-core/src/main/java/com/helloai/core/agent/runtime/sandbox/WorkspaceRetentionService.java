@@ -5,6 +5,7 @@ import com.helloai.common.config.WorkspaceRetentionProperties;
 import com.helloai.core.agent.port.AttachmentPort;
 import com.helloai.core.agent.port.AttachmentRef;
 import com.helloai.core.agent.port.TaskStatePort;
+import com.helloai.core.agent.port.WorkspaceRetentionPort;
 import com.helloai.core.agent.runtime.git.UnpushedCommitGuard;
 import com.helloai.core.system.port.TaskWorkspacePort;
 import lombok.extern.slf4j.Slf4j;
@@ -15,6 +16,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.time.Duration;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -74,23 +77,45 @@ import java.util.stream.Stream;
  *       有意的：顶层 {@code .md} 才是「没有第二份副本」的那类文件。</li>
  * </ul>
  *
- * <h2>共享工作区（{@code workspace-*}，`GT-14`）的三条额外判据</h2>
+ * <h2>共享工作区（{@code workspace-*}，`GT-14` / `GT-14-F1`）的<b>唯一</b>删除条件</h2>
+ * <p><b>项目已下架 ∧ 下架时刻距今 ≥ {@code projectRetentionHours}</b>。除这一条外，没有任何
+ * 「按年龄」「按体积」的路径能删共享目录——它是同一项目下所有任务共用的唯一一份仓库。</p>
  * <ol>
- *   <li><b>不按年龄回收</b>：共享目录是任务间唯一的一份仓库，{@code due} 恒为 false，
- *       只可能在配额压力下被 LRU evict；</li>
+ *   <li><b>租约活跃不回收</b>（{@link WorkspaceRetentionPort#hasActiveLease}）——<b>权威判据，排第一</b>。
+ *       不能用「有没有非终态任务」替代：任务已终态、而释放监听器还在异步队列里时，租约仍
+ *       {@code deleted = 0}，那一瞬间删目录等于拆了别人正在退房的房间；</li>
  *   <li><b>非终态任务引用中不回收</b>（{@code TaskStatePort#hasActiveTaskInWorkspace}）——
- *       任一任务没跑完，下一次沙箱命令就可能要写这份目录；</li>
+ *       任一任务没跑完，下一次沙箱命令就可能要写这份目录。与第 1 条不重复：租约是「当前持有执行权」，
+ *       这一条是「还有任务以它为家」；</li>
+ *   <li><b>容器在册不回收</b>：对共享目录按其 {@code workspace-{W}} 句柄询问
+ *       （{@code hasActiveWorkspace}），不能按任务问——同一 workspace 的其他任务仍可能挂着这个挂载根；</li>
  *   <li><b>未推提交守卫</b>（{@link UnpushedCommitGuard}）：平台仓或任一执行方 clone 里
  *       存在「本地领先远端」或「{@code --no-merged} 基线」的提交即拒删——那可能是唯一副本。</li>
  * </ol>
- * <p>容器在册判据对共享目录按其 {@code workspace-{W}} 句柄询问（{@code hasActiveWorkspace}），
- * 不能按任务问：同一 workspace 的其他任务仍可能挂着这个挂载根。</p>
+ * <p><b>「该不该删」（项目下架 ∧ 过保留期）先于判据 ④ 判定</b>，不是因为 ④ 不重要，而是两条原因：
+ * ① 命中「活项目 / 未到期」时结论已定，不必为此去 spawn git（④ 是秒级，其余是毫秒级）；
+ * ② 归因会错——活项目的目录常有未推分支，若先判 ④ 就会记进 {@code skippedUnpushed}，
+ * 运维读成「推上去就能回收」，而它<b>永远</b>不回收（真机 2026-12-14 首轮即撞上：唯一一份
+ * {@code workspace-*} 属活项目且有未推分支，被记成「未推提交」）。判据序列本身仍是 ①→②→③→④ 不变。</p>
+ *
+ * <h2>★三层与共享目录的关系（`GT-14-F1` 重新划界）</h2>
+ * <ul>
+ *   <li>第 ② 层（保留期）：<b>可以</b>删到期的 {@code WORKSPACE}（此前只删 {@code TASK}，
+ *       导致「唯一删除条件」写得出、跑不了）；</li>
+ *   <li>第 ③ 层（配额）：仍<b>只在可删集合内</b>淘汰，而共享目录「未到期不入集合」⇒
+ *       <b>活项目的目录不会因盘满被删</b>。这条是有意牺牲自愈能力的：盘满时宁可留现场，
+ *       也不删唯一副本；代价由「配额未达成」的 {@code error} 日志兜（不许静默）。</li>
+ * </ul>
+ *
+ * <h2>★删成功后才落库（顺序不能反）</h2>
+ * <p>目录删除成功 ⇒ 先 {@code workspace} 行软删，再 {@code evictWorkspace}。反序会留下一个窗口：
+ * 缓存刚失效、行还没删，并发读者重新查库拿到「未删」的行并再次缓存 ⇒ 又把读写引向已消失的目录。</p>
  */
 @Slf4j
 @Component
 public class WorkspaceRetentionService {
 
-    /** 目录名前缀：{@code task-*} 走原三判据（`GT-2`），{@code workspace-*} 走共享三判据（`GT-14`）。 */
+    /** 目录名前缀：{@code task-*} 走原三判据（`GT-2`），{@code workspace-*} 走共享四判据（`GT-14-F1`）。 */
     private static final String TASK_PREFIX = WorkspaceRef.Kind.TASK.code() + "-";
     private static final String WORKSPACE_PREFIX = WorkspaceRef.Kind.WORKSPACE.code() + "-";
 
@@ -117,6 +142,7 @@ public class WorkspaceRetentionService {
     private final AttachmentPort attachmentPort;
     private final SandboxExecutionService sandboxExecutionService;
     private final TaskWorkspacePort taskWorkspacePort;
+    private final WorkspaceRetentionPort workspaceRetentionPort;
 
     /**
      * Spring 装配入口（本类另有测试专用构造器，必须显式指明用哪个）。
@@ -130,23 +156,26 @@ public class WorkspaceRetentionService {
                                      TaskStatePort taskStatePort,
                                      AttachmentPort attachmentPort,
                                      SandboxExecutionService sandboxExecutionService,
-                                     TaskWorkspacePort taskWorkspacePort) {
+                                     TaskWorkspacePort taskWorkspacePort,
+                                     WorkspaceRetentionPort workspaceRetentionPort) {
         this.sandboxProperties = sandboxProperties;
         this.retentionProperties = retentionProperties;
         this.taskStatePort = taskStatePort;
         this.attachmentPort = attachmentPort;
         this.sandboxExecutionService = sandboxExecutionService;
         this.taskWorkspacePort = taskWorkspacePort;
+        this.workspaceRetentionPort = workspaceRetentionPort;
     }
 
-    /** 测试专用：无 workspace 缓存通道（删除共享目录时不 evict）。 */
+    /** 测试专用：无 workspace 缓存通道（删除共享目录时不 evict；判据仍需 lifecycle 事实）。 */
     WorkspaceRetentionService(OpenSandboxProperties sandboxProperties,
                               WorkspaceRetentionProperties retentionProperties,
                               TaskStatePort taskStatePort,
                               AttachmentPort attachmentPort,
-                              SandboxExecutionService sandboxExecutionService) {
+                              SandboxExecutionService sandboxExecutionService,
+                              WorkspaceRetentionPort workspaceRetentionPort) {
         this(sandboxProperties, retentionProperties, taskStatePort, attachmentPort,
-                sandboxExecutionService, null);
+                sandboxExecutionService, null, workspaceRetentionPort);
     }
 
     /**
@@ -157,22 +186,25 @@ public class WorkspaceRetentionService {
      * @param skippedInUse     容器仍在池中而跳过（目录正被挂载使用）
      * @param skippedUnarchived 交付物未登记进附件表而跳过
      * @param skippedNotDue    未到保留期而跳过
-     * @param deletedByAge     因超保留期而删除
+     * @param deletedByAge     按保留期删除（含到期的 {@code TASK} 与到期的 {@code WORKSPACE}）
      * @param deletedByQuota   因配额上限而额外删除
      * @param failed           删除失败（残留需人工清理）
      * @param dryRun           本轮是否只观察
-     * @param skippedWorkspaceActive 共享工作区仍被非终态任务引用而跳过（`GT-14`）
+     * @param skippedWorkspaceActive 共享工作区仍被非终态任务 / 活跃租约占用而跳过（`GT-14` / `GT-14-F1`）
      * @param skippedUnpushed  共享工作区存在未推提交而跳过（`GT-14`）
-     * @param deletedWorkspace 删除的共享工作区数（只可能来自配额淘汰，`GT-14`）
+     * @param deletedWorkspace 删除的共享工作区数（来自第 ② 层到期删除与第 ③ 层配额淘汰两路，`GT-14-F1`）
+     * @param skippedLiveProject 共享工作区所属项目仍在下线（未下架）而跳过（`GT-14-F1`）——
+     *                        与 {@code skippedNotDue} 分开计数：前者「永远不会到期」，后者「等到期就会删」，
+     *                        混成一个数就无法回答「为什么一个 workspace 都没删」
      */
     public record Report(int scanned, int skippedActive, int skippedInUse, int skippedUnarchived,
                          int skippedNotDue, int deletedByAge, int deletedByQuota, int failed,
                          boolean dryRun, int skippedWorkspaceActive, int skippedUnpushed,
-                         int deletedWorkspace) {
+                         int deletedWorkspace, int skippedLiveProject) {
 
         /** 空转的一轮（功能关闭 / 未配工作区根）。 */
         public static Report empty(boolean dryRun) {
-            return new Report(0, 0, 0, 0, 0, 0, 0, 0, dryRun, 0, 0, 0);
+            return new Report(0, 0, 0, 0, 0, 0, 0, 0, dryRun, 0, 0, 0, 0);
         }
 
         /** 本轮是否什么都没做（用于抑制无意义日志）。 */
@@ -180,9 +212,14 @@ public class WorkspaceRetentionService {
             return scanned == 0;
         }
 
-        /** 本轮实际（或 dry-run 下「本会」）删除的目录数。 */
+        /**
+         * 本轮实际（或 dry-run 下「本会」）删除的目录数。
+         *
+         * <p><b>不再加 {@code deletedWorkspace}</b>：它是后两者的细分（其中来自配额的那部分已含在
+         * {@code deletedByQuota} 里），相加会把共享目录计两次——改动前就是这个错，只是没人在看汇总值。</p>
+         */
         public int deleted() {
-            return deletedByAge + deletedByQuota + deletedWorkspace;
+            return deletedByAge + deletedByQuota;
         }
     }
 
@@ -229,7 +266,9 @@ public class WorkspaceRetentionService {
         int skippedNotDue = 0;
         int skippedWorkspaceActive = 0;
         int skippedUnpushed = 0;
-        // 可删集合（判据全过，与时间无关）：既供第 ② 层按保留期删，也供第 ③ 层按 LRU 淘汰
+        int skippedLiveProject = 0;
+        // 可删集合（判据全过）：既供第 ② 层按保留期删，也供第 ③ 层按 LRU 淘汰。
+        // ★共享目录只有「已到唯一删除条件」才进来 ⇒ 活项目的 workspace 不进集合，配额永远碰不到它
         List<Candidate> deletable = new ArrayList<>();
 
         for (Path dir : dirs) {
@@ -243,16 +282,36 @@ public class WorkspaceRetentionService {
                     continue;
                 }
                 scanned++;
+                // ① 租约：权威「谁在用」。必须排在任务状态之前——任务已终态而释放监听器仍在
+                //    异步队列里时，只有租约知道「这一份还没退房」
+                if (workspaceRetentionPort.hasActiveLease(workspaceId)) {
+                    skippedWorkspaceActive++;
+                    log.debug("共享工作区保留：租约仍活跃: workspaceId={}, dir={}", workspaceId, dir);
+                    continue;
+                }
+                // ② 还有任务以它为家（与 ① 不重复：① 是执行权，② 是归属关系）
                 if (taskStatePort.hasActiveTaskInWorkspace(workspaceId)) {
-                    // 还有任务没跑完 ⇒ 它随时可能再写这份共享仓库
                     skippedWorkspaceActive++;
                     continue;
                 }
+                // ③ 容器仍挂着这个挂载根：删目录会让容器内 /workspace 突然变空
                 if (sandboxExecutionService.hasActiveWorkspace(workspaceId)) {
-                    // 同一 workspace 的其他任务仍挂着这个挂载根；删目录会让容器内 /workspace 变空
                     skippedInUse++;
                     continue;
                 }
+                // ★先判「该不该删」：活项目 / 未到期时结论已定，④ 的 git 扫描纯属浪费，
+                //   而且会把它误记成「未推提交」（真机 2026-12-14 首轮就是这么错的）
+                WorkspaceDue due = workspaceDue(workspaceId);
+                if (due == WorkspaceDue.LIVE_PROJECT) {
+                    // 项目还活着 ⇒ 这份是它唯一的仓库，永不因时间或体积被删
+                    skippedLiveProject++;
+                    continue;
+                }
+                if (due == WorkspaceDue.RETIRED_NOT_DUE) {
+                    skippedNotDue++;
+                    continue;
+                }
+                // ④ 唯一副本守卫
                 List<String> unpushed = UnpushedCommitGuard.blockers(dir);
                 if (!unpushed.isEmpty()) {
                     skippedUnpushed++;
@@ -261,9 +320,9 @@ public class WorkspaceRetentionService {
                     continue;
                 }
                 FileTime workspaceActivity = lastActivity(dir);
-                // ★共享目录不按年龄删（due 恒 false）：只可能在配额层被 LRU 淘汰
+                // 共享目录只由「项目下架 ∧ 过保留期」放行；配额层因此拿不到未到期的共享候选（见类注释）
                 deletable.add(new Candidate(Scope.WORKSPACE, dir, workspaceId, workspaceActivity,
-                        now - workspaceActivity.toMillis(), false));
+                        now - workspaceActivity.toMillis(), true));
                 continue;
             }
             scanned++;
@@ -307,22 +366,37 @@ public class WorkspaceRetentionService {
         }
 
         int deletedByAge = 0;
+        int workspaceDeletedByAge = 0;
         int failed = 0;
         for (Candidate candidate : deletable) {
-            if (candidate.scope() != Scope.TASK || !candidate.due()) {
+            // 第 ② 层：只删到期（TASK 的 due 由保留期算，WORKSPACE 的 due 只由「项目下架 ∧ 过保留期」给）
+            if (!candidate.due()) {
                 continue;
             }
-            if (deleteOne(candidate, dryRun, "age")) {
-                deletedByAge++;
-            } else {
-                failed++;
+            if (candidate.scope() == Scope.WORKSPACE && !workspaceStillReclaimable(candidate.refId())) {
+                // 扫描到真正删除之间的窗口足以插入一个新任务（确认 → 抢租约 → 派发）
+                skippedWorkspaceActive++;
+                log.warn("共享工作区删除前复核未通过（扫描后又有任务 / 容器进入），本轮跳过"
+                        + ": workspaceId={}, dir={}", candidate.refId(), candidate.dir());
+                continue;
+            }
+            switch (deleteOne(candidate, dryRun, "age")) {
+                case DELETED -> {
+                    deletedByAge++;
+                    if (candidate.scope() == Scope.WORKSPACE) {
+                        workspaceDeletedByAge++;
+                    }
+                }
+                case FAILED -> failed++;
+                case SKIPPED -> skippedWorkspaceActive++;
             }
         }
         QuotaResult quota = reclaimByQuota(rootDir, dryRun, deletable);
+        skippedWorkspaceActive += quota.skipped();
 
         return new Report(scanned, skippedActive, skippedInUse, skippedUnarchived, skippedNotDue,
                 deletedByAge, quota.total(), failed, dryRun, skippedWorkspaceActive, skippedUnpushed,
-                quota.workspace());
+                workspaceDeletedByAge + quota.workspace(), skippedLiveProject);
     }
 
     /** 枚举根下本类管辖的两类目录（{@code task-*} / {@code workspace-*}，按名字排序保证可复现）。 */
@@ -380,55 +454,139 @@ public class WorkspaceRetentionService {
         remaining.sort(Comparator.comparing(Candidate::activity).thenComparing(Candidate::refId));
         int reclaimed = 0;
         int workspaceReclaimed = 0;
+        int skipped = 0;
         for (Candidate candidate : remaining) {
             if (used <= limitBytes) {
                 break;
             }
+            if (candidate.scope() == Scope.WORKSPACE && !workspaceStillReclaimable(candidate.refId())) {
+                skipped++;
+                log.warn("共享工作区配额淘汰前复核未通过，跳过: workspaceId={}, dir={}",
+                        candidate.refId(), candidate.dir());
+                continue;
+            }
             // 体积必须在删之前量：删完就量不到了，而 used 的递减要靠它
             long size = directorySize(candidate.dir());
-            if (deleteOne(candidate, dryRun, "quota")) {
-                reclaimed++;
-                if (candidate.scope() == Scope.WORKSPACE) {
-                    workspaceReclaimed++;
+            switch (deleteOne(candidate, dryRun, "quota")) {
+                case DELETED -> {
+                    reclaimed++;
+                    if (candidate.scope() == Scope.WORKSPACE) {
+                        workspaceReclaimed++;
+                    }
+                    used -= size;
                 }
-                used -= size;
+                case SKIPPED -> skipped++;
+                case FAILED -> {
+                    // 删除失败不计入 used 递减，循环继续试下一个（这里不中断：多腾一个是一个）
+                }
             }
         }
-        return new QuotaResult(reclaimed, workspaceReclaimed);
+        if (used > limitBytes) {
+            // ★不许静默：可删集合耗尽而盘仍满，是「调参/扩容」的问题，不是「回收没跑」。
+            // 不报的话现场表现是「盘一直在涨、日志说回收正常」，而唯一的解法在运维侧。
+            log.error("工作区根占用仍超上限：可删集合已耗尽（多数应为活项目 / 未到期 / 未推提交），"
+                            + "需扩容或缩短保留期: root={}, usedMB={}, limitMB={}, reclaimed={}",
+                    rootDir, used / 1024 / 1024, limitBytes / 1024 / 1024, reclaimed);
+        }
+        return new QuotaResult(reclaimed, workspaceReclaimed, skipped);
     }
 
-    /** 配额淘汰结果：总数 + 其中共享工作区数（其余计入 {@code deletedByQuota}）。 */
-    private record QuotaResult(int total, int workspace) {
+    /** 配额淘汰结果：总数 + 其中共享工作区数 + 因复核未通过而跳过数。 */
+    private record QuotaResult(int total, int workspace, int skipped) {
 
-        static final QuotaResult NONE = new QuotaResult(0, 0);
+        static final QuotaResult NONE = new QuotaResult(0, 0, 0);
     }
 
     // ------------------------------------------------------------------ 删除
 
-    /** 删除一个候选目录（dry-run 时只打清单，一个字节都不删）。 */
-    private boolean deleteOne(Candidate candidate, boolean dryRun, String tag) {
+    /**
+     * 删除一个候选目录（dry-run 时只打清单，一个字节都不删）。
+     *
+     * @return {@link Outcome#DELETED}（含 dry-run 下的「本会删」，与改动前的 {@code true} 同义）；
+     *         {@link Outcome#FAILED} 删除失败；{@link Outcome#SKIPPED} 复核拦下（只可能发生在共享目录）
+     */
+    private Outcome deleteOne(Candidate candidate, boolean dryRun, String tag) {
         if (dryRun) {
             log.info("[dry-run] 本会回收工作区目录（未执行）: tag={}, scope={}, refId={}, dir={}, lastActivity={}",
                     tag, candidate.scope(), candidate.refId(), candidate.dir(), candidate.activity());
-            return true;
+            return Outcome.DELETED;
         }
         List<Path> blocked = WorkspaceDirectoryCleaner.deleteRecursively(
                 candidate.dir(), "retention-" + tag);
         if (blocked.isEmpty()) {
-            if (candidate.scope() == Scope.WORKSPACE && taskWorkspacePort != null) {
-                // 失效锚之一（`GT-14`）：目录已不在盘上，缓存里的「task → workspace」应立即失效，
-                // 否则同进程内后续任务仍会解析到刚被删的共享目录
-                taskWorkspacePort.evictWorkspace(candidate.refId());
+            if (candidate.scope() == Scope.WORKSPACE) {
+                // 顺序固定：先落库再失效缓存。反序时并发读者会重查库、拿到「未删」的行并再次缓存，
+                // 又把读写引向刚消失的目录（缓存无 TTL，一错到底）。
+                workspaceRetentionPort.softDeleteWorkspace(candidate.refId());
+                if (taskWorkspacePort != null) {
+                    // 失效锚之一（`GT-14`）：目录已不在盘上，缓存里的「task → workspace」应立即失效，
+                    // 否则同进程内后续任务仍会解析到刚被删的共享目录
+                    taskWorkspacePort.evictWorkspace(candidate.refId());
+                }
             }
             log.info("工作区目录已回收: tag={}, scope={}, refId={}, dir={}",
                     tag, candidate.scope(), candidate.refId(), candidate.dir());
-            return true;
+            return Outcome.DELETED;
         }
         // 删不掉必须 error（不是 warn）：目录不可重建，静默残留即永久泄漏
         log.error("工作区目录回收失败，残留需人工清理（不可重建，静默即永久泄漏）"
                         + ": tag={}, scope={}, refId={}, dir={}, blocked={}",
                 tag, candidate.scope(), candidate.refId(), candidate.dir(), blocked);
-        return false;
+        return Outcome.FAILED;
+    }
+
+    /** 一次删除尝试的结论。{@code SKIPPED} 必须与 {@code FAILED} 分开：前者不该进 {@code failed} 计数。 */
+    private enum Outcome {
+        DELETED, FAILED, SKIPPED
+    }
+
+    /**
+     * 共享目录的「唯一删除条件」判定（`GT-14-F1` 第 3 条）。
+     *
+     * <p>三种非同等状态必须分开：<b>项目活着</b>（永不回收到期）／<b>已下架但未到期</b>
+     * （等下一轮）／<b>可回收</b>（已下架且过期，或目录属残留）。混成一个 {@code boolean} 就无法
+     * 回答「为什么这一轮一个 workspace 都没删」——而这是排障时第一个要问的问题。</p>
+     */
+    private WorkspaceDue workspaceDue(Long workspaceId) {
+        WorkspaceRetentionPort.WorkspaceRow row = workspaceRetentionPort.findWorkspace(workspaceId);
+        if (row == null || !row.live()) {
+            // 行不存在 / 已软删 ⇒ 目录是「上次删除没删干净」或「无主」的残留，可直接回收
+            return WorkspaceDue.RECLAIMABLE;
+        }
+        OffsetDateTime retiredAt = workspaceRetentionPort.projectRetiredAt(row.projectId());
+        if (retiredAt == null) {
+            return WorkspaceDue.LIVE_PROJECT;
+        }
+        long windowMs = retentionProperties.getProjectRetentionHours() * MILLIS_PER_HOUR;
+        long idleMs = Duration.between(retiredAt, OffsetDateTime.now()).toMillis();
+        return idleMs >= windowMs ? WorkspaceDue.RECLAIMABLE : WorkspaceDue.RETIRED_NOT_DUE;
+    }
+
+    /**
+     * 删除 / 淘汰前的复核：从扫描到现在，是否又有人进来了。
+     *
+     * <p><b>为什么只复核这三项、不再跑一次 git</b>：租约 / 任务 / 容器都是内存或一次主键查询，
+     * 毫秒级；而 {@link UnpushedCommitGuard} 要执行 git（秒级），且它的方向是「可能漏删」
+     * 而不是「误删」——删目录前多花几秒去防一个不会丢数据的场景，不划算。</p>
+     */
+    private boolean workspaceStillReclaimable(Long workspaceId) {
+        if (workspaceRetentionPort.hasActiveLease(workspaceId)) {
+            return false;
+        }
+        if (taskStatePort.hasActiveTaskInWorkspace(workspaceId)) {
+            return false;
+        }
+        return !sandboxExecutionService.hasActiveWorkspace(workspaceId);
+    }
+
+    /** 共享目录的到期状态。 */
+    private enum WorkspaceDue {
+        /** 所属项目仍在线：永不因时间 / 体积回收。 */
+        LIVE_PROJECT,
+        /** 已下架但未过保留期。 */
+        RETIRED_NOT_DUE,
+        /** 已下架且过保留期，或目录属残留。 */
+        RECLAIMABLE
     }
 
     // ------------------------------------------------------------------ 判据实现
@@ -598,7 +756,9 @@ public class WorkspaceRetentionService {
      * @param refId    任务 ID（{@code TASK}）或 workspace ID（{@code WORKSPACE}）
      * @param activity 最后活跃时间（保留期与 LRU 的共同基准）
      * @param idleMs   距今闲置毫秒
-     * @param due      是否已过保留期（第 ② 层只删 {@code TASK} 且 {@code due=true}；第 ③ 层两种都可用）
+     * @param due      是否到达该归属的删除条件（{@code TASK} = 过保留期；{@code WORKSPACE} = 项目已下架
+     *                 且过保留期，或目录属残留）。第 ② 层只删 {@code due=true}；第 ③ 层只在可删集合内
+     *                 淘汰，而共享目录未到期<b>不进</b>该集合 ⇒ 活项目不受配额影响
      */
     private record Candidate(Scope scope, Path dir, Long refId, FileTime activity, long idleMs,
                              boolean due) {

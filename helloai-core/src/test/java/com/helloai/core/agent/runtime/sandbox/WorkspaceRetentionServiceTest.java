@@ -6,6 +6,7 @@ import com.helloai.common.constant.TaskStatus;
 import com.helloai.core.agent.port.AttachmentPort;
 import com.helloai.core.agent.port.AttachmentRef;
 import com.helloai.core.agent.port.TaskStatePort;
+import com.helloai.core.agent.port.WorkspaceRetentionPort;
 import com.helloai.common.constant.AttachmentStatus;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -17,6 +18,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.time.OffsetDateTime;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -59,6 +61,7 @@ class WorkspaceRetentionServiceTest {
     private StubTaskStatePort statePort;
     private StubAttachmentPort attachmentPort;
     private StubSandboxService sandboxService;
+    private StubWorkspaceRetentionPort retentionPort;
     private WorkspaceRetentionService service;
 
     @BeforeEach
@@ -79,7 +82,9 @@ class WorkspaceRetentionServiceTest {
         statePort = new StubTaskStatePort();
         attachmentPort = new StubAttachmentPort();
         sandboxService = new StubSandboxService();
-        service = new WorkspaceRetentionService(sandboxProps, props, statePort, attachmentPort, sandboxService);
+        retentionPort = new StubWorkspaceRetentionPort();
+        service = new WorkspaceRetentionService(sandboxProps, props, statePort, attachmentPort,
+                sandboxService, retentionPort);
     }
 
     @AfterEach
@@ -306,15 +311,112 @@ class WorkspaceRetentionServiceTest {
     // ---------------------------------------------------------------- 5.b 共享工作区（GT-14）
 
     @Test
-    @DisplayName("★共享工作区不按年龄删：即使非常旧、无任务引用，时间窗也不动手")
-    void workspaceDirIsNeverReclaimedByAge() throws IOException {
+    @DisplayName("★共享工作区不按年龄删：项目仍在线时，即使非常旧、无任务引用，时间窗也不动手")
+    void workspaceOfLiveProjectIsNeverReclaimedByAge() throws IOException {
         Path dir = Files.createDirectories(root.resolve("workspace-77"));
+        retentionPort.live(77L, 900L);
         ageDir(dir, 10_000);
 
         WorkspaceRetentionService.Report report = service.reapOnce();
 
         assertThat(report.deleted()).isZero();
-        assertThat(Files.exists(dir)).as("共享目录的唯一删除入口是配额，时间窗不许动手").isTrue();
+        assertThat(report.skippedLiveProject()).as("活项目必须单独计数：它与「未到期」是两种不同原因").isEqualTo(1);
+        assertThat(Files.exists(dir)).as("活项目的共享目录永不由时间窗驱逐").isTrue();
+    }
+
+    @Test
+    @DisplayName("★项目已下架且过保留期 ⇒ 删目录 + 工作区行落软删（`GT-14-F1` 唯一删除条件）")
+    void workspaceOfRetiredProjectIsDeletedAfterRetention() throws IOException {
+        // 与上一条同一夹具，只多「下架 + 过期」两件事 ⇒ 删除确实由该条件造成
+        Path dir = Files.createDirectories(root.resolve("workspace-77"));
+        retentionPort.live(77L, 900L);
+        retentionPort.retired(900L, OffsetDateTime.now().minusHours(200));
+        ageDir(dir, 10_000);
+
+        WorkspaceRetentionService.Report report = service.reapOnce();
+
+        assertThat(report.deletedWorkspace()).isEqualTo(1);
+        assertThat(report.skippedLiveProject()).isZero();
+        assertThat(Files.exists(dir)).isFalse();
+        assertThat(retentionPort.softDeleted()).as("目录删掉后行必须落软删，否则下一轮仍按「活项目」扫")
+                .containsExactly(77L);
+    }
+
+    @Test
+    @DisplayName("★项目已下架但未过保留期 ⇒ 不删（保留期是给点错下架留的挽回窗口）")
+    void workspaceOfRetiredProjectIsKeptBeforeRetention() throws IOException {
+        Path dir = Files.createDirectories(root.resolve("workspace-76"));
+        retentionPort.live(76L, 900L);
+        retentionPort.retired(900L, OffsetDateTime.now().minusHours(100));
+        ageDir(dir, 10_000);
+
+        WorkspaceRetentionService.Report report = service.reapOnce();
+
+        assertThat(report.skippedNotDue()).as("下架 100h < 168h").isEqualTo(1);
+        assertThat(Files.exists(dir)).isTrue();
+    }
+
+    @Test
+    @DisplayName("★租约仍活跃 ⇒ 不删（任务已终态但释放未落的窗口里，只有租约说实话）")
+    void workspaceWithActiveLeaseIsKept() throws IOException {
+        // 与「到期删」同一夹具，只多一条活跃租约 ⇒ 拒删确实由租约造成
+        Path dir = Files.createDirectories(root.resolve("workspace-75"));
+        retentionPort.live(75L, 901L);
+        retentionPort.retired(901L, OffsetDateTime.now().minusHours(200));
+        retentionPort.lease(75L);
+        ageDir(dir, 10_000);
+
+        WorkspaceRetentionService.Report report = service.reapOnce();
+
+        assertThat(report.skippedWorkspaceActive()).isEqualTo(1);
+        assertThat(report.deletedWorkspace()).isZero();
+        assertThat(Files.exists(dir)).isTrue();
+    }
+
+    @Test
+    @DisplayName("工作区行已不存在（上次删目录失败 / 无主残留）⇒ 目录可直接回收")
+    void workspaceResidueWithoutRowIsDeleted() throws IOException {
+        Path dir = Files.createDirectories(root.resolve("workspace-74"));
+        // 故意不登记行：残留目录
+        ageDir(dir, 10_000);
+
+        WorkspaceRetentionService.Report report = service.reapOnce();
+
+        assertThat(report.deletedWorkspace()).isEqualTo(1);
+        assertThat(Files.exists(dir)).isFalse();
+    }
+
+    @Test
+    @DisplayName("★配额再紧也不淘汰活项目的工作区（未到期不进可删集合）")
+    void quotaDoesNotEvictWorkspaceOfLiveProject() throws IOException {
+        props.setMaxTotalGb(1);
+        Path dir = Files.createDirectories(root.resolve("workspace-73"));
+        Files.createDirectories(dir.resolve(WorkspaceLayout.REPO_LEAF));
+        sparseFile(dir, "payload.bin", 1_200L * 1024 * 1024);
+        retentionPort.live(73L, 902L);
+
+        WorkspaceRetentionService.Report report = service.reapOnce();
+
+        // 盘已超限，但可删集合里没有它 ⇒ 一个字节都不动。这是「宁可盘满也不删唯一副本」的硬闸
+        assertThat(report.deleted()).isZero();
+        assertThat(report.deletedByQuota()).isZero();
+        assertThat(Files.exists(dir)).isTrue();
+    }
+
+    @Test
+    @DisplayName("★dry-run：到期的共享目录也只打清单，一个字节都不删")
+    void dryRunKeepsRetiredWorkspace() throws IOException {
+        props.setDryRun(true);
+        Path dir = Files.createDirectories(root.resolve("workspace-72"));
+        retentionPort.live(72L, 903L);
+        retentionPort.retired(903L, OffsetDateTime.now().minusHours(200));
+        ageDir(dir, 10_000);
+
+        WorkspaceRetentionService.Report report = service.reapOnce();
+
+        assertThat(report.deletedWorkspace()).as("dry-run 下也计入「本会删」，否则清单是假的").isEqualTo(1);
+        assertThat(Files.exists(dir)).isTrue();
+        assertThat(retentionPort.softDeleted()).as("没真删就不许落软删").isEmpty();
     }
 
     @Test
@@ -335,7 +437,32 @@ class WorkspaceRetentionServiceTest {
     @Test
     @DisplayName("★共享工作区有未推提交（无远端可证明）⇒ 不删")
     void workspaceWithUnpushedCommitIsKept() throws IOException {
-        Path dir = Files.createDirectories(root.resolve("workspace-79"));
+        Path dir = gitRepoWithLocalOnlyCommit(root.resolve("workspace-79"));
+
+        WorkspaceRetentionService.Report report = service.reapOnce();
+
+        assertThat(report.skippedUnpushed()).as("无任何远端引用 ⇒ 不能证明已推送").isEqualTo(1);
+        assertThat(Files.exists(dir)).isTrue();
+    }
+
+    @Test
+    @DisplayName("★活项目 + 有未推提交 ⇒ 记「活项目」而非「未推提交」（推到远端也不会回收）")
+    void liveProjectWinsOverUnpushedCounter() throws IOException {
+        // 真机 2026-12-14 首轮就是这个形态：唯一一份 workspace-* 属活项目且有未推分支。
+        // 旧顺序（④ 未推提交先于到期判定）把它记进 skippedUnpushed ⇒ 运维会去处理未推提交，
+        // 而活项目的目录**永远**不回收。本用例锁住归因：从「未推提交」挪到「活项目」。
+        Path dir = gitRepoWithLocalOnlyCommit(root.resolve("workspace-81"));
+        retentionPort.live(81L, 900L);   // 项目 900 未下架（无 retiredAt ⇒ LIVE_PROJECT）
+
+        WorkspaceRetentionService.Report report = service.reapOnce();
+
+        assertThat(report.skippedLiveProject()).as("活项目必须记这一档").isEqualTo(1);
+        assertThat(report.skippedUnpushed()).as("归因必须是「活项目」：推送改变不了结论").isZero();
+        assertThat(Files.exists(dir)).isTrue();
+    }
+
+    /** 造一份「只有本地提交、没有任何远端引用」的共享工作区目录（未推守卫会拒删）。 */
+    private Path gitRepoWithLocalOnlyCommit(Path dir) throws IOException {
         Path repo = Files.createDirectories(dir.resolve(WorkspaceLayout.REPO_LEAF));
         try (var git = org.eclipse.jgit.api.Git.init().setDirectory(repo.toFile()).call()) {
             Files.writeString(repo.resolve("README.md"), "# x");
@@ -345,11 +472,7 @@ class WorkspaceRetentionServiceTest {
         } catch (Exception e) {
             throw new IOException("造 git 夹具失败", e);
         }
-
-        WorkspaceRetentionService.Report report = service.reapOnce();
-
-        assertThat(report.skippedUnpushed()).as("无任何远端引用 ⇒ 不能证明已推送").isEqualTo(1);
-        assertThat(Files.exists(dir)).isTrue();
+        return dir;
     }
 
 
@@ -452,6 +575,56 @@ class WorkspaceRetentionServiceTest {
     private void sparseFile(Path dir, String name, long sizeBytes) throws IOException {
         try (var raf = new java.io.RandomAccessFile(dir.resolve(name).toFile(), "rw")) {
             raf.setLength(sizeBytes);
+        }
+    }
+
+    /**
+     * 工作区生命周期桩（`GT-14-F1`）：只回答三件事——行在不在、项目下架了没、有没有活跃租约。
+     *
+     * <p><b>缺省「行不存在」</b>：那代表「残留目录」，与改动前的语义等价（那时没有行这一概念，
+     * 共享目录只在配额层可能被删）。老用例因此不需要逐个登记行，也不会被误判成「活项目跳过」。</p>
+     */
+    private static final class StubWorkspaceRetentionPort implements WorkspaceRetentionPort {
+
+        private final Map<Long, WorkspaceRetentionPort.WorkspaceRow> rows = new HashMap<>();
+        private final Map<Long, OffsetDateTime> retiredAt = new HashMap<>();
+        private final Set<Long> leases = new HashSet<>();
+        private final java.util.List<Long> softDeleted = new java.util.ArrayList<>();
+
+        void live(Long workspaceId, Long projectId) {
+            rows.put(workspaceId, new WorkspaceRetentionPort.WorkspaceRow(projectId, true));
+        }
+
+        void retired(Long projectId, OffsetDateTime at) {
+            retiredAt.put(projectId, at);
+        }
+
+        void lease(Long workspaceId) {
+            leases.add(workspaceId);
+        }
+
+        java.util.List<Long> softDeleted() {
+            return softDeleted;
+        }
+
+        @Override
+        public WorkspaceRetentionPort.WorkspaceRow findWorkspace(Long workspaceId) {
+            return workspaceId == null ? null : rows.get(workspaceId);
+        }
+
+        @Override
+        public OffsetDateTime projectRetiredAt(Long projectId) {
+            return projectId == null ? null : retiredAt.get(projectId);
+        }
+
+        @Override
+        public boolean hasActiveLease(Long workspaceId) {
+            return workspaceId != null && leases.contains(workspaceId);
+        }
+
+        @Override
+        public void softDeleteWorkspace(Long workspaceId) {
+            softDeleted.add(workspaceId);
         }
     }
 

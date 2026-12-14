@@ -46,7 +46,9 @@ public class WorkspaceRetentionTask {
      * 回收一轮超期 / 超额的工作区目录。
      *
      * <p>结论计数逐档打印：合成一个总数会让「为什么一个都没删」无从判断——
-     * 「任务还在跑」「容器还在用」「交付物没归档」「未到保留期」四档的处置动作完全不同。</p>
+     * 「任务还在跑」「容器还在用」「交付物没归档」「未到保留期」「所属项目仍在线」五档的处置动作
+     * 完全不同。★末档（{@code 活项目}）必须与「未推提交」分开打：前者<b>永远</b>不回收
+     * （推到远端也没用），后者推上去就能回收——合成一档会让运维去做无效操作。</p>
      */
     @Scheduled(fixedDelayString = "${helloai.workspace.retention.scan-interval-ms:3600000}")
     @SchedulerLock(name = "workspaceRetention", lockAtMostFor = "PT30M")
@@ -58,12 +60,12 @@ public class WorkspaceRetentionTask {
             }
             log.info("工作区目录回收: 扫描={}, 删除={}（超期 {} / 配额 {} / 共享 {}）, 失败={}, dryRun={}, "
                             + "跳过[在跑={}, 在池={}, 未归档={}, 未到期={}], "
-                            + "共享目录跳过[仍有活跃任务={}, 未推提交={}]",
+                            + "共享目录跳过[活项目={}, 仍有活跃任务={}, 未推提交={}]",
                     report.scanned(), report.deleted(), report.deletedByAge(), report.deletedByQuota(),
                     report.deletedWorkspace(), report.failed(), report.dryRun(),
                     report.skippedActive(), report.skippedInUse(),
                     report.skippedUnarchived(), report.skippedNotDue(),
-                    report.skippedWorkspaceActive(), report.skippedUnpushed());
+                    report.skippedLiveProject(), report.skippedWorkspaceActive(), report.skippedUnpushed());
         } catch (Exception e) {
             // 单轮失败不抛出：调度线程不能因一次 IO / DB 抖动停摆，下一轮自然重试
             // （与 SandboxIdleReaperTask / PlanAttemptDispatchTask 同一口径）
