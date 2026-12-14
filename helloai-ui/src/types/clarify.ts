@@ -154,6 +154,9 @@ export interface ClarifyConversationDetail {
   messages: import('./entities').RequirementMessage[]
   // 会话关联任务是否仍存在（仅 detail 返回）；FINALIZED 且为 false 时可重新生成
   taskExists?: boolean
+  /** 会话绑定工作区所属项目 id / 名称（仅 detail 按 workspace.project_id 解析返回） */
+  workspaceProjectId?: LongId | null
+  workspaceProjectName?: string | null
   /** SP-2：终稿方案摘要；老数据/无方案选择时为 undefined */
   packageSummary?: PackageSummary | null
   /**

@@ -2,7 +2,7 @@
   TaskGitDeliveryPanel — 任务 Git 交付面板（四区骨架）
 
   四区：① 工作区 ② 改动 ③ 验收 ④ 操作
-  数据：api/gitDelivery.ts（骨架阶段 mock），字段语义见 types/gitDelivery.ts
+  数据：api/gitDelivery.ts（GET /api/tasks/{taskId}/git-delivery），字段语义见 types/gitDelivery.ts
 
   ★ 刻意没做的三样（不是漏了）：
     - 行内评论：要先定锚点策略（按行内容哈希而非行号），否则返工一次评论全错位
@@ -47,7 +47,7 @@
             >
               非代码任务
             </el-tag>
-            <span class="gdp-mono gdp-head-sha">{{ short(delivery.workspace.headSha) }}</span>
+            <span class="gdp-mono gdp-head-sha">{{ short(delivery.workspace?.headSha) }}</span>
           </div>
         </div>
         <div class="gdp-head-actions">
@@ -95,26 +95,35 @@
           </h4>
           <span class="gdp-sec-hint">云端只有这一份代码，任务串行持有租约</span>
         </div>
-        <div class="gdp-kv">
+        <div
+          v-if="!delivery.workspace"
+          class="gdp-ws-empty"
+        >
+          该任务未绑定可用的项目工作区，无法读取云端仓库信息（原因见上方告警）。
+        </div>
+        <div
+          v-else
+          class="gdp-kv"
+        >
           <div class="gdp-kv-item">
             <span class="k">项目</span>
-            <span class="v">{{ delivery.workspace.projectName }}</span>
+            <span class="v">{{ delivery.workspace.projectName || '—' }}</span>
           </div>
           <div class="gdp-kv-item">
             <span class="k">仓库</span>
-            <span class="v gdp-mono gdp-ellipsis">{{ delivery.workspace.repoUrl }}</span>
+            <span class="v gdp-mono gdp-ellipsis">{{ delivery.workspace.repoUrl || '—' }}</span>
           </div>
           <div class="gdp-kv-item">
             <span class="k">工作区</span>
-            <span class="v gdp-mono">workspace-{{ delivery.workspace.workspaceId }}</span>
+            <span class="v gdp-mono">workspace-{{ delivery.workspace.workspaceId ?? '—' }}</span>
           </div>
           <div class="gdp-kv-item">
             <span class="k">检出分支</span>
-            <span class="v gdp-mono">{{ delivery.workspace.branch }}</span>
+            <span class="v gdp-mono">{{ delivery.workspace.branch || '—' }}</span>
           </div>
           <div class="gdp-kv-item">
             <span class="k">项目主线</span>
-            <span class="v gdp-mono">{{ delivery.workspace.baseBranch }}</span>
+            <span class="v gdp-mono">{{ delivery.workspace.baseBranch || '—' }}</span>
           </div>
           <div class="gdp-kv-item">
             <span class="k">HEAD</span>
@@ -122,13 +131,13 @@
           </div>
           <div class="gdp-kv-item gdp-kv-wide">
             <span class="k">HEAD 提交</span>
-            <span class="v">{{ delivery.workspace.headSubject }}</span>
+            <span class="v">{{ delivery.workspace.headSubject || '—' }}</span>
           </div>
           <div class="gdp-kv-item">
             <span class="k">队列</span>
             <span class="v">
               <template v-if="delivery.workspace.queuePosition">
-                第 {{ delivery.workspace.queuePosition }} / {{ delivery.workspace.queueTotal }}
+                第 {{ delivery.workspace.queuePosition }} / {{ delivery.workspace.queueTotal ?? '—' }}
                 <em
                   v-if="delivery.workspace.queuePosition === 1"
                   class="gdp-running"
@@ -142,7 +151,7 @@
           </div>
           <div class="gdp-kv-item">
             <span class="k">云端路径</span>
-            <span class="v gdp-mono gdp-ellipsis">{{ delivery.workspace.workspacePath }}</span>
+            <span class="v gdp-mono gdp-ellipsis">{{ delivery.workspace.workspacePath || '—' }}</span>
           </div>
         </div>
       </section>
@@ -167,7 +176,7 @@
             class="gdp-commit"
           >
             <code class="gdp-mono">{{ short(c.sha) }}</code>
-            <em>s{{ c.subTaskId }}</em>
+            <em>s{{ c.subTaskId ?? '—' }}</em>
           </span>
           <span class="gdp-commits-total">
             <b class="add">+{{ totalAdditions }}</b>
@@ -258,7 +267,7 @@
           </div>
           <div class="gdp-kv-item">
             <span class="k">执行环境</span>
-            <span class="v gdp-mono gdp-ellipsis">{{ delivery.acceptance.environment }}</span>
+            <span class="v gdp-mono gdp-ellipsis">{{ delivery.acceptance.environment ?? '—' }}</span>
           </div>
           <div class="gdp-kv-item gdp-kv-wide">
             <span class="k">验收命令</span>
@@ -354,7 +363,7 @@
           </el-button>
           <el-button
             size="small"
-            :disabled="!delivery.actions.canRerun"
+            :disabled="acting || !delivery.actions.canRerun"
             @click="emit('rerun')"
           >
             重跑验收
@@ -363,16 +372,17 @@
             size="small"
             type="danger"
             plain
-            :disabled="!delivery.actions.canReject"
-            @click="emit('reject')"
+            :disabled="acting || !delivery.actions.canReject"
+            @click="handleReject"
           >
             驳回并返工
           </el-button>
           <el-button
             size="small"
             type="success"
-            :disabled="!delivery.actions.canApprove"
-            @click="emit('approve')"
+            :loading="acting"
+            :disabled="acting || !delivery.actions.canApprove"
+            @click="handleApprove"
           >
             通过验收
           </el-button>
@@ -384,12 +394,12 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { CopyDocument, Refresh, WarningFilled } from '@element-plus/icons-vue'
 import { gitDeliveryApi } from '@/api/gitDelivery'
 import type { AcceptanceKind, AcceptanceStatus, DeliveryState, GitDelivery } from '@/types'
 
-const props = defineProps<{ taskId?: number | null }>()
+const props = defineProps<{ taskId?: number | string | null }>()
 
 const emit = defineEmits<{
   (e: 'approve'): void
@@ -398,7 +408,7 @@ const emit = defineEmits<{
   (e: 'viewCommit'): void
 }>()
 
-/** 交付状态 → 文案 + el-tag 类型（★后端未落地，接 P1 交付状态枚举时对齐） */
+/** 交付状态 → 文案 + el-tag 类型（对齐后端 DeliveryState） */
 const STATE_META: Record<DeliveryState, { label: string; type: 'primary' | 'success' | 'warning' | 'danger' | 'info' }> = {
   NOT_REQUIRED: { label: '无需交付', type: 'info' },
   PREPARING: { label: '准备工作区', type: 'info' },
@@ -443,6 +453,7 @@ const ACCEPTANCE_KIND_LABEL: Record<AcceptanceKind, string> = {
 }
 
 const loading = ref(false)
+const acting = ref(false)
 const delivery = ref<GitDelivery | null>(null)
 const selectedPath = ref('')
 
@@ -545,6 +556,53 @@ async function copyCheckout(): Promise<void> {
   }
 }
 
+/** 人工通过验收：只改 delivery_state（幂等同态 200），不动 task.status、不触发 merge/publish。 */
+async function handleApprove(): Promise<void> {
+  if (!props.taskId || acting.value) return
+  acting.value = true
+  try {
+    await gitDeliveryApi.accept(props.taskId)
+    ElMessage.success('已通过验收')
+    emit('approve')
+    await reload()
+  } catch (e) {
+    // 非 200 已由 request 拦截器统一 ElMessage.error，这里不重复提示
+    console.error('[TaskGitDeliveryPanel] accept failed', e)
+  } finally {
+    acting.value = false
+  }
+}
+
+/** 人工驳回：原因必填（空白不允许提交，后端同样 400 且不写库）。 */
+async function handleReject(): Promise<void> {
+  if (!props.taskId || acting.value) return
+  let reason = ''
+  try {
+    const result = await ElMessageBox.prompt('驳回原因将记录在交付状态变更中，不能为空：', '驳回并返工', {
+      confirmButtonText: '确认驳回',
+      cancelButtonText: '取消',
+      inputType: 'textarea',
+      inputPlaceholder: '填写驳回原因',
+      inputValidator: (value: string) => (value && value.trim().length > 0 ? true : '驳回原因不能为空')
+    })
+    reason = (result.value ?? '').trim()
+  } catch {
+    return
+  }
+  if (!reason) return
+  acting.value = true
+  try {
+    await gitDeliveryApi.reject(props.taskId, reason)
+    ElMessage.success('已驳回，交付状态已置为受阻')
+    emit('reject')
+    await reload()
+  } catch (e) {
+    console.error('[TaskGitDeliveryPanel] reject failed', e)
+  } finally {
+    acting.value = false
+  }
+}
+
 watch(() => props.taskId, reload, { immediate: true })
 </script>
 
@@ -642,6 +700,15 @@ watch(() => props.taskId, reload, { immediate: true })
 }
 
 /* ---------- 区块通用 ---------- */
+.gdp-ws-empty {
+  padding: 14px;
+  font-size: 12.5px;
+  color: var(--ha-muted, #8B96AB);
+  border: 1px dashed var(--ha-border, #E2E6F0);
+  border-radius: var(--ha-radius-md, 8px);
+  text-align: center;
+}
+
 .gdp-sec {
   display: flex;
   flex-direction: column;

@@ -374,6 +374,12 @@
           </ul>
         </div>
       </div>
+      <div class="detail-block">
+        <div class="detail-caption">
+          Git 交付
+        </div>
+        <TaskGitDeliveryPanel :task-id="descTaskId" />
+      </div>
     </el-dialog>
   </div>
 </template>
@@ -394,6 +400,7 @@ import TaskDeleteDialog from './components/TaskDeleteDialog.vue'
 import PlanReviewDialog from './components/PlanReviewDialog.vue'
 import FinalReportDialog from './components/FinalReportDialog.vue'
 import TaskFormDialog from './components/TaskFormDialog.vue'
+import TaskGitDeliveryPanel from './components/TaskGitDeliveryPanel.vue'
 import { TASK_STATUS_MAP } from '@/types'
 import type { Task, TaskStatus, LongId } from '@/types'
 import { useAuthStore } from '@/stores/auth'
@@ -505,6 +512,7 @@ function goEvents(row: any) { router.push('/event-stream?taskId=' + String(row.i
 // 描述点击 → 「任务详情」弹窗（任务描述 + 需求包；上下文字段缺失/为空时需求包整块隐藏）
 const descVisible = ref(false)
 const descTitle = ref('')
+const descTaskId = ref<string | number | null>(null)
 const descContent = ref('')
 const descPackage = ref<DescRequirementPackage | null>(null)
 
@@ -559,6 +567,7 @@ const descPackageGroups = computed((): { zh: string; key?: string; items: string
 
 function openDesc(row: any) {
   descTitle.value = row.title ? `${row.title} · 任务详情` : '任务详情'
+  descTaskId.value = row.id ?? null
   descContent.value = row.description || ''
   descPackage.value = normalizeRequirementPackage(row.context?.requirementPackage)
   descVisible.value = true

@@ -1,13 +1,10 @@
 // ============================================================
 // Git 交付面板数据契约（TaskGitDeliveryPanel）
 //
-// 现状：后端**还没有** /api/task/{id}/git-delivery 这类聚合端点，
-//   本文件按 GT-8 / GT-12 的实现口径 + doc/design/HelloAI 交付编排能力设计.md
-//   先行定义字段，由 api/gitDelivery.ts 用 mock 填充。
-//   接后端时只换数据来源，面板与类型不动。
-//
-// 字段注释里的「真值落点」说明接后端时该从哪里取；
-// 标「★新增」的是后端目前没有、需随 P1 一起补的字段。
+// 后端：GET /api/tasks/{taskId}/git-delivery（GT-15 / B4-3）
+//       字段由 TaskGitDeliveryServiceImpl 从 task / project / workspace /
+//       时间线 / JGit 现算组装；不存在的真值以 null 表达，不编造占位。
+// 写端点：POST /api/tasks/{taskId}/delivery/accept | reject（GT-16b）
 // ============================================================
 
 // AcceptanceKind 复用 entities.ts 的既有定义（对齐后端 com.helloai AcceptanceKind），
@@ -15,13 +12,11 @@
 import type { AcceptanceKind } from './entities'
 
 /**
- * 任务级交付状态（★新增，后端未落地）。
+ * 任务级交付状态（V169 task.delivery_state）。
  *
  * 为什么要独立于 TaskStatus：`DONE` 表达「平台执行流程结束」，
  * 而「代码是否已发布、是否等人验收」是另一条轴。混用会让
  * 「任务 DONE 但分支没推出去」看起来像成功。
- *
- * mock 阶段由 api/gitDelivery.ts 直接给值。
  */
 export type DeliveryState =
   | 'NOT_REQUIRED'
@@ -44,18 +39,18 @@ export interface GitDeliveryWorkspace {
   projectId: number
   /** 工作区 id（★新增，UNIQUE(project_id, base_branch) 保证同项目同分支只有一份） */
   workspaceId: number
-  /** 云端工作区路径（{workspace-root}/workspace-{W}/repo） */
-  workspacePath: string
+  /** 云端工作区路径（{workspace-root}/workspace-{W}/repo）；未配置工作区根为 null */
+  workspacePath: string | null
   /** 项目主线，平台自持、永不推远端（如 helloai/main） */
   baseBranch: string
   /** 本任务分支（helloai/t{taskId}） */
   branch: string
-  /** 分支当前 HEAD sha（真值落点：JGit repoDir + RevWalk） */
-  headSha: string
+  /** 分支当前 HEAD sha（真值落点：JGit repoDir + RevWalk；分支未创建为 null） */
+  headSha: string | null
   /** HEAD 提交标题 */
-  headSubject: string
+  headSubject: string | null
   /** HEAD 提交时间（ISO 8601） */
-  headAt: string
+  headAt: string | null
   /** 租约持有者（★新增；串行模型里同一 workspace 只有一个） */
   leaseOwner: string | null
   /** 队列位次：1 = 正在执行；null = 不在队列 */
@@ -85,7 +80,7 @@ export interface GitDeliveryFileChange {
 /** 一段提交的来源归属（哪个子任务、哪个执行者产出的） */
 export interface GitDeliveryCommit {
   sha: string
-  subTaskId: number
+  subTaskId: number | null
   author: string
   subject: string
   at: string
@@ -93,10 +88,10 @@ export interface GitDeliveryCommit {
 
 /** 改动区：从基线到合并结果的净变化 */
 export interface GitDeliveryChanges {
-  /** 合并前基线 sha（真值落点：createRemoteBranch 时的 startSha） */
-  baseSha: string
-  /** 合并后结果 sha（真值落点：sub_task 上已落的 mergedSha） */
-  mergedSha: string
+  /** 合并前基线 sha；缺基线为 null */
+  baseSha: string | null
+  /** 合并后结果 sha（最近一次 git_boundary_synced 的 mergedSha）；未合并为 null */
+  mergedSha: string | null
   commitCount: number
   files: GitDeliveryFileChange[]
   commits: GitDeliveryCommit[]
@@ -138,8 +133,8 @@ export interface GitDeliveryAcceptance {
   /** 进程退出码：0 通过 / 1 失败 / 124 超时 / null 未执行 */
   exitCode: number | null
   durationMs: number | null
-  /** 执行环境（镜像名 + 工具链版本） */
-  environment: string
+  /** 执行环境（镜像名 + 工具链版本）；未记录为 null */
+  environment: string | null
   executedAt: string | null
   /** ★新增：这条结论是针对哪个提交得出的 */
   verifiedSha: string | null
@@ -164,9 +159,10 @@ export interface GitDelivery {
   taskId: number
   taskTitle: string
   state: DeliveryState
-  /** 是否为代码任务（判据：派发载荷里有没有 git 信息，而非关键词白名单） */
+  /** 是否为代码任务（判据：delivery_state != NOT_REQUIRED） */
   required: boolean
-  workspace: GitDeliveryWorkspace
+  /** 绑定的项目工作区；未绑定 / 不可用为 null（原因见 warnings） */
+  workspace: GitDeliveryWorkspace | null
   changes: GitDeliveryChanges
   acceptance: GitDeliveryAcceptance
   checkoutCommand: string

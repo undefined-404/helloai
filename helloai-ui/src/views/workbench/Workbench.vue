@@ -1430,19 +1430,18 @@ const recentTasks = computed(() => workbench.value?.recentTasks ?? [])
 const artifacts = computed(() => workbench.value?.artifacts ?? [])
 
 // ── GT-14-F2：当前会话绑定的项目回显 ──
+// 按后端 detail 返回的 workspaceProjectId / workspaceProjectName（workspace.project_id 解析）回显；
+// 不再用「项目默认 workspace」反查——同项目多工作区 / 非默认分支会漏配。
 const currentProjectId = computed(() => {
-  const wsId = detail.value?.conversation?.workspaceId
-  if (wsId == null) return ''
-  const hit = selectableProjects.value.find(p => p.workspaceId != null
-    && String(p.workspaceId) === String(wsId))
-  return hit ? String(hit.id) : ''
+  const pid = detail.value?.workspaceProjectId
+  return pid != null ? String(pid) : ''
 })
 const currentProjectName = computed(() => {
-  const wsId = detail.value?.conversation?.workspaceId
-  if (wsId == null) return ''
-  const hit = selectableProjects.value.find(p => p.workspaceId != null
-    && String(p.workspaceId) === String(wsId))
-  return hit?.name ?? ''
+  const name = detail.value?.workspaceProjectName
+  if (name) return name
+  const pid = detail.value?.workspaceProjectId
+  if (pid == null) return ''
+  return selectableProjects.value.find(p => String(p.id) === String(pid))?.name ?? ''
 })
 
 // 右栏各模块固定高度，只展示设计稿约定的条数，其余走「管理 / 查看全部 / 更多」

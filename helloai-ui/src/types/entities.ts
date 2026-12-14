@@ -3,6 +3,7 @@
 // ============================================================
 
 import type { LongId } from './common'
+import type { DeliveryState } from './gitDelivery'
 import type {
   SubTaskStatus,
   TaskStatus,
@@ -45,6 +46,8 @@ export interface Task {
   depth?: number | null
   // V148 派生原因：PLAN（草案期派生）/ RESTRUCTURE（执行期重构派生）
   derivationReason?: string | null
+  // GT-15/B4-1：交付状态轴（与 task.status 正交；任务级 Git 交付面板用）
+  deliveryState?: DeliveryState
 }
 
 // TD-1 交付物原型六类（对齐后端 TaskArchetype）

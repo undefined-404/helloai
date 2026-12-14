@@ -1,11 +1,9 @@
 <!--
-  TaskGitDeliveryDemo — Git 交付面板骨架预览页（仅开发环境可达）
+  TaskGitDeliveryDemo — Git 交付面板开发预览页（仅开发环境可达）
 
-  目的：在 project / workspace 表与 /git-delivery 端点都还没有的时候，
-  先把「四区长什么样、每区有哪些字段」变成可点可看的东西，
-  用它反向校验实体边界设计得对不对（面板显示不出来的字段，就是表没设计好）。
+  用途：按任务 ID 直接预览真实接口 GET /api/tasks/{taskId}/git-delivery 的四区渲染，
+  不依赖任务详情弹窗入口；写操作（通过/驳回）与面板内一致，走真实端点。
 
-  ★ 数据全部来自 api/gitDelivery.ts 的 mock，不发任何请求。
   ★ 路由在 router/index.ts 里以 import.meta.env.DEV 包裹，生产构建不存在此页。
 -->
 <template>
@@ -18,35 +16,28 @@
         <div>
           <h2 class="page-heading">
             Git 交付面板
-            <span class="query-stats">骨架预览 · mock 数据</span>
+            <span class="query-stats">开发预览 · 真实接口</span>
           </h2>
           <p class="page-subheading">
-            四区：工作区 / 改动 / 验收 / 操作 —— 字段与后端真值落点见 types/gitDelivery.ts
+            四区：工作区 / 改动 / 验收 / 操作 —— 字段契约见 types/gitDelivery.ts
           </p>
         </div>
       </div>
       <div class="page-head-actions">
-        <el-radio-group
-          v-model="taskId"
+        <el-input
+          v-model="taskIdInput"
           size="small"
-        >
-          <el-radio-button
-            v-for="s in scenes"
-            :key="s.taskId"
-            :value="s.taskId"
-          >
-            {{ s.label }}
-          </el-radio-button>
-        </el-radio-group>
+          clearable
+          placeholder="输入任务 ID"
+          style="width: 200px"
+        />
       </div>
     </div>
 
     <div class="demo-note">
-      当前场景：<b>{{ currentScene?.label }}</b>
+      当前任务 ID：<b>{{ taskId ?? '—' }}</b>
       <span class="demo-sep">|</span>
-      交付状态：<code>{{ currentScene?.state }}</code>
-      <span class="demo-sep">|</span>
-      切换上方按钮可看「可交付 / 缺验收命令 / 验收失败已回退」三种终局
+      数据来自真实端点 <code>GET /api/tasks/{taskId}/git-delivery</code>
     </div>
 
     <TaskGitDeliveryPanel
@@ -63,17 +54,18 @@
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Files } from '@element-plus/icons-vue'
-import { MOCK_SCENES } from '@/api/gitDelivery'
 import TaskGitDeliveryPanel from './components/TaskGitDeliveryPanel.vue'
 
-const scenes = MOCK_SCENES
-const taskId = ref<number>(MOCK_SCENES[0]?.taskId ?? 0)
+const taskIdInput = ref('')
 
-const currentScene = computed(() => scenes.find((s) => s.taskId === taskId.value) ?? null)
+const taskId = computed<string | null>(() => {
+  const raw = taskIdInput.value.trim()
+  return /^\d+$/.test(raw) ? raw : null
+})
 
-/** 骨架阶段：动作按钮只回显，不接后端 */
+/** 面板自身已完成真实写调用；这里仅回显面板抛出的用户动作 */
 function onAction(name: string): void {
-  ElMessage.info(`骨架阶段：${name} —— 接口未接，动作事件已抛出（emit）`)
+  ElMessage.info(`已触发动作：${name}`)
 }
 </script>
 
