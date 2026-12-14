@@ -236,4 +236,19 @@ class WorkbenchQueryServiceImplTest {
         assertEquals(options, service.modelOptions());
         verify(llmProviderCatalogService).listModelOptions();
     }
+
+    @Test
+    void 任务概况映射透传排队中任务数() {
+        when(subTaskQueryService.overviewForOwner(USER_ID))
+                .thenReturn(new SubTaskQueryService.TaskOverview(1, 2, 3, 4, 5));
+        when(agentService.listActiveProfiles()).thenReturn(List.of());
+
+        WorkbenchQueryService.TaskOverview overview = service.aggregate().taskOverview();
+
+        assertEquals(1, overview.inProgressTasks());
+        assertEquals(2, overview.queuedTasks());
+        assertEquals(3, overview.pendingDispatch());
+        assertEquals(4, overview.pendingReview());
+        assertEquals(5, overview.pendingManual());
+    }
 }
