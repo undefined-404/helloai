@@ -211,7 +211,7 @@ public class TaskServiceImpl extends ServiceImpl<TaskMapper, Task> implements Ta
         int cap = limit <= 0 ? DEFAULT_RECENT_TASK_LIMIT : limit;
         return list(new LambdaQueryWrapper<Task>()
                 .in(Task::getStatus, TaskStatus.PLANNING, TaskStatus.AWAITING_PLAN_CONFIRM,
-                        TaskStatus.IN_PROGRESS)
+                        TaskStatus.QUEUED, TaskStatus.IN_PROGRESS)
                 // PA-1 宽松并入：仅当前用户可见「自己的」或「无归属（老数据/异步创建）」的任务
                 .and(w -> w.isNull(Task::getOwnerId)
                         .or().eq(Task::getOwnerId, ownerId))
@@ -228,7 +228,7 @@ public class TaskServiceImpl extends ServiceImpl<TaskMapper, Task> implements Ta
         int cap = limit <= 0 ? DEFAULT_RECENT_TASK_LIMIT : limit;
         return list(new LambdaQueryWrapper<Task>()
                 .in(Task::getStatus, TaskStatus.PLANNING, TaskStatus.AWAITING_PLAN_CONFIRM,
-                        TaskStatus.IN_PROGRESS)
+                        TaskStatus.QUEUED, TaskStatus.IN_PROGRESS)
                 .and(w -> w.isNull(Task::getOwnerId)
                         .or().eq(Task::getOwnerId, ownerId))
                 .orderByDesc(Task::getUpdateTime)
@@ -276,6 +276,24 @@ public class TaskServiceImpl extends ServiceImpl<TaskMapper, Task> implements Ta
         }
         log.info("任务状态变更: id={}, status={}", id, status);
         return task;
+    }
+
+    @Override
+    public boolean casStatus(Long taskId, TaskStatus expect, TaskStatus target) {
+        if (taskId == null || expect == null || target == null || expect == target) {
+            return false;
+        }
+        // WHERE status = expect：并发改过的任务必须 0 行，由调用方决定回滚还是跳过；
+        // `version = coalesce(version,0) + 1` 显式自增——wrapper 式 update 不走 @Version 拦截器，
+        // 不自增会让乐观锁基线停滞，后续 updateById 的冲突检测失去意义。
+        boolean updated = lambdaUpdate()
+                .eq(Task::getId, taskId)
+                .eq(Task::getStatus, expect)
+                .set(Task::getStatus, target)
+                .setSql("version = coalesce(version, 0) + 1")
+                .update();
+        log.info("任务状态 CAS: id={}, expect={}, target={}, hit={}", taskId, expect, target, updated);
+        return updated;
     }
 
     @Override
@@ -645,6 +663,8 @@ public class TaskServiceImpl extends ServiceImpl<TaskMapper, Task> implements Ta
         }
         // PA-1：建任务时继承草稿 owner（澄清链路为会话 owner），宽松并入
         task.setOwnerId(draft.ownerId());
+        // GT-14：会话已绑定 workspace 时，新任务直接继承，省去派发时二次建档
+        task.setWorkspaceId(draft.workspaceId());
         save(task);
         return getView(task.getId());
     }

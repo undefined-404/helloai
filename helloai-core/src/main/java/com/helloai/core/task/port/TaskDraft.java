@@ -27,7 +27,8 @@ public record TaskDraft(
         Map<String, Object> context,
         String taskArchetype,
         List<String> requiredSkills,
-        Long ownerId
+        Long ownerId,
+        Long workspaceId
 ) {
 
     public TaskDraft {
@@ -35,11 +36,19 @@ public record TaskDraft(
     }
 
     /**
+     * 兼容构造器（7 参）：工作台未选项目（`GT-14`，workspaceId 为 null）。
+     */
+    public TaskDraft(String title, String description, TaskStatus status, Map<String, Object> context,
+                     String taskArchetype, List<String> requiredSkills, Long ownerId) {
+        this(title, description, status, context, taskArchetype, requiredSkills, ownerId, null);
+    }
+
+    /**
      * 兼容构造器（6 参）：未传 owner 的既有调用方（含测试）零改动，owner 为 NULL 宽松并入。
      */
     public TaskDraft(String title, String description, TaskStatus status, Map<String, Object> context,
                      String taskArchetype, List<String> requiredSkills) {
-        this(title, description, status, context, taskArchetype, requiredSkills, null);
+        this(title, description, status, context, taskArchetype, requiredSkills, null, null);
     }
 
     /**
@@ -47,6 +56,6 @@ public record TaskDraft(
      */
     public TaskDraft(String title, String description, TaskStatus status, Map<String, Object> context,
                      String taskArchetype) {
-        this(title, description, status, context, taskArchetype, null, null);
+        this(title, description, status, context, taskArchetype, null, null, null);
     }
 }

@@ -18,9 +18,9 @@ package com.helloai.core.agent.runtime.sandbox;
  * 下指不同实体（taskId / conversationId / subTaskId），ID 空间各自独立、同值可指不同对象。
  * 只按 ownerId 建目录会让「任务 7」与「会话 7」共用一个工作区。</p>
  *
- * <p><b>★反向解析不在本类</b>：{@code task-123 → 123} 由 {@code WorkspaceRetentionService}
- * 自己解析（唯一消费方）。一个类同时承担「拼路径」与「拆路径」，将来任一侧规则一改就会分叉，
- * 而分叉的症状是「回收算出了别人的 taskId」——那会删掉活任务的目录。</p>
+ * <p><b>★反向解析不在本类</b>：{@code task-123 → 123} / {@code workspace-123 → 123} 由
+ * {@code WorkspaceRetentionService} 自己解析（唯一消费方）。一个类同时承担「拼路径」与「拆路径」，
+ * 将来任一侧规则一改就会分叉，而分叉的症状是「回收算出了别人的 taskId」——那会删掉活任务的目录。</p>
  */
 public final class WorkspaceLayout {
 

@@ -1,6 +1,7 @@
 package com.helloai.job.task;
 
 import com.helloai.core.task.service.TaskLifecycleService;
+import com.helloai.core.task.service.TaskWorkspaceQueueService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
@@ -33,6 +34,8 @@ import org.springframework.stereotype.Component;
 public class TaskLifecycleReconcileTask {
 
     private final TaskLifecycleService taskLifecycleService;
+    /** `GT-14-C`：工作区租约巡检（TTL 回收 / 终态补偿释放 / 排队任务接续），复用本任务的 30s 节奏。 */
+    private final TaskWorkspaceQueueService taskWorkspaceQueueService;
 
     /** 单轮每类扫描上限（防单轮阻塞调度）。 */
     private static final int BATCH_LIMIT = 50;
@@ -46,6 +49,13 @@ public class TaskLifecycleReconcileTask {
             int reports = taskLifecycleService.reconcileMissingFinalReports(BATCH_LIMIT);
             if (closed > 0 || propagated > 0 || reports > 0) {
                 log.info("生命周期对账完成: 收尾={}, 派生传播={}, 报告补生成={}", closed, propagated, reports);
+            }
+            // `GT-14-C`：租约不另建调度——TTL 回收、终态补偿释放、无租约 workspace 的排队接续都挂本轮
+            TaskWorkspaceQueueService.ReconcileReport leases =
+                    taskWorkspaceQueueService.reconcile(BATCH_LIMIT);
+            if (leases.expired() > 0 || leases.released() > 0 || leases.resumed() > 0) {
+                log.info("工作区租约对账完成: TTL回收={}, 补偿释放={}, 续租={}, 排队接续={}",
+                        leases.expired(), leases.released(), leases.renewed(), leases.resumed());
             }
         } catch (Exception e) {
             log.error("任务生命周期对账轮次失败: {}", e.getMessage(), e);

@@ -143,6 +143,25 @@ public interface TaskService extends IService<Task> {
     Task updateStatus(Long id, TaskStatus status);
 
     /**
+     * 条件推进状态（CAS）：仅当当前状态仍为 {@code expect} 时才写入 {@code target}。
+     *
+     * <p><b>为什么不能复用 {@link #updateStatus}</b>：它是「读整行 → 无条件写」，返回值只在
+     * 任务行缺失时为 null；乐观锁 {@code updateById} 冲突退化为 0 行时仍返回非 null。
+     * 需要「状态没被并发改过」这个前置判断的链路（工作区队列的准入 / 接续）只能靠 CAS：
+     * 例如任务刚被用户取消（{@code CANCELLED}），无条件写会把已停任务复活成
+     * {@code IN_PROGRESS} 且无任何报错。</p>
+     *
+     * <p>本方法不触发终态副作用（级联取消 / 终态事件）——那些只属于
+     * {@link #updateStatus} 的 {@code CANCELLED} / {@code DONE} 语义。</p>
+     *
+     * @param taskId 任务 ID
+     * @param expect 期望的当前状态
+     * @param target 目标状态（与 {@code expect} 相同或入参为空时直接返回 false）
+     * @return true = 本次写入命中（状态确实从 {@code expect} 推进到 {@code target}）
+     */
+    boolean casStatus(Long taskId, TaskStatus expect, TaskStatus target);
+
+    /**
      * 更新任务标题与描述；任务不存在时返回 null（由 Controller 转 R.fail）。
      * 等价于 {@code updateTask(id, title, description, null, null, null, null)}。
      *

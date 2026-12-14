@@ -32,6 +32,8 @@ export const TASK_STATUS_MAP: Record<TaskStatus, { label: string; type: '' | 'su
   PLANNING:    { label: '拆解中',   type: 'warning' },
   // 拆解已完成、草案等用户确认。与「拆解中」分开，是因为前者不该被超时回收、后者应该
   AWAITING_PLAN_CONFIRM: { label: '待确认草案', type: 'warning' },
+  // 同工作区前序任务占用执行权，草案已确认、等待接续（GT-14-C）
+  QUEUED:      { label: '排队中',   type: 'info' },
   IN_PROGRESS: { label: '进行中',   type: 'primary' },
   DONE:        { label: '已完成',   type: 'success' },
   CANCELLED:   { label: '已取消',   type: 'info' }

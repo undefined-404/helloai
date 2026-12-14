@@ -32,9 +32,13 @@ import java.util.Map;
  * @param timeoutSeconds 超时秒数；{@code null} / 非正 ⇒ 默认；调用方负责按
  *                       {@code SandboxExecutionService} 的钳制上限再收一次
  * @param expectExitCode 期望退出码；{@code null} ⇒ {@link #DEFAULT_EXPECT_EXIT_CODE}
+ * @param verifiesCodeDeclared 声明方对「这条命令是否在验证代码产物」的显式判断；{@code null}
+ *                       ⇒ 未声明，回落关键词启发式（`GT-13③`）。**显式值优先**：规划器知道
+ *                       命令语义，启发式只兜底；兜底判不出时由发布闸门 fail-close
  */
 public record AcceptanceCommand(String cmd, String cwd, String spec,
-                                Integer timeoutSeconds, Integer expectExitCode) {
+                                Integer timeoutSeconds, Integer expectExitCode,
+                                Boolean verifiesCodeDeclared) {
 
     /** {@code sub_task.context} 上的键（与 {@link com.helloai.common.constant.SubTaskContextKeys} 同族）。 */
     public static final String CONTEXT_KEY = "acceptanceCommand";
@@ -63,6 +67,12 @@ public record AcceptanceCommand(String cmd, String cwd, String spec,
         expectExitCode = expectExitCode == null ? DEFAULT_EXPECT_EXIT_CODE : expectExitCode;
     }
 
+    /** 兼容构造：不含显式 {@code verifiesCode}（回落关键词启发式）。 */
+    public AcceptanceCommand(String cmd, String cwd, String spec,
+                             Integer timeoutSeconds, Integer expectExitCode) {
+        this(cmd, cwd, spec, timeoutSeconds, expectExitCode, null);
+    }
+
     /**
      * 这条验收命令是否在验证代码/工作区产物（而不是纯 git / 勘察命令）。
      *
@@ -71,7 +81,9 @@ public record AcceptanceCommand(String cmd, String cwd, String spec,
      * AUTOMATED 命令；若只看「有 acceptanceCommand」就拦，勘察子任务永远交不了。</p>
      *
      * <p>判据取「文件/构建断言」正向信号，且排除以 {@code git } 开头的纯 git 命令；
-     * 这是启发式而非语义判定——真正的语义应由规划侧「本子任务是否改码」字段表达。</p>
+     * 这是启发式而非语义判定——真正的语义由声明方写在 {@link #verifiesCodeDeclared()}，
+     * 本方法只作<b>兜底</b>（`GT-13③`：关键词表补全 `make` / `go test` / `gradle` /
+     * `cargo` / `dotnet` / `pnpm`，此前这些命令被判成「不验码」而绕过了取回等待）。</p>
      */
     public boolean verifiesCode() {
         if (cmd == null || cmd.isBlank()) {
@@ -82,12 +94,26 @@ public record AcceptanceCommand(String cmd, String cwd, String spec,
             return false;
         }
         for (String signal : new String[]{"test -f", "cat ", "cmp ", "grep ", "mvn ", "npm ",
-                "pytest", "javac", "python", "node ", "bash ", "sh -c"}) {
+                "pnpm ", "pytest", "javac", "python", "node ", "bash ", "sh -c",
+                "make ", "go test", "gradle ", "cargo ", "dotnet "}) {
             if (c.contains(signal)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * 生效的「是否验证代码」：显式声明优先，未声明回落 {@link #verifiesCode()} 启发式。
+     *
+     * <p><b>为什么不直接改 {@link #verifiesCode()} 的语义</b>：review 前取回执行者分支
+     * （{@code SubTaskReviewServiceImpl} / {@code McpAgentReportServiceImpl}）用的是
+     * 「这条命令会不会验到代码」这一信号；若声明值可以把它压成 {@code false}，一条被误标的
+     * 代码任务就会跳过取回、让 reviewer 看到基线代码。发布闸门用的是本方法——它需要
+     * 声明方的语义判断。</p>
+     */
+    public boolean effectiveVerifiesCode() {
+        return verifiesCodeDeclared != null ? verifiesCodeDeclared : verifiesCode();
     }
 
     /**
@@ -119,7 +145,8 @@ public record AcceptanceCommand(String cmd, String cwd, String spec,
                 text(map.get("cwd")),
                 text(map.get("spec")),
                 integer(map.get("timeoutSeconds")),
-                integer(map.get("expectExitCode")));
+                integer(map.get("expectExitCode")),
+                bool(map.get("verifiesCode")));
     }
 
     /**
@@ -144,6 +171,9 @@ public record AcceptanceCommand(String cmd, String cwd, String spec,
         }
         if (expectExitCode != null && expectExitCode != DEFAULT_EXPECT_EXIT_CODE) {
             out.put("expectExitCode", expectExitCode);
+        }
+        if (verifiesCodeDeclared != null) {
+            out.put("verifiesCode", verifiesCodeDeclared);
         }
         return out;
     }
@@ -177,6 +207,23 @@ public record AcceptanceCommand(String cmd, String cwd, String spec,
                 return Integer.parseInt(str.trim());
             } catch (NumberFormatException ignored) {
                 return null;
+            }
+        }
+        return null;
+    }
+
+    /** 只取布尔（兼容 {@code "true"} / {@code "false"} 字符串；其余脏值 ⇒ {@code null} 走启发式兜底）。 */
+    private static Boolean bool(Object value) {
+        if (value instanceof Boolean b) {
+            return b;
+        }
+        if (value instanceof String str) {
+            String trimmed = str.trim();
+            if ("true".equalsIgnoreCase(trimmed)) {
+                return Boolean.TRUE;
+            }
+            if ("false".equalsIgnoreCase(trimmed)) {
+                return Boolean.FALSE;
             }
         }
         return null;

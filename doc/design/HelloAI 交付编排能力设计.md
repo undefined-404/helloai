@@ -1,11 +1,11 @@
 # HelloAI 交付编排能力设计
 
-> **Status**: `Planned`
+> **Status**: `Partial`
 > **Scope**：
 > - **含**：项目级计划层（Plan 双表示 + 滚动式规划 + 版本化）、执行通道统一（`CodingAgentProvider`，首接外部 Agent）、代码工作区与 Git 权限分级、可执行验收机、并行冲突判据、约束上下文注入（Context Bundle）、成本预算内建。**首个垂直场景 = 代码开发**。
 > - **不含**：自建代码编辑 / 终端执行内核与代码索引 RAG；Temporal 等工作流引擎；Document / PPT / Video / 3D 等其它产物类型的验收器实现（只立 `ArtifactVerifier` 形态）；物理设备（3D 打印）控制；多 Agent 并行合并队列（留待单 worker 闭环稳定后）。
 > **差距锚点**: `G-027`
-> **最后更新**: 2026-11-04
+> **最后更新**: 2026-12-13
 >
 > 本文是**设计**（怎么建）。实施顺序与批次另立 `plan/`。来源：用户设想（2026-11-04，跨终端多 Agent 协作交付）+ 外部分析稿经逐项裁定后收敛，裁定明细见 §6。
 
@@ -47,6 +47,8 @@
 ---
 
 # 2. 现状实测（决定设计形态的事实）
+
+> **口径订正（2026-12-13）**：§2.2 三项「硬缺口」按 2026-11-04 实测记录，其中两项已由 `GT-x` 关闭——①「平台进程碰不到宿主仓库」→ git 写入由**进程内 JGit** 承担（仍不调宿主 `git` 命令，边界未破），全仓 `ProcessBuilder` 仍只有 `PgDumpRunner`；②「代码类验收无可执行判据」→ `AcceptanceVerifier` 已按命令退出码判定（`G-065` 记其强度缺陷）。「无计划实体」仍未关（`G-066` 记项目/工作区模型缺位）。原表保留为设计当时的实测口径。
 
 ## 2.1 已有地基（[实测]）
 
@@ -125,18 +127,20 @@ interface CodingAgentProvider {
 
 **依据**：本平台差异化在「编排 + 验收 + 留痕」，不在「当 IDE」；全仓唯一 `ProcessBuilder` 是备份专用（§2.2），平台进程不执行宿主任意命令的边界不破。
 
-## 3.5 D5 Git 权限分级 + worktree 隔离
+## 3.5 D5 Git 权限分级 + 独立 clone 隔离
 
 | 操作 | 权限 |
 |---|---|
 | clone / fetch | 允许（经 Git Gateway，短期最小权限凭证） |
-| 创建任务分支 | **平台代为执行**（`task/<subTaskId>`） |
-| 写工作区 | 只允许自己的 worktree |
-| 本地 commit | 允许 |
+| 创建任务分支 | **平台代为执行**（任务分支 `helloai/t{taskId}`；执行者分支 `helloai/t{taskId}-s{subTaskId}-a{n}`） |
+| 写工作区 | 只允许自己的独立 clone |
+| 本地 commit | 允许（内部 LLM 由平台代提交，`GT-4`） |
 | push 任务分支 | 可配置（默认允许，凭证回收即失效） |
 | push `develop` / `main`、force-push、删他人分支 | **禁止** |
 
-**形态**：`git worktree` 每子任务一个独立工作目录（共享对象库）；凭证不进 Agent 环境变量，走凭证管理服务短期下发。**并行前置条件 = 契约先行**：跨任务共享的接口（API 路径 / 请求响应 / 错误码）在并行前定稿，否则 Git 不冲突也可能语义不兼容。
+**形态**：每执行者一份**独立 clone**（`{root}/task-{T}/exec/s{S}/repo`，平台仓为 `{root}/task-{T}/repo`），隔离靠「各自一套 ref 与工作区」而非共享对象库；凭证不进 Agent 环境变量，走凭证管理服务短期下发。**并行前置条件 = 契约先行**：跨任务共享的接口（API 路径 / 请求响应 / 错误码）在并行前定稿，否则 Git 不冲突也可能语义不兼容。
+
+**为什么不是 `git worktree`（2026-11-24 实测，原方案已否决）**：JGit 7.8.1 发行 jar 无 `WorktreeAddCommand` / `WorktreeListCommand`，整个 jar 无 `worktrees/` 管理目录字符串，`BaseRepositoryBuilder` 也不解析 `commondir` ⇒ linked worktree 的 `.git` 文件指向 `.git/worktrees/<name>` 后无法回溯主仓 objects/refs。绕法只有「宿主进程调 `git` CLI」或「libgit2 JNI」，前者引入部署前置（与「平台进程不执行宿主任意命令」的边界冲突），后者引入 native 分发。**独立 clone 在隔离语义上等价**（写隔离、分支不互抢 checkout），代价是磁盘 O(repo×agent)，任务内 2~5 个 agent 量级可接受。详见 `research/HelloAI git 能力集成与外部代码任务调研（2026-11-24）.md` §7.2。
 
 ## 3.6 D6 并行冲突判据 = touchedPaths 交集
 
@@ -164,7 +168,7 @@ L5 运行时硬策略（命令白名单 / 沙箱策略 / Git 权限）
 |---|---|---|
 | Prompt 文本 | 低（fail-open，判据 9） | 提示词规则段 |
 | 文档 | 中 | `doc/` 体系 |
-| 工具限制 | 较高 | worktree 只写、命令白名单 |
+| 工具限制 | 较高 | 每执行者独立 clone 只写、命令白名单 |
 | 自动化验证 | 高 | `check-arch-freeze.sh` / `ci-gate.sh` |
 | Git / CI 门禁 | 高 | 分支保护 + 验收机 |
 
@@ -181,6 +185,14 @@ L5 运行时硬策略（命令白名单 / 沙箱策略 / Git 权限）
 1. `baseCommitSha` 之后的变更触及当前 Phase 的 `touchedPaths`；
 2. 用户修改 Plan Document（版本 +1）；
 3. Phase 验收失败的根因是「计划假设不成立」而非「执行质量」。
+
+## 3.10 D10 项目级工作区与 Git 交付闭环（2026-12-13 确认）
+
+**决策**：把「同一云端项目的代码在本机只留一份」上移为架构前提——`project` / `workspace`（`UNIQUE(project_id, base_branch)`）/ 串行租约 / 候选集成 / 独立交付状态五件套。仓库归属从 `task` 移到 `workspace`，`GitWorkspaceLocator` 内部改解析使既有 20 处调用点零改动（实测 `.repoDir` 13 + `.execRepoDir` 7；原写 80 处为估值）。
+
+**依据**：现状每个任务各 clone 一份整仓（`{root}/task-{T}/repo` + `exec/s{S}/repo`），同项目多任务并行违反「顺序执行」业务前提（`G-066`）；且 `onSubTaskApproved` 是「先 merge 后 verify」，验收失败也已在任务分支留痕、verify 跑的是工作区当前内容而非待发 commit（`G-065`）。
+
+**详述不在此处**：数据模型、候选集成流水、面板四区、可借鉴源码裁定、六个决策点（`D1`~`D6`）全部在 `design/HelloAI 项目级工作区与 Git 交付闭环方案确认书（2026-12-13）.md`（`Status: Planned`）。实施批次 `GT-13`（闸门正确性）见 `plan/HelloAI git 能力集成实施计划（2026-11-24）.md` §3；`GT-14`（工作区与串行）起见 `plan/HelloAI 项目级工作区与串行交付实施计划（2026-12-13）.md` §3。
 
 ---
 
@@ -238,7 +250,7 @@ L5 运行时硬策略（命令白名单 / 沙箱策略 / Git 权限）
 | # | 问题 | 验证方式 |
 |---|---|---|
 | V1 | 外部 Coding Agent 能否以「任务包下发 + 结果回传」方式无头运行（Trae / Claude Code CLI / Aider 各自的 headless 能力） | 各取一家实测一轮 |
-| V2 | `git worktree` + 平台代建分支 + 短期凭证下发的最小闭环 | 本机两个 worktree 并行实验 |
+| V2 | 独立 clone + 平台代建分支 + 短期凭证下发的最小闭环（原为「`git worktree` 两 worktree 并行实验」，worktree 方案已否决，见 §3.5） | **已验证**（2026-11-30 / 12-01 真机：建分支 → 执行 → 代提交 → 取回 → 合并 → 发布全链） |
 | V3 | 验收机容器形态（镜像带 JDK17 + Maven 缓存预热）能否在可接受时长内完成一次 `ci-gate` 级验证 | 容器实测计时 |
 | V4 | `touchedPaths` 由 planner 产出的可用率（LLM 能否稳定给出路径集合） | 真实需求样本测试 |
 | V5 | 接续语义：worker 中断后，事件流 + worktree 快照能否支撑另一 worker 接手 | kill 实验 |

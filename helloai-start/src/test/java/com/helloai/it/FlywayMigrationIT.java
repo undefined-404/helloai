@@ -102,6 +102,32 @@ class FlywayMigrationIT extends AbstractItTestBase {
         assertTrue(subStatusCheck.contains("AWAITING_DERIVED")
                         && subStatusCheck.contains("RESTRUCTURING"),
                 "最终 CHECK 必须包含派生/重构两态");
+
+        // V167（GT-14）：项目级工作区三表 + 会话/任务挂接列
+        assertTrue(tableExists("project"), "V167: project 表应存在");
+        assertTrue(tableExists("workspace"), "V167: workspace 表应存在");
+        assertTrue(tableExists("workspace_lease"), "V167: workspace_lease 表应存在");
+        assertTrue(columnExists("requirement_conversation", "workspace_id"),
+                "V167: requirement_conversation.workspace_id 应存在");
+        assertTrue(columnExists("task", "workspace_id"), "V167: task.workspace_id 应存在");
+        assertTrue(indexHasPredicate("uk_workspace_project_branch", "deleted = 0"),
+                "V167: workspace 唯一索引必须是 WHERE deleted = 0 的部分索引");
+        assertTrue(indexHasPredicate("uk_workspace_lease_active", "deleted = 0"),
+                "V167: 有效租约唯一索引必须是部分索引（否则释放后无法再取租约）");
+
+        // V168（GT-14-C 收口，原 V169 复核改置）：task.status 的 CHECK 必须接受 QUEUED —— 缺它则排队写入 23514
+        String taskStatusCheck = jdbcTemplate.queryForObject(
+                "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'chk_task_status'",
+                String.class);
+        assertNotNull(taskStatusCheck, "chk_task_status 必须存在");
+        assertTrue(taskStatusCheck.contains("QUEUED"),
+                "V168: chk_task_status 必须包含 QUEUED（否则串行队列在库里不可达）");
+    }
+
+    private boolean indexHasPredicate(String indexName, String predicate) {
+        return jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND indexname = ? AND indexdef LIKE ?",
+                Integer.class, indexName, "%" + predicate + "%") == 1;
     }
 
     @Test

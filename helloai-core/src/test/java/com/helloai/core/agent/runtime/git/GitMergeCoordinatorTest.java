@@ -464,6 +464,108 @@ class GitMergeCoordinatorTest {
         }
     }
 
+    @Nested
+    @DisplayName("GT-13②④：sha 记录、祖先判断与回退")
+    class DeliverySha {
+
+        @Test
+        @DisplayName("合并结论带出 sourceSha（审核对象）与 preMergeSha（回退目标）")
+        void resultCarriesBothShas() throws Exception {
+            String base = defaultBranch();
+            commitOnBranch("helloai/t1", base, "task.txt", "t\n", "task base");
+            String preMerge = headOf(repoDir, "helloai/t1");
+            String execSha = commitOnBranch("helloai/t1-s11-a1", base, "exec.txt", "e\n", "exec work");
+
+            GitMergeCoordinator.Result result =
+                    coordinator.mergeExecutorIntoTask(repoDir, "helloai/t1-s11-a1", "helloai/t1", 1L);
+
+            assertThat(result.ok()).as("失败原因: %s", result.message()).isTrue();
+            assertThat(result.sourceSha()).isEqualTo(execSha);
+            assertThat(result.preMergeSha()).isEqualTo(preMerge);
+            assertThat(result.mergedSha()).isNotEqualTo(preMerge);
+        }
+
+        @Test
+        @DisplayName("★首次建任务分支时 preMergeSha 为空（没有可回退的基线，不许伪造成 baseSha）")
+        void firstMergeHasNoPreMergeSha() throws Exception {
+            commitOnBranch("helloai/t1-s11-a1", defaultBranch(), "a.txt", "a\n", "s11 work");
+
+            GitMergeCoordinator.Result result =
+                    coordinator.mergeExecutorIntoTask(repoDir, "helloai/t1-s11-a1", "helloai/t1", 1L);
+
+            assertThat(result.ok()).isTrue();
+            assertThat(result.preMergeSha()).isNull();
+            assertThat(result.sourceSha()).isNotNull();
+        }
+
+        @Test
+        @DisplayName("合并后 reviewedSha 是 tip 的祖先；无关分支的提交不是")
+        void ancestryIsCheckedAgainstTip() throws Exception {
+            String base = defaultBranch();
+            commitOnBranch("helloai/t1", base, "task.txt", "t\n", "task base");
+            String execSha = commitOnBranch("helloai/t1-s11-a1", base, "exec.txt", "e\n", "exec work");
+            String unrelated = commitOnBranch("helloai/t1-s99-a1", base, "other.txt", "o\n", "other");
+
+            GitMergeCoordinator.Result result =
+                    coordinator.mergeExecutorIntoTask(repoDir, "helloai/t1-s11-a1", "helloai/t1", 1L);
+            String tip = headOf(repoDir, "helloai/t1");
+
+            assertThat(coordinator.isAncestor(repoDir, execSha, tip)).isTrue();
+            assertThat(coordinator.isAncestor(repoDir, unrelated, tip)).isFalse();
+            assertThat(coordinator.isAncestor(repoDir, execSha, null))
+                    .as("缺 sha 一律非祖先（fail-close）").isFalse();
+        }
+
+        @Test
+        @DisplayName("★验收失败回退：ref 与工作区一起回到 preMergeSha，执行者分支保留")
+        void rollbackResetsRefAndWorktree() throws Exception {
+            String base = defaultBranch();
+            commitOnBranch("helloai/t1", base, "task.txt", "t\n", "task base");
+            commitOnBranch("helloai/t1-s11-a1", base, "exec.txt", "e\n", "exec work");
+            // 平台工作区停在任务分支上（真机常态）⇒ 回退必须走 HARD reset
+            try (Git git = Git.open(repoDir.toFile())) {
+                git.checkout().setName("helloai/t1").call();
+            }
+            String preMerge = headOf(repoDir, "helloai/t1");
+            String execSha = headOf(repoDir, "helloai/t1-s11-a1");
+
+            GitMergeCoordinator.Result merged =
+                    coordinator.mergeExecutorIntoTask(repoDir, "helloai/t1-s11-a1", "helloai/t1", 1L);
+            assertThat(merged.ok()).isTrue();
+            assertThat(Files.exists(repoDir.resolve("exec.txt"))).isTrue();
+
+            GitMergeCoordinator.RollbackResult rollback =
+                    coordinator.rollbackTaskBranch(repoDir, "helloai/t1", merged.preMergeSha());
+
+            assertThat(rollback.ok()).as(rollback.message()).isTrue();
+            assertThat(headOf(repoDir, "helloai/t1")).isEqualTo(preMerge);
+            try (Git git = Git.open(repoDir.toFile())) {
+                assertThat(git.status().call().isClean())
+                        .as("只回退 ref 会留下脏工作树，HARD reset 必须生效").isTrue();
+            }
+            assertThat(Files.exists(repoDir.resolve("exec.txt")))
+                    .as("回退后工作区不该残留合并进来的文件").isFalse();
+            assertThat(headOf(repoDir, "helloai/t1-s11-a1"))
+                    .as("执行者分支是失败证据，不许删 / 不许 reset").isEqualTo(execSha);
+        }
+
+        @Test
+        @DisplayName("无基线 / 非任务分支 ⇒ 回退明确失败，不静默")
+        void rollbackWithoutBaselineIsReported() throws Exception {
+            commitOnBranch("helloai/t1-s11-a1", defaultBranch(), "a.txt", "a\n", "s11 work");
+
+            GitMergeCoordinator.RollbackResult noBaseline =
+                    coordinator.rollbackTaskBranch(repoDir, "helloai/t1", null);
+            GitMergeCoordinator.RollbackResult wrongBranch =
+                    coordinator.rollbackTaskBranch(repoDir, "master", "HEAD");
+
+            assertThat(noBaseline.ok()).isFalse();
+            assertThat(noBaseline.message()).contains("无回退基线");
+            assertThat(wrongBranch.ok()).isFalse();
+            assertThat(wrongBranch.message()).contains("不是任务分支");
+        }
+    }
+
     /** 某分支在给定仓库里的 tip（用于断言搬运前后 sha 一致）。 */
     private static String headOf(Path dir, String ref) throws Exception {
         try (Git git = Git.open(dir.toFile())) {

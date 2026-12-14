@@ -5,6 +5,8 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.helloai.api.dto.PageResult;
 import com.helloai.api.dto.subtask.DraftUpdateRequest;
 import com.helloai.api.dto.task.CreateTaskRequest;
+import com.helloai.api.dto.task.ReleaseWorkspaceLeaseRequest;
+import com.helloai.api.dto.task.TaskQueuePositionResponse;
 import com.helloai.api.dto.task.TaskFinalReportResponse;
 import com.helloai.api.dto.task.TaskMemberView;
 import com.helloai.api.dto.task.TaskRelatedCounts;
@@ -27,6 +29,7 @@ import com.helloai.core.task.service.TaskDeliverableService;
 import com.helloai.core.task.service.TaskFinalReportService;
 import com.helloai.core.task.service.TaskIterationService;
 import com.helloai.core.task.service.TaskService;
+import com.helloai.core.task.service.TaskWorkspaceQueueService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -58,6 +61,8 @@ public class TaskController {
     private final TaskDeliverableService taskDeliverableService;
     private final TaskFinalReportService taskFinalReportService;
     private final TaskIterationService taskIterationService;
+    /** `GT-14-C`：工作区执行队列（排队位置 / 人工释放）。 */
+    private final TaskWorkspaceQueueService taskWorkspaceQueueService;
 
     @SaCheckPermission("task:add")
     @PostMapping
@@ -165,6 +170,35 @@ public class TaskController {
         Task task = taskService.updateStatus(id, TaskStatus.valueOf(req.getStatus()));
         if (task == null) return R.fail("任务不存在");
         return R.ok(task);
+    }
+
+    /**
+     * `GT-14-C`：任务在工作区执行队列中的位置（现算，不落列）。
+     *
+     * <p>按 API 字段断言即可验证串行口径：同 workspace 内第二个任务应返回
+     * {@code queuePosition=2 / queueTotal=2}（第一单 IN_PROGRESS 占队头）。</p>
+     */
+    @GetMapping("/queuePosition/{id}")
+    public R<TaskQueuePositionResponse> queuePosition(@PathVariable("id") Long id) {
+        TaskWorkspaceQueueService.QueuePosition position = taskWorkspaceQueueService.queuePosition(id);
+        TaskQueuePositionResponse resp = new TaskQueuePositionResponse();
+        resp.setTaskId(position.taskId());
+        resp.setStatus(position.status());
+        resp.setWorkspaceId(position.workspaceId());
+        resp.setQueuePosition(position.position());
+        resp.setQueueTotal(position.total());
+        return R.ok(resp);
+    }
+
+    /**
+     * `GT-14-C`：人工强制释放工作区租约（D2 唯一让位口，{@code release_reason} 必填）。
+     */
+    @SaCheckPermission("task:edit")
+    @PostMapping("/workspaceLease/releaseById/{id}")
+    public R<Void> releaseWorkspaceLease(@PathVariable("id") Long id,
+                                         @Valid @RequestBody ReleaseWorkspaceLeaseRequest req) {
+        taskWorkspaceQueueService.releaseManually(id, req.getReleaseReason());
+        return R.ok();
     }
 
     @SaCheckPermission("task:edit")

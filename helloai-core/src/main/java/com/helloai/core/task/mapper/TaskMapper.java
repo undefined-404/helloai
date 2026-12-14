@@ -178,13 +178,45 @@ public interface TaskMapper extends BaseMapper<Task> {
      * 已完成（{@code DONE}）/ 已取消（{@code CANCELLED}）的任务留着意图就是永久待办，
      * job 会每轮把它们捞出来、每轮失败一次。</p>
      *
+     * <p><b>{@code QUEUED} 必须在内</b>：确认草案时（{@code PlannerAnalysisServiceImpl#finishConfirm}
+     * 调 {@code recordIntent}）意图已落库、早于派发，排队任务的意图同样要物化；否则接续后首派
+     * 必然因分支未就绪被拒（{@code git_dispatch_not_ready} / {@code REMOTE_BRANCH_NOT_READY}），
+     * 要多等一轮 30s 的 {@code GitRemoteBranchPrepareTask} 才补上。</p>
+     *
      * @param limit 单轮最多返回条数
      */
     @Select("SELECT t.id FROM task t "
             + "WHERE t.deleted = 0 "
-            + "AND t.status IN ('IN_PROGRESS', 'AWAITING_PLAN_CONFIRM', 'PLANNING') "
+            + "AND t.status IN ('IN_PROGRESS', 'AWAITING_PLAN_CONFIRM', 'PLANNING', 'QUEUED') "
             + "AND NULLIF(btrim(COALESCE(t.context ->> 'gitRemoteBranchIntent', '')), '') IS NOT NULL "
             + "AND NULLIF(btrim(COALESCE(t.context ->> 'gitRemoteBranchSha', '')), '') IS NULL "
             + "ORDER BY t.update_time ASC LIMIT #{limit}")
     List<Long> selectTasksPendingRemoteBranch(@Param("limit") int limit);
+
+    /**
+     * 同工作区执行队列（`GT-14-C`）：{@code QUEUED} + {@code IN_PROGRESS}，按创建时间升序。
+     *
+     * <p><b>为什么把 {@code IN_PROGRESS} 也纳入</b>：排队位置的语义是「前面还有几条要跑」，
+     * 持有租约的在跑任务就是队列头；只数 {@code QUEUED} 会让第二个任务的位置显示 1/1，
+     * 与用户看到的「有一单在跑、我排第二」不符。</p>
+     *
+     * <p>只选轻量列（不选 {@code context} / 报告大字段），避免注解式查询绕开 typeHandler 映射。</p>
+     */
+    @Select("SELECT t.id, t.status, t.workspace_id, t.create_time, t.update_time FROM task t "
+            + "WHERE t.workspace_id = #{workspaceId} AND t.deleted = 0 "
+            + "AND t.status IN ('QUEUED', 'IN_PROGRESS') "
+            + "ORDER BY t.create_time ASC, t.id ASC")
+    List<Task> selectWorkspaceQueue(@Param("workspaceId") Long workspaceId);
+
+    /** 同工作区队头（`GT-14-C` 接续）：最早的 {@code QUEUED} 任务。 */
+    @Select("SELECT t.id, t.status, t.workspace_id, t.create_time, t.update_time FROM task t "
+            + "WHERE t.workspace_id = #{workspaceId} AND t.deleted = 0 AND t.status = 'QUEUED' "
+            + "ORDER BY t.create_time ASC, t.id ASC LIMIT 1")
+    Task selectEarliestQueued(@Param("workspaceId") Long workspaceId);
+
+    /** 有排队任务的 workspace 列表（巡检接续扫描入口）。 */
+    @Select("SELECT DISTINCT t.workspace_id FROM task t "
+            + "WHERE t.deleted = 0 AND t.status = 'QUEUED' AND t.workspace_id IS NOT NULL "
+            + "ORDER BY t.workspace_id ASC LIMIT #{limit}")
+    List<Long> selectQueuedWorkspaceIds(@Param("limit") int limit);
 }

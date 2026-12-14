@@ -120,6 +120,31 @@ public class GitCredentialBindingService {
                 && find(GitCredentialBinding.SCOPE_CONVERSATION, conversationId, url) != null;
     }
 
+    /**
+     * 取命中的绑定行 id（`GT-14`：`project.credential_binding_id` 的唯一来源）。
+     *
+     * <p>优先级与 {@link #resolve} 一致：会话绑定 → 用户默认；但只返回 id，不解密明文。
+     * 未命中返回 {@code null}——调用方据此 fail-close（项目级工作区不建半套 project）。</p>
+     *
+     * @param repoUrl 原始写法（trim 后精确匹配绑定表；绑定表不做归一化，调用方可再传归一化结果重试）
+     */
+    public Long findBindingId(Long conversationId, Long ownerId, String repoUrl) {
+        String url = normalize(repoUrl);
+        if (url == null) {
+            return null;
+        }
+        GitCredentialBinding bound = conversationId == null ? null
+                : find(GitCredentialBinding.SCOPE_CONVERSATION, conversationId, url);
+        if (bound != null) {
+            return bound.getId();
+        }
+        GitCredentialBinding userDefault = find(GitCredentialBinding.SCOPE_USER, 0L, url);
+        if (userDefault != null && ownerId != null && Objects.equals(userDefault.getOwnerId(), ownerId)) {
+            return userDefault.getId();
+        }
+        return null;
+    }
+
     /** 解除会话绑定（不动用户默认）。 */
     public void unbindConversation(Long conversationId, String repoUrl) {
         String url = normalize(repoUrl);

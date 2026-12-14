@@ -380,9 +380,9 @@ public class GitDispatchPreparer {
      *       句柄<b>不挂卷</b>（`GT-2` 前置 A 已定：一次性没有稳定归属，挂宿主目录等于让所有一次性
      *       任务共用同一份）⇒ 沙箱内根本没有 {@code /workspace/repo}，执行器的写落在容器内层。</li>
      *   <li><b>{@code scope=subtask}</b>（回滚模式）：目录变成 {@code subtask-{sid}}，而仓库克隆在
-     *       {@code task-{tid}/repo}（<b>仓库按任务克隆、跨子任务共享</b>）⇒ 执行器改的是
-     *       {@code subtask-*} 那份，平台审计读的是 {@code task-*} 那份，结论是<b>「无改动」</b>
-     *       ——看起来完全像 agent 没干活。</li>
+     *       任务级目录（{@code workspace-{W}/repo}；存量任务为 {@code task-{T}/repo}，<b>仓库按任务
+     *       克隆、跨子任务共享</b>）⇒ 执行器改的是 {@code subtask-*} 那份，平台审计读的是任务级
+     *       那份，结论是<b>「无改动」</b>——看起来完全像 agent 没干活。</li>
      * </ul>
      * <p>共同点：派发成功、执行成功、审计说没改。<b>没有任何一处报错</b>，排查会先怀疑 agent。</p>
      *
@@ -403,8 +403,9 @@ public class GitDispatchPreparer {
         if (!sandboxProperties.isVolumeEnabled()) {
             return Optional.of(Result.of(Status.ENV_UNSUPPORTED,
                     "沙箱未启用工作区卷（helloai.sandbox.opensandbox.volume-enabled=false）⇒ "
-                            + "沙箱内不挂 /workspace，而仓库由平台 JGit 克隆在宿主 "
-                            + "task-" + taskId + "/repo、只经该卷可见 ⇒ 执行器看不到仓库，"
+                            + "沙箱内不挂 /workspace，而仓库由平台 JGit 克隆在宿主任务级目录"
+                            + "（workspace-{W}/repo，存量任务为 task-" + taskId + "/repo）"
+                            + "、只经该卷可见 ⇒ 执行器看不到仓库，"
                             + "审计读的是没人碰过的那份（结论会是「无改动」而不报错）。"
                             + "本任务已声明仓库地址（context.repoUrl），不能在该配置下派发："
                             + "请开启 volume-enabled 并配好 workspace-root，或去掉仓库声明改走非 git 任务。"));
@@ -415,14 +416,16 @@ public class GitDispatchPreparer {
             return Optional.of(Result.of(Status.ENV_UNSUPPORTED,
                     "沙箱已启用工作区卷但未配置任何卷源"
                             + "（helloai.sandbox.opensandbox.volume.workspace-root / host-path / pvc / ossfs 全空）"
-                            + "⇒ 实际仍不挂卷，仓库在宿主 task-" + taskId + "/repo 而沙箱内看不到。"
+                            + "⇒ 实际仍不挂卷，仓库在宿主任务级目录（workspace-{W}/repo，"
+                            + "存量任务为 task-" + taskId + "/repo）而沙箱内看不到。"
                             + "请至少配置 workspace-root（推荐，按任务隔离），或去掉仓库声明改走非 git 任务。"));
         }
         if (!sandboxProperties.isReuseEnabled()) {
             return Optional.of(Result.of(Status.ENV_UNSUPPORTED,
                     "沙箱复用已关闭（helloai.sandbox.opensandbox.reuse-enabled=false）⇒ 执行走一次性"
-                            + "句柄且不挂卷，工作区在 oneshot-" + subTaskId + "、仓库在 task-" + taskId
-                            + "/repo，沙箱内看不到 /workspace/repo。本任务已声明仓库地址"
+                            + "句柄且不挂卷，工作区在 oneshot-" + subTaskId + "、仓库在任务级目录"
+                            + "（workspace-{W}/repo，存量任务为 task-" + taskId
+                            + "/repo），沙箱内看不到 /workspace/repo。本任务已声明仓库地址"
                             + "（context.repoUrl），不能在该配置下派发：请开启复用，或去掉仓库声明"
                             + "改走非 git 任务。"));
         }
@@ -430,8 +433,9 @@ public class GitDispatchPreparer {
         if (scope != null && "subtask".equalsIgnoreCase(scope.trim())) {
             return Optional.of(Result.of(Status.ENV_UNSUPPORTED,
                     "沙箱作用域为 subtask 回滚模式（helloai.sandbox.opensandbox.scope=subtask）⇒ "
-                            + "工作区在 subtask-" + subTaskId + "，而仓库按任务克隆在 task-" + taskId
-                            + "/repo ⇒ 沙箱内看不到仓库，且审计读到的是执行器没碰过的目录"
+                            + "工作区在 subtask-" + subTaskId + "，而仓库按任务克隆在任务级目录"
+                            + "（workspace-{W}/repo，存量任务为 task-" + taskId
+                            + "/repo）⇒ 沙箱内看不到仓库，且审计读到的是执行器没碰过的目录"
                             + "（会报「无改动」而不报错）。git 任务要求任务级工作区：请把 scope 设回 task。"));
         }
         return Optional.empty();

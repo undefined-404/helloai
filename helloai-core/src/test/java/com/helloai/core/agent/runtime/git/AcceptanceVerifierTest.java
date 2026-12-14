@@ -1,6 +1,7 @@
 package com.helloai.core.agent.runtime.git;
 
 import com.helloai.common.config.OpenSandboxProperties;
+import com.helloai.common.constant.AcceptanceKind;
 import com.helloai.common.util.AcceptanceCommand;
 import com.helloai.core.agent.runtime.sandbox.ExecuteResponse;
 import com.helloai.core.agent.runtime.sandbox.SandboxExecutionService;
@@ -27,6 +28,8 @@ class AcceptanceVerifierTest {
 
     private static final Long TASK_ID = 9001L;
     private static final Long SUB_TASK_ID = 9002L;
+    /** 验收宣称对应的提交（`GT-13②`）；断言它原样回传到 {@code Result.verifiedSha}。 */
+    private static final String EXPECTED_SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
 
     private OpenSandboxProperties properties;
     private StubSandbox sandbox;
@@ -44,6 +47,15 @@ class AcceptanceVerifierTest {
 
     private AcceptanceVerifier verifier() {
         return new AcceptanceVerifier(sandbox, properties);
+    }
+
+    /** 默认按代码档（AUTOMATED）验，覆盖绝大多数用例。 */
+    private AcceptanceVerifier.Result verify(AcceptanceCommand command) {
+        return verify(command, AcceptanceKind.AUTOMATED);
+    }
+
+    private AcceptanceVerifier.Result verify(AcceptanceCommand command, AcceptanceKind kind) {
+        return verifier().verify(TASK_ID, SUB_TASK_ID, command, kind, EXPECTED_SHA);
     }
 
     @Nested
@@ -64,6 +76,33 @@ class AcceptanceVerifierTest {
         void pureGitCommandIsNotCodeVerification() {
             AcceptanceCommand cmd = new AcceptanceCommand("git rev-parse HEAD", null, null, null, null);
             assertThat(cmd.verifiesCode()).isFalse();
+        }
+
+        @Test
+        @DisplayName("★make / go test / gradle / cargo / dotnet 均视为验码（GT-13③ 关键词补全）")
+        void buildToolSignalsAreCodeVerification() {
+            for (String command : new String[]{"make test", "go test ./...", "gradle build",
+                    "cargo test", "dotnet test", "pnpm test"}) {
+                assertThat(new AcceptanceCommand(command, null, null, null, null).verifiesCode())
+                        .as(command).isTrue();
+            }
+        }
+
+        @Test
+        @DisplayName("★显式 verifiesCode=false 压过启发式（勘察命令不被当成验码）")
+        void declaredFalseOverridesHeuristic() {
+            AcceptanceCommand cmd = new AcceptanceCommand(
+                    "npm run lint", null, null, null, null, false);
+            // 启发式仍认为是验码（review 前取回等调用方依赖它）；发布闸门用 effective 值
+            assertThat(cmd.verifiesCode()).isTrue();
+            assertThat(cmd.effectiveVerifiesCode()).isFalse();
+        }
+
+        @Test
+        @DisplayName("未声明 verifiesCode ⇒ effective 回落启发式")
+        void undeclaredVerifiesCodeFallsBackToHeuristic() {
+            AcceptanceCommand cmd = new AcceptanceCommand("cat README.md", null, null, null, null);
+            assertThat(cmd.effectiveVerifiesCode()).isEqualTo(cmd.verifiesCode());
         }
     }
 
@@ -146,6 +185,23 @@ class AcceptanceVerifierTest {
         }
 
         @Test
+        @DisplayName("★verifiesCode 解析：布尔 / 字符串两种形态；toMap 只写声明值")
+        void parsesVerifiesCode() {
+            assertThat(AcceptanceCommand.parse(Map.of("cmd", "ls", "verifiesCode", false))
+                    .verifiesCodeDeclared()).isFalse();
+            assertThat(AcceptanceCommand.parse(Map.of("cmd", "ls", "verifiesCode", "false"))
+                    .verifiesCodeDeclared()).isFalse();
+            assertThat(AcceptanceCommand.parse(Map.of("cmd", "ls"))
+                    .verifiesCodeDeclared()).isNull();
+
+            Map<String, Object> out = new AcceptanceCommand("ls", null, null, null, null, false).toMap();
+            assertThat(out).containsEntry("verifiesCode", false);
+            // 未声明时不写键：缺省只有「键缺失」一种表示
+            assertThat(new AcceptanceCommand("ls", null, null, null, null).toMap())
+                    .doesNotContainKey("verifiesCode");
+        }
+
+        @Test
         @DisplayName("matched：非零期望也算命中（保留「命令以 3 退出即通过」的可能）")
         void matchedHonorsExpectation() {
             AcceptanceCommand nonzero = new AcceptanceCommand("x", null, null, null, 3);
@@ -164,11 +220,11 @@ class AcceptanceVerifierTest {
     class ThreeVerdicts {
 
         @Test
-        @DisplayName("未声明 ⇒ NOT_APPLICABLE，可发布，且 exitCode=null（不是 0）")
-        void undeclaredIsNotApplicable() {
-            AcceptanceVerifier.Result r = verifier().verify(TASK_ID, SUB_TASK_ID, null);
+        @DisplayName("文档类未声明 ⇒ NOT_APPLICABLE，闸门放行，且 exitCode=null（不是 0）")
+        void undeclaredDocKindIsNotApplicable() {
+            AcceptanceVerifier.Result r = verify(null, AcceptanceKind.STRUCTURAL);
             assertThat(r.status()).isEqualTo(AcceptanceVerifier.Status.NOT_APPLICABLE);
-            assertThat(r.publishable()).isTrue();
+            assertThat(PublishGate.judge(r, AcceptanceKind.STRUCTURAL, false).publishable()).isTrue();
             assertThat(r.codeFailure()).isFalse();
             // ★null 而不是 0：填 0 会让「没跑」看起来像「跑过了」
             assertThat(r.exitCode()).isNull();
@@ -176,25 +232,39 @@ class AcceptanceVerifierTest {
         }
 
         @Test
+        @DisplayName("★代码类未声明 ⇒ NOT_DECLARED（D4：没写测试不许发），不进 NOT_APPLICABLE")
+        void undeclaredCodeKindIsNotDeclared() {
+            AcceptanceVerifier.Result r = verify(null, AcceptanceKind.AUTOMATED);
+            assertThat(r.status()).isEqualTo(AcceptanceVerifier.Status.NOT_DECLARED);
+            assertThat(PublishGate.judge(r, AcceptanceKind.AUTOMATED, true).publishable()).isFalse();
+            assertThat(r.codeFailure()).isFalse(); // 不是代码不通过 ⇒ 不该消耗返工预算
+            assertThat(r.exitCode()).isNull();
+            assertThat(r.verifiedSha()).isNull(); // 没跑过就不能声称「验过某个 sha」
+            assertThat(sandbox.calls.get()).isZero();
+        }
+
+        @Test
         @DisplayName("退出码符合期望 ⇒ PASSED")
         void exitZeroPasses() {
             sandbox.response = new ExecuteResponse("all good", 0, false);
-            AcceptanceVerifier.Result r = verifier().verify(TASK_ID, SUB_TASK_ID,
+            AcceptanceVerifier.Result r = verify(
                     new AcceptanceCommand("mvn test", null, null, null, null));
             assertThat(r.status()).isEqualTo(AcceptanceVerifier.Status.PASSED);
-            assertThat(r.publishable()).isTrue();
+            assertThat(PublishGate.judge(r, AcceptanceKind.AUTOMATED, true).publishable()).isTrue();
             assertThat(r.exitCode()).isZero();
+            // ★GT-13②：PASSED 必须带上验收时的 sha，发布闸门要拿它和当时的 tip 比对
+            assertThat(r.verifiedSha()).isEqualTo(EXPECTED_SHA);
         }
 
         @Test
         @DisplayName("退出码不符 ⇒ FAILED 且 codeFailure=true（唯一该触发返工的一档）")
         void exitNonZeroFails() {
             sandbox.response = new ExecuteResponse("2 tests failed", 1, false);
-            AcceptanceVerifier.Result r = verifier().verify(TASK_ID, SUB_TASK_ID,
+            AcceptanceVerifier.Result r = verify(
                     new AcceptanceCommand("mvn test", null, null, null, null));
             assertThat(r.status()).isEqualTo(AcceptanceVerifier.Status.FAILED);
             assertThat(r.codeFailure()).isTrue();
-            assertThat(r.publishable()).isFalse();
+            assertThat(PublishGate.judge(r, AcceptanceKind.AUTOMATED, true).publishable()).isFalse();
             assertThat(r.exitCode()).isEqualTo(1);
         }
 
@@ -202,11 +272,11 @@ class AcceptanceVerifierTest {
         @DisplayName("★超时（124）⇒ 环境不可用，不是代码不通过")
         void timeoutIsEnvironmentNotCode() {
             sandbox.response = new ExecuteResponse("", ExecuteResponse.EXIT_CODE_TIMEOUT, false);
-            AcceptanceVerifier.Result r = verifier().verify(TASK_ID, SUB_TASK_ID,
+            AcceptanceVerifier.Result r = verify(
                     new AcceptanceCommand("mvn test", null, null, 30, null));
             assertThat(r.status()).isEqualTo(AcceptanceVerifier.Status.ENVIRONMENT_UNAVAILABLE);
             assertThat(r.codeFailure()).isFalse();
-            assertThat(r.publishable()).isFalse();
+            assertThat(PublishGate.judge(r, AcceptanceKind.AUTOMATED, true).publishable()).isFalse();
             assertThat(r.message()).contains("超时");
         }
 
@@ -214,12 +284,12 @@ class AcceptanceVerifierTest {
         @DisplayName("★通道错误码（-1 / -2）⇒ 环境不可用：命令可能一次都没真正跑起来")
         void channelErrorIsEnvironment() {
             sandbox.response = new ExecuteResponse("boom", ExecuteResponse.EXIT_CODE_ERROR, false);
-            assertThat(verifier().verify(TASK_ID, SUB_TASK_ID, cmd())
+            assertThat(verify(cmd())
                     .status()).isEqualTo(AcceptanceVerifier.Status.ENVIRONMENT_UNAVAILABLE);
 
             sandbox.response = new ExecuteResponse("unsupported",
                     SandboxExecutionService.EXIT_CODE_UNSUPPORTED, false);
-            AcceptanceVerifier.Result unsupported = verifier().verify(TASK_ID, SUB_TASK_ID, cmd());
+            AcceptanceVerifier.Result unsupported = verify(cmd());
             assertThat(unsupported.status()).isEqualTo(AcceptanceVerifier.Status.ENVIRONMENT_UNAVAILABLE);
             assertThat(unsupported.codeFailure()).isFalse();
         }
@@ -227,7 +297,7 @@ class AcceptanceVerifierTest {
         @Test
         @DisplayName("★命令带 git 调用 ⇒ 环境不可用且不跑通道：沙箱镜像无 git，127 不能记成代码不通过")
         void gitInvocationIsEnvironmentAndSkipsChannel() {
-            AcceptanceVerifier.Result r = verifier().verify(TASK_ID, SUB_TASK_ID,
+            AcceptanceVerifier.Result r = verify(
                     new AcceptanceCommand("test -f a.txt && git ls-files --error-unmatch a.txt",
                             null, null, null, null));
             assertThat(r.status()).isEqualTo(AcceptanceVerifier.Status.ENVIRONMENT_UNAVAILABLE);
@@ -241,7 +311,7 @@ class AcceptanceVerifierTest {
         @DisplayName("git 仅作为词片段（digit / gitlab）不算调用，命令照常执行")
         void gitAsWordFragmentRunsNormally() {
             sandbox.response = new ExecuteResponse("ok", 0, false);
-            AcceptanceVerifier.Result r = verifier().verify(TASK_ID, SUB_TASK_ID,
+            AcceptanceVerifier.Result r = verify(
                     new AcceptanceCommand("python -c \"print('digit gitlab')\"", null, null, null, null));
             assertThat(r.status()).isEqualTo(AcceptanceVerifier.Status.PASSED);
             assertThat(sandbox.calls.get()).isEqualTo(1);
@@ -251,7 +321,7 @@ class AcceptanceVerifierTest {
         @DisplayName("★cwd 不存在（125）⇒ 环境不可用，不能与「测试没过」同形")
         void cwdMissingIsEnvironment() {
             sandbox.response = new ExecuteResponse("", AcceptanceVerifier.EXIT_CODE_CWD_MISSING, false);
-            AcceptanceVerifier.Result r = verifier().verify(TASK_ID, SUB_TASK_ID,
+            AcceptanceVerifier.Result r = verify(
                     new AcceptanceCommand("mvn test", "/workspace/nope", null, null, null));
             assertThat(r.status()).isEqualTo(AcceptanceVerifier.Status.ENVIRONMENT_UNAVAILABLE);
             assertThat(r.codeFailure()).isFalse();
@@ -262,7 +332,7 @@ class AcceptanceVerifierTest {
         @DisplayName("沙箱未启用 ⇒ 环境不可用，且一次都不调通道")
         void sandboxDisabledSkipsChannel() {
             properties.setEnabled(false);
-            AcceptanceVerifier.Result r = verifier().verify(TASK_ID, SUB_TASK_ID, cmd());
+            AcceptanceVerifier.Result r = verify(cmd());
             assertThat(r.status()).isEqualTo(AcceptanceVerifier.Status.ENVIRONMENT_UNAVAILABLE);
             assertThat(sandbox.calls.get()).isZero();
         }
@@ -273,7 +343,7 @@ class AcceptanceVerifierTest {
             // 规格解析在通道实现侧（包内的 SandboxSpecMapper）；此处只验证验收机对该码的判读
             sandbox.response = new ExecuteResponse("声明的沙箱规格不存在: kotlin",
                     SandboxExecutionService.EXIT_CODE_SPEC_NOT_FOUND, false);
-            AcceptanceVerifier.Result r = verifier().verify(TASK_ID, SUB_TASK_ID,
+            AcceptanceVerifier.Result r = verify(
                     new AcceptanceCommand("mvn test", null, "kotlin", null, null));
             assertThat(r.status()).isEqualTo(AcceptanceVerifier.Status.ENVIRONMENT_UNAVAILABLE);
             assertThat(r.codeFailure()).isFalse();
@@ -284,7 +354,7 @@ class AcceptanceVerifierTest {
         @DisplayName("声明的规格名被原样交给通道（不在验收机里解释配置）")
         void declaredSpecNameIsPassedThrough() {
             sandbox.response = new ExecuteResponse("ok", 0, false);
-            verifier().verify(TASK_ID, SUB_TASK_ID,
+            verify(
                     new AcceptanceCommand("mvn test", null, "java", null, null));
             assertThat(sandbox.lastSpecName.get()).isEqualTo("java");
         }
@@ -293,7 +363,7 @@ class AcceptanceVerifierTest {
         @DisplayName("通道抛异常 ⇒ 环境不可用，不冒泡（验收机炸掉不该让审核通过变成失败）")
         void channelExceptionIsEnvironment() {
             sandbox.failure = new IllegalStateException("sdk down");
-            AcceptanceVerifier.Result r = verifier().verify(TASK_ID, SUB_TASK_ID, cmd());
+            AcceptanceVerifier.Result r = verify(cmd());
             assertThat(r.status()).isEqualTo(AcceptanceVerifier.Status.ENVIRONMENT_UNAVAILABLE);
             assertThat(r.message()).contains("sdk down");
         }
@@ -309,7 +379,7 @@ class AcceptanceVerifierTest {
         @DisplayName("cwd 用 || exit 125 单独判，不混进普通非零码")
         void cwdFailureHasOwnExitCode() {
             sandbox.response = new ExecuteResponse("", 0, false);
-            verifier().verify(TASK_ID, SUB_TASK_ID,
+            verify(
                     new AcceptanceCommand("mvn test", "/workspace/repo", null, null, null));
             String sent = sandbox.lastCommand.get();
             assertThat(sent).contains("cd '/workspace/repo'");
@@ -323,7 +393,7 @@ class AcceptanceVerifierTest {
         @DisplayName("路径含空格时被引号包住（否则一条命令被拆成两条）")
         void quotesPathWithSpaces() {
             sandbox.response = new ExecuteResponse("", 0, false);
-            verifier().verify(TASK_ID, SUB_TASK_ID,
+            verify(
                     new AcceptanceCommand("ls", "/workspace/my repo", null, null, null));
             assertThat(sandbox.lastCommand.get()).contains("cd '/workspace/my repo'");
         }
@@ -332,7 +402,7 @@ class AcceptanceVerifierTest {
         @DisplayName("按 taskId 走显式身份通道（不传 subTaskId 当 contextId）")
         void usesExplicitTaskIdentity() {
             sandbox.response = new ExecuteResponse("", 0, false);
-            verifier().verify(TASK_ID, SUB_TASK_ID, cmd());
+            verify(cmd());
             assertThat(sandbox.lastTaskId.get()).isEqualTo(TASK_ID);
         }
 
@@ -340,7 +410,7 @@ class AcceptanceVerifierTest {
         @DisplayName("★pipefail 必须由闸门统一前置：管道吞退出码会让验收假通过")
         void alwaysPrefixesPipeFail() {
             sandbox.response = new ExecuteResponse("", 0, false);
-            verifier().verify(TASK_ID, SUB_TASK_ID,
+            verify(
                     new AcceptanceCommand("mvn -B test 2>&1 | tail -5", null, null, null, null));
             String sent = sandbox.lastCommand.get();
             // 断言落在「开头就开 pipefail」：只要它没在 cd 之前的首行，管道就仍会吞码
@@ -354,7 +424,7 @@ class AcceptanceVerifierTest {
         @DisplayName("★不支持 pipefail 的 shell 只留痕不阻断：非零返回不得吃掉后续命令")
         void pipeFailDegradesWithoutBlocking() {
             sandbox.response = new ExecuteResponse("", 0, false);
-            verifier().verify(TASK_ID, SUB_TASK_ID, cmd());
+            verify(cmd());
             String firstLine = sandbox.lastCommand.get().split("\n", 2)[0];
             // 用 `|| echo ... >&2` 而不是 `|| exit`：后者会让 dash 镜像下所有验收变「环境不可用」
             assertThat(firstLine).contains("|| echo");

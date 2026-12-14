@@ -98,6 +98,8 @@ public class TaskDerivationServiceImpl implements TaskDerivationService {
         derived.setDescription(buildDerivedDescription(draft));
         derived.setStatus(TaskStatus.PENDING);
         derived.setOwnerId(parent.getOwnerId());
+        // GT-14：派生任务继承父任务的 workspace（同一仓库基线，不新建）
+        derived.setWorkspaceId(parent.getWorkspaceId());
         derived.setSlaMinutes(parent.getSlaMinutes());
         derived.setPriority(draft.priority() != null ? draft.priority() : parent.getPriority());
         derived.setAgentPolicy(parent.getAgentPolicy());
@@ -189,6 +191,8 @@ public class TaskDerivationServiceImpl implements TaskDerivationService {
         derived.setStatus(draft.status() != null ? draft.status() : TaskStatus.PENDING);
         derived.setContext(inheritExecutionEnv(draft.context(), parentTask.getContext()));
         derived.setOwnerId(draft.ownerId() != null ? draft.ownerId() : parentTask.getOwnerId());
+        // GT-14：草稿显式带了 workspace 用它，否则继承父任务（同一仓库基线）
+        derived.setWorkspaceId(draft.workspaceId() != null ? draft.workspaceId() : parentTask.getWorkspaceId());
         // 继承父任务的执行口径（archetype 只严不宽；SLA / 优先级 / 策略沿用，避免派生任务跑偏）
         derived.setSlaMinutes(parentTask.getSlaMinutes());
         derived.setPriority(parentTask.getPriority());
@@ -244,6 +248,8 @@ public class TaskDerivationServiceImpl implements TaskDerivationService {
         derived.setStatus(draft.status() != null ? draft.status() : TaskStatus.PENDING);
         derived.setContext(inheritExecutionEnv(draft.context(), parent.getContext()));
         derived.setOwnerId(draft.ownerId() != null ? draft.ownerId() : parent.getOwnerId());
+        // GT-14：草稿显式带了 workspace 用它，否则继承父任务（同一仓库基线）
+        derived.setWorkspaceId(draft.workspaceId() != null ? draft.workspaceId() : parent.getWorkspaceId());
         // 执行口径沿用父任务（同 createRestructureTask）：派生任务跑在同一台机器、同一套
         // SLA / 优先级 / 策略下，只严不宽
         derived.setSlaMinutes(parent.getSlaMinutes());

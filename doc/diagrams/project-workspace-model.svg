@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 372" width="680" height="372" role="img" aria-label="项目到工作区到任务的数据模型">
+  <title>project → workspace → conversation / task 的数据模型</title>
+  <desc>项目是远端仓库的声明，工作区是该项目某个基线的本机唯一检出，会话与任务都挂在工作区上，子任务落在工作区内的独立 clone 里。</desc>
+  <defs>
+    <marker id="ar2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M2 1 L8 5 L2 9" fill="none" stroke="#8c959f" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+  <style>
+    .t{font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+    .ent{font-size:11px;font-weight:600;fill:#1f2328}
+    .fld{font-size:9.5px;fill:#57606a}
+    .edge{font-size:9.5px;fill:#1f2328}
+    .rel{stroke:#8c959f;stroke-width:1.2;fill:none;marker-end:url(#ar2)}
+  </style>
+
+  <!-- project -->
+  <g class="t">
+    <rect x="40" y="40" width="168" height="86" rx="8" fill="#ffffff" stroke="#0969da" stroke-width="1"/>
+    <rect x="40" y="40" width="168" height="22" rx="8" fill="#eef5fd" stroke="#0969da" stroke-width="1"/>
+    <text class="ent" x="52" y="56">project</text>
+    <text class="fld" x="52" y="78">id / name</text>
+    <text class="fld" x="52" y="94">repo_url · default_branch</text>
+    <text class="fld" x="52" y="110">credential_binding_id</text>
+  </g>
+  <text class="t edge" x="216" y="86">1</text>
+
+  <!-- workspace -->
+  <g class="t">
+    <rect x="228" y="32" width="212" height="112" rx="8" fill="#ffffff" stroke="#1a7f37" stroke-width="1"/>
+    <rect x="228" y="32" width="212" height="22" rx="8" fill="#eef8f0" stroke="#1a7f37" stroke-width="1"/>
+    <text class="ent" x="240" y="48">workspace</text>
+    <text class="fld" x="240" y="70">id / project_id / base_branch</text>
+    <text class="fld" x="240" y="86">UNIQUE(project_id, base_branch)</text>
+    <text class="fld" x="240" y="102">head_sha · last_fetch_at</text>
+    <text class="fld" x="240" y="118">local_path = {root}/workspace-{W}/repo</text>
+    <text class="fld" x="240" y="134">status: IDLE / BUSY / BLOCKED</text>
+  </g>
+  <text class="t edge" x="448" y="86">N</text>
+
+  <!-- lease -->
+  <g class="t">
+    <rect x="464" y="28" width="176" height="120" rx="8" fill="#fffdf5" stroke="#9a6700" stroke-width="1"/>
+    <rect x="464" y="28" width="176" height="22" rx="8" fill="#fdf6e3" stroke="#9a6700" stroke-width="1"/>
+    <text class="ent" x="476" y="44">workspace_lease</text>
+    <text class="fld" x="476" y="66">workspace_id (唯一行)</text>
+    <text class="fld" x="476" y="82">owner_task_id · owner_agent_id</text>
+    <text class="fld" x="476" y="98">acquired_at / heartbeat_at</text>
+    <text class="fld" x="476" y="114">expire_at (TTL)</text>
+    <text class="fld" x="476" y="130">released_at · release_reason</text>
+  </g>
+  <line class="rel" x1="440" y1="88" x2="462" y2="88"/>
+  <text class="t edge" x="444" y="80">1</text>
+
+  <!-- conversation / task -->
+  <g class="t">
+    <rect x="40" y="176" width="180" height="74" rx="8" fill="#ffffff" stroke="#8c959f" stroke-width="1"/>
+    <text class="ent" x="52" y="196">conversation</text>
+    <text class="fld" x="52" y="216">workspace_id (★新增)</text>
+    <text class="fld" x="52" y="232">→ 会话里选中的项目即 workspace</text>
+
+    <rect x="248" y="176" width="180" height="74" rx="8" fill="#ffffff" stroke="#8c959f" stroke-width="1"/>
+    <text class="ent" x="260" y="196">task</text>
+    <text class="fld" x="260" y="216">workspace_id (★新增)</text>
+    <text class="fld" x="260" y="232">status 增 QUEUED（排队等租约）</text>
+  </g>
+  <line class="rel" x1="228" y1="120" x2="160" y2="174"/>
+  <line class="rel" x1="330" y1="144" x2="330" y2="174"/>
+  <text class="t edge" x="150" y="150">N</text>
+
+  <!-- sub_task -->
+  <g class="t">
+    <rect x="456" y="176" width="184" height="98" rx="8" fill="#ffffff" stroke="#8c959f" stroke-width="1"/>
+    <text class="ent" x="468" y="196">sub_task</text>
+    <text class="fld" x="468" y="214">gitDispatch.branch</text>
+    <text class="fld" x="468" y="230">= helloai/t{T}-s{S}-a{n}</text>
+    <text class="fld" x="468" y="246">context.codeCommits</text>
+    <text class="fld" x="468" y="262">exec clone: exec/s{S}/repo</text>
+  </g>
+  <line class="rel" x1="428" y1="213" x2="454" y2="213"/>
+
+  <!-- 存储说明 -->
+  <g class="t">
+    <rect x="40" y="288" width="600" height="70" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="0.8"/>
+    <text class="ent" x="52" y="306">磁盘布局（现状 vs 目标）</text>
+    <text class="fld" x="52" y="324">现状：{root}/task-{T}/repo　+　{root}/task-{T}/exec/s{S}/repo</text>
+    <text class="fld" x="52" y="342">目标：{root}/workspace-{W}/repo　+　{root}/workspace-{W}/exec/t{T}-s{S}/repo（任务不再是仓库归属者）</text>
+  </g>
+</svg>

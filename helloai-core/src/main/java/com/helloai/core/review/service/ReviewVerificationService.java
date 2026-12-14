@@ -1,6 +1,8 @@
 package com.helloai.core.review.service;
 
 import com.helloai.common.config.ReviewProperties;
+import com.helloai.common.constant.AcceptanceKind;
+import com.helloai.common.constant.SubTaskContextKeys;
 import com.helloai.common.util.AcceptanceCommand;
 import com.helloai.core.agent.runtime.git.AcceptanceVerifier;
 import com.helloai.core.agent.runtime.git.GitDispatchPayload;
@@ -64,9 +66,14 @@ public class ReviewVerificationService {
         // 复验必须跑在执行者实际工作区：拆解侧未显式声明 cwd 时，命令会回落 /workspace/repo
         // （平台仓），而审核通过前平台仓还没有执行者的改动 ⇒ 复验必然失败（真机已复现）。
         command = withExecutorWorkDir(command, subTask);
+        // 复验只在 command != null 时到达，kind 不参与判定；仍按声明值传入，避免两侧各写一份口径
+        Object declaredKind = subTask.context() == null
+                ? null : subTask.context().get(SubTaskContextKeys.ACCEPTANCE_KIND_DECLARED);
+        AcceptanceKind kind = AcceptanceKind.parse(declaredKind instanceof String text ? text : null);
         try {
+            // expectedSha=null：review 侧复验发生在合并之前，不参与发布前 sha 断言（GT-13②）
             AcceptanceVerifier.Result result = acceptanceVerifier.verify(
-                    subTask.taskId(), subTask.id(), command);
+                    subTask.taskId(), subTask.id(), command, kind, null);
             log.info("reviewer 侧复验完成: subTaskId={}, status={}, exitCode={}, cmd={}",
                     subTask.id(), result.status(), result.exitCode(), result.command());
             return new Outcome(result.status(), result.message(), result.command(), result.exitCode());
@@ -97,7 +104,7 @@ public class ReviewVerificationService {
             return command;
         }
         return new AcceptanceCommand(command.cmd(), dispatch.workDir(), command.spec(),
-                command.timeoutSeconds(), command.expectExitCode());
+                command.timeoutSeconds(), command.expectExitCode(), command.verifiesCodeDeclared());
     }
 
     /**

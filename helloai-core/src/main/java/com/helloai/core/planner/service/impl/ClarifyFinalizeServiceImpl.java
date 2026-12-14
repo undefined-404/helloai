@@ -307,6 +307,8 @@ public class ClarifyFinalizeServiceImpl implements ClarifyFinalizeService {
         }
         context.put(RepoDeclaration.KEY_REPO_URL, conversation.getGitRepoUrl());
         context.put(RepoDeclaration.KEY_START_FROM, "fresh");
+        // GT-14：标记「首次派发自动建 project/workspace」。存量任务无此标记 ⇒ 走 task-{T} 旧路径
+        context.put(RepoDeclaration.KEY_WORKSPACE_AUTO, true);
     }
 
     /**
@@ -454,7 +456,9 @@ public class ClarifyFinalizeServiceImpl implements ClarifyFinalizeService {
                 describeWithSkill(conversation.getFinalDescription(), requiredSkills),
                 TaskStatus.PENDING, context, archetype, effectiveSkills,
                 // PA-1：任务 owner 继承澄清会话 owner（宽松并入）
-                conversation.getOwnerId());
+                conversation.getOwnerId(),
+                // GT-14：会话已绑定 workspace 则任务继承；null 宽松并入，派发时再自动建档
+                conversation.getWorkspaceId());
         // ADR-008 §13（AD-4）：带 sourceSubTaskId 的会话是「执行期重构派生」——
         // 定稿即建 Y（父锚 parent_sub_task_id），并在同一事务把 A2 置 AWAITING_DERIVED；
         // 普通需求会话仍走原建任务路径。

@@ -127,6 +127,10 @@ class PlannerAnalysisServiceTest {
     @Mock
     private TaskDerivationService taskDerivationService;
 
+    /** `GT-14`：串行队列准入 / 接续（本测试只保证「传入 + 不 NPE」，不测队列语义）。 */
+    @Mock
+    private com.helloai.core.task.service.TaskWorkspaceQueueService taskWorkspaceQueueService;
+
     /** `V150`：父任务拒绝重拆时关闭派生任务的派生会话。 */
     @Mock
     private com.helloai.core.planner.service.RequirementConversationService conversationService;
@@ -185,6 +189,8 @@ class PlannerAnalysisServiceTest {
                 subTaskDispatchService, taskRunningSpecService,
                 plannerDecomposeProperties, planAttemptService, planDraftRoundService, planDraftMapper,
                 planDraftService, planDraftFindingsStore, taskDerivationService,
+                // GT-14：串行队列准入 / 接续（构造器在 RequirementConversationService 依赖反转前新增了它）
+                taskWorkspaceQueueService,
                 // GT-7：确认计划后落「待建远端分支」意图（桩，不测建分支本体）
                 // 注意位置：GitRemoteBranchPreparer 在 RequirementConversationService 之前
                 gitRemoteBranchPreparer, conversationService);

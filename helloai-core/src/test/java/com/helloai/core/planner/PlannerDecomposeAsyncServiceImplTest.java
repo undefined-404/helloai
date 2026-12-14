@@ -2386,8 +2386,9 @@ class PlannerDecomposeAsyncServiceImplTest {
     //
     // 这一组守的是「判据 39 第二形态」：`AcceptanceCommand.toMap()` 曾经**全仓零调用点**，
     // 读取侧（`GitBoundarySyncService` → `AcceptanceVerifier`）写得好好的，却**没有任何写入方**。
-    // 后果不是「少个功能」，而是验收闸**静默失效**：`NOT_APPLICABLE.publishable() == true`
+    // 后果不是「少个功能」，而是验收闸**静默失效**：没声明命令的代码任务被当成「不适用」
     // ⇒ 代码不做任何机器校验就推远端，而报告看起来像「验收已通过」。
+    // （`GT-13` 已把该路径改为代码档 NOT_DECLARED 拦发布；本组仍守「有声明就能读回来」。）
     // 因此下面既有正例（真的写进去了、且能读回来），也有反例（脏形态不许写成「假声明」）。
 
     @Test
@@ -2401,7 +2402,8 @@ class PlannerDecomposeAsyncServiceImplTest {
                           {"title":"实现 EnvUtils","content":"实现工具类","deliverable":"EnvUtils.java",
                            "acceptance":"运行 mvn test 输出含 BUILD SUCCESS","acceptanceKind":"AUTOMATED",
                            "acceptanceCommand":{"cmd":"  mvn -q -o test && echo ACCEPTANCE_OK  ",
-                                                "cwd":"backend","timeoutSeconds":600,"expectExitCode":0},
+                                                "cwd":"backend","timeoutSeconds":600,"expectExitCode":0,
+                                                "verifiesCode":true},
                            "priority":"HIGH"},
                           {"title":"写说明文档","content":"写 README","deliverable":"README.md",
                            "acceptance":"报告含 ≥5 个章节","acceptanceKind":"STRUCTURAL","priority":"MEDIUM"}
@@ -2426,6 +2428,9 @@ class PlannerDecomposeAsyncServiceImplTest {
         assertThat(roundTrip.cmd()).isEqualTo("mvn -q -o test && echo ACCEPTANCE_OK");
         assertThat(roundTrip.cwd()).isEqualTo("backend");
         assertThat(roundTrip.effectiveTimeoutSeconds()).isEqualTo(600);
+        // GT-13③：显式 verifiesCode 声明必须原样穿过归一与解析（发布闸门据此判代码档）
+        assertThat(roundTrip.verifiesCodeDeclared()).isTrue();
+        assertThat(asMap(raw)).containsEntry("verifiesCode", true);
         // expectExitCode 显式写了 0 == 默认值 ⇒ toMap 不写该键（缺省只有一个表示，判据 4）
         assertThat(asMap(raw)).doesNotContainKey("expectExitCode");
 

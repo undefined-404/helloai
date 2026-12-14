@@ -294,7 +294,10 @@ public class SandboxWorkspaceRegistry implements SandboxIdleReaper {
      * 只能靠短空闲上限收敛。</p>
      */
     long slotTtlMillis(SlotKey key) {
-        boolean taskScope = key != null && key.kind() == WorkspaceRef.Kind.TASK;
+        // GT-14：workspace 槽与任务槽同为「活到任务终态」，共享保活口径；
+        // 其释放由租约/终态事件触发，不能按短空闲上限淘汰整份项目工作区
+        boolean taskScope = key != null
+                && (key.kind() == WorkspaceRef.Kind.TASK || key.kind() == WorkspaceRef.Kind.WORKSPACE);
         return idleTtlMillisOf(taskScope, properties.getKeepAliveSeconds(), properties.getIdleTtlSeconds());
     }
 

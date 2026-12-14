@@ -71,13 +71,34 @@ public final class ManualInterventionReasons {
     public static final String GIT_ACCEPTANCE_FAILED = "git_acceptance_failed";
     public static final String GIT_ACCEPTANCE_ENV_UNAVAILABLE = "git_acceptance_env_unavailable";
 
+    /**
+     * 代码类子任务未声明可执行的验收命令 ⇒ 合并成功但拒绝发布（`GT-13①`，`D4`）。
+     *
+     * <p><b>为什么要独立一个码</b>：它不是「验收不通过」（命令根本没跑），也不是
+     * 「环境不可用」（平台没缺任何东西）——处置动作是<b>补声明</b>，与改代码 / 修镜像都不同。
+     * 与 {@link #GIT_ACCEPTANCE_ENV_UNAVAILABLE} 合并会让「没写测试」被当成基础设施问题，
+     * 于是每次都在查镜像而不补验收。</p>
+     */
+    public static final String GIT_ACCEPTANCE_NOT_DECLARED = "git_acceptance_not_declared";
+
+    /**
+     * 三 sha 交付闸门拦截：验证过的 sha / 审核过的提交 / 待发布 tip 对不上（`GT-13②`）。
+     *
+     * <p><b>与 {@link #GIT_ACCEPTANCE_FAILED} 分开</b>：那条是「命令跑了但没过」，这条是
+     * 「过没过不知道，但可以确定<b>要发布的东西不是验过的那个</b>」（并发推进 / 审核提交缺失）。
+     * 处置动作是先查任务分支上多了谁的提交，不是改代码。</p>
+     */
+    public static final String GIT_DELIVERY_MISMATCH = "git_delivery_mismatch";
+
     /** 未收口的 git 交付原因集合：命中任一项时任务不得自动收尾。 */
     public static final Set<String> UNSETTLED_GIT_DELIVERY = Set.of(
             GIT_MERGE_FAILED,
             GIT_PUBLISH_FAILED,
             GIT_WORKSPACE_ADVANCE_BLOCKED,
             GIT_ACCEPTANCE_FAILED,
-            GIT_ACCEPTANCE_ENV_UNAVAILABLE);
+            GIT_ACCEPTANCE_ENV_UNAVAILABLE,
+            GIT_ACCEPTANCE_NOT_DECLARED,
+            GIT_DELIVERY_MISMATCH);
 
     // ══════════════════════════════════════════════════════════════
     //  阻塞来源（`sub_task.context.blockedSource`，`GT-5`）

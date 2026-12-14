@@ -104,10 +104,12 @@ helloai:
       #     SANDBOX_VOLUME_ENABLED=true
       #     SANDBOX_VOLUME_WORKSPACE_ROOT=<平台自建空目录，如 E:/yhzx/1027/helloai-workspace>
       #   ★该目录不能指向项目源码树，否则任务产出会写进别人的源码。
+      #   ★本机(local profile)已把默认值回落为开发机自建目录，故本地不设 env 也能跑；
+      #     容器/CI/他人仍以 env 覆盖之（env 优先于该默认值）。
       volume-enabled: ${SANDBOX_VOLUME_ENABLED:true}
       volume:
         # 只按任务分目录（{kind}-{ownerId}）；配了它就不再回落主机共享的 host-path。
-        workspace-root: ${SANDBOX_VOLUME_WORKSPACE_ROOT:}
+        workspace-root: ${SANDBOX_VOLUME_WORKSPACE_ROOT:E:/yhzx/1027/helloai-workspace}
       # ──────────────────────────────────────────────────────────────
       # GT-8 验收机专用规格（2026-11-28）
       # ──────────────────────────────────────────────────────────────
@@ -180,6 +182,22 @@ helloai:
     #   ★不再需要 HELLOAI_GIT_TOKEN / HELLOAI_GIT_ALLOWEDREPOSITORIES 启动参数。
     allowed-repositories: []
     credentials: []
+  # GT-14 宿主工作区目录回收（task-* / workspace-*）。本地默认**开启扫描**、但保持只观察。
+  #   ★为什么本地默认开而 server 默认关：本地要验的正是「共享 workspace-* 的三条判据
+  #   （仍有活跃任务 / 未推提交 / 项目未删）是否按预期跳过」——不开启就永远空转，无从验证。
+  #   ★dry-run 仍保持 true：本机工作区里有大量尚未提交的实验目录与未推的执行者分支，
+  #   只把「本来会删哪些」打进日志，一个字节都不删。要真删必须显式
+  #   HELLOAI_WORKSPACE_RETENTION_DRY_RUN=false —— 这是与「开启」独立的一个决定。
+  workspace:
+    retention:
+      enabled: ${HELLOAI_WORKSPACE_RETENTION_ENABLED:true}
+      dry-run: ${HELLOAI_WORKSPACE_RETENTION_DRY_RUN:true}
+      # 验证时想立刻跑一轮：HELLOAI_WORKSPACE_RETENTION_SCAN_INTERVAL_MS=60000 起服务即可。
+      # 周期（默认 1h）与保留期 / 配额沿用 WorkspaceRetentionProperties 默认值，不在本文件写死。
+    # GT-14 串行执行租约：TTL = 多久没续租视为持有者已死（巡检每 30s 轮续租，到期回收）。
+    lease:
+      ttl-seconds: ${HELLOAI_WORKSPACE_LEASE_TTL_SECONDS:600}
+      batch-limit: ${HELLOAI_WORKSPACE_LEASE_BATCH_LIMIT:200}
   # G-026 额度抓取开关：本地开发默认开（本地已配好外部 key）
   quota:
     enabled: ${QUOTA_ENABLED:true}

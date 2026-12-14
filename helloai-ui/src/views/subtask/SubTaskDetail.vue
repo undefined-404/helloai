@@ -1362,6 +1362,20 @@ const manualReasonText = computed(() => {
       return '核验评分与判定不一致（通过但评分过低 / 驳回却给高分），已转人工复核'
     case 'reviewer_disagreement':
       return '双审结论分歧（两个核验模型判定不一致），已转人工裁定'
+    case 'git_merge_failed':
+      return '审核已通过，但合并执行者分支失败，等待人工确认工作区后重试'
+    case 'git_publish_failed':
+      return '审核已通过，但发布到远端任务分支失败（远端可能已前进），等待人工取回后重投'
+    case 'git_workspace_advance_blocked':
+      return '审核已通过，但工作区前进受阻，等待人工清理后重试'
+    case 'git_acceptance_failed':
+      return '审核已通过，但合并后验收命令未通过，等待人工确认代码或验收命令'
+    case 'git_acceptance_env_unavailable':
+      return '审核已通过，但验收机环境不可用（命令未取得结论），等待人工确认镜像 / 规格'
+    case 'git_acceptance_not_declared':
+      return '审核已通过，但代码类子任务未声明可执行的验收命令，等待补齐 acceptanceCommand 后重新审核'
+    case 'git_delivery_mismatch':
+      return '审核已通过，但验收提交与待发布任务分支不一致（或审核提交不在选择历史中），等待人工核对后重新审核'
     default:
       break
   }

@@ -2091,6 +2091,7 @@ const TASK_STATUS_COLOR: Record<string, string> = {
   PLANNING: '#F59E0B',
   // 待确认草案：同一暖色系但更浅，与「正在跑」区分开
   AWAITING_PLAN_CONFIRM: '#FBBF24',
+  QUEUED: '#A78BFA',
   IN_PROGRESS: '#0EA5E9',
   DONE: '#10B981',
   CANCELLED: '#CBD5E1'
@@ -2103,6 +2104,7 @@ function taskStatusLabel(status: string | null): string {
     PENDING: '待规划',
     PLANNING: '拆解中',
     AWAITING_PLAN_CONFIRM: '待确认草案',
+    QUEUED: '排队中',
     IN_PROGRESS: '进行中',
     DONE: '已完成',
     CANCELLED: '已取消'

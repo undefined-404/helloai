@@ -157,6 +157,19 @@ public interface SandboxExecutionService {
     }
 
     /**
+     * 某共享工作区（{@code workspace-{W}}）是否仍有<b>在册</b>容器（`GT-14` 回收前置）。
+     *
+     * <p>绑定同一 workspace 的任务共享挂载根，按任务问会漏掉「别的任务还挂着这个目录」；
+     * 回收 {@code workspace-*} 前必须问这一句。默认 {@code false} 同样只适合不涉及宿主目录的实现。</p>
+     *
+     * @param workspaceId workspace ID（{@code null} ⇒ {@code false}）
+     * @return 仍有在册容器为 true
+     */
+    default boolean hasActiveWorkspace(Long workspaceId) {
+        return false;
+    }
+
+    /**
      * 列出工作区内某目录的条目（`SL-9`，；<b>不创建</b>沙箱）。
      *
      * <p><b>为什么在通道上</b>：{@code SL-9} 把「哪一份文件算交付物」的策略（最新 {@code .md} 优先、

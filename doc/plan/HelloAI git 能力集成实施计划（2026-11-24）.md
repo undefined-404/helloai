@@ -1,10 +1,10 @@
 # HelloAI git 能力集成实施计划（2026-11-24）
 
 > **状态**：Active
-> **范围**：git 能力集成专项（平台代 clone / 审计 / 执行者分支 / 渐进提交 / reviewer 验证 / 合并隔离 / 单向发布）；不含 worktree、PR 形态、页面运行时验收。
-> **差距锚点**：`G-033`（承载体）、`G-027⑤⑥`（Git 线）、`G-037`（`repoPath` 前置）。
-> **最后更新**：2026-12-01
-> **当前进度**：13 项中 **11 项已完成**（`GT-0` / `GT-1` / `GT-2` / `GT-3` / `GT-5` / `GT-6` / `GT-7` / `GT-8` / `GT-9` / `GT-11` / `GT-12`），**2 项部分完成**（`GT-4` / `GT-10`）。`GT-9③` 于 2026-12-01 两轮真机闭环（`b2b056a`、`fca9769`；后者同时修复 `verifiesCode` 漏判 `python3`）。`G-027` 的 `V1` 按 Trae 无头执行判闭合（Qoder 证据后补），`V3`/`V4` 改判不适用，`V5` 保留在 `G-027`；剩余以 **`GT-4` 可选真机**、**容器形态 `GT-10`** 为主。
+> **范围**：git 能力集成专项（平台代 clone / 审计 / 执行者分支 / 渐进提交 / reviewer 验证 / 合并隔离 / 单向发布）+ 交付闸门正确性收口；不含 worktree、PR 形态、页面运行时验收，**也不含项目级工作区与串行执行**（`GT-14` 起另立 `plan/HelloAI 项目级工作区与串行交付实施计划（2026-12-13）.md`，本计划号段止于 `GT-13`）。
+> **差距锚点**：`G-033`（承载体）、`G-027⑤⑥`（Git 线）、`G-037`（`repoPath` 前置）、`G-065`（闸门强度 → `GT-13`）。
+> **最后更新**：2026-12-13
+> **当前进度**：14 项中 **13 项已完成**（`GT-0` / `GT-1` / `GT-2` / `GT-3` / `GT-4` / `GT-5` / `GT-6` / `GT-7` / `GT-8` / `GT-9` / `GT-11` / `GT-12` / `GT-13`），**1 项部分完成**（`GT-10`）；`GT-13` 于 2026-12-13 当日立项并收口（①~④ 全落地、三条真机判据通过，证据见 §3 `GT-13`）。`GT-9③` 于 2026-12-01 两轮真机闭环（`b2b056a`、`fca9769`；后者同时修复 `verifiesCode` 漏判 `python3`）。`G-027` 的 `V1` 按 Trae 无头执行判闭合（Qoder 证据后补），`V3`/`V4` 改判不适用，`V5` 保留在 `G-027`；剩余仅**容器形态 `GT-10`**（Linux 同路径判据②③，待 Linux 环境）；`GT-4` 的六条 fail-close 真机已于 2026-12-13 定为**可选、不排期**（不进完成定义）。**2026-12-13 能力核对**：13 项状态与代码一致、无虚报，但发现三项「已完成」背后的**闸门强度缺口**（`G-065`，见 §2.5）；同日裁定 `D1`~`D6` 后，闸门项立项为 `GT-13`，项目级工作区另立新计划（`G-066`）。
 > **历史记录**：[批次演进记录与真机证据（2026-11-30 归档）](<../archive/reference/HelloAI git 能力集成实施计划（2026-11-24）· 批次演进记录（2026-11-30 归档）.md>) —— 逐批次交付、订正、反证与真机日志都在该文件，只读。
 > **本文约定**：只保留**当前口径 / 验收判据 / 未完成动作**；新批次的过程证据追加到归档文件，不再回灌主文档。
 
@@ -16,17 +16,22 @@
 
 平台已有「任务 → 静态 DAG → 派发 → 执行 → 审核 → 报告」内循环，但代码类任务缺少一条可审计的 git 闭环：仓库如何进入执行环境、改了什么、提交在哪里、审核依据哪份代码、多 agent 如何隔离、产出如何单向发布。本计划补齐这条闭环。
 
-## 0.2 五小步
+## 0.2 号段与出口
 
-| 步骤 | 任务 | 出口 |
+> 原稿（2026-11-24）用「第 0~5 步」叙述实施次序，属**已冻结的历史分期标签**（治理规则 §6.5），保留为史实；**新增批次一律按 `GT` 号段寻址**，不再产生「第 N 步」。**2026-12-13 补正**：§3 下 6 处章节标题已去掉「第 N 步」前缀、改按 `GT` 号段寻址（只动标题，正文与状态未变）。
+
+| 批次 | 任务 | 出口 |
 |---|---|---|
-| 第 0 步 | `GT-0` 可行性实测 | 六项实测出结论，后续设计不靠猜 |
-| 第 1 步 | `GT-1`~`GT-3` JGit 嵌入 | 平台代 clone + 平台侧 diff 审计 |
-| 第 2 步 | `GT-11` 分支命名与执行者分支 | 每次执行一条可追溯分支 |
-| 第 3 步 | `GT-4`~`GT-6` 渐进式提交 + reviewer 验证 | 提交可查、审核基于真实代码 |
-| 第 4 步 | `GT-7`~`GT-9` 拉分支集成测试 | 外部 agent 分支可取回、隔离、合并 |
-| 第 5 步 | `GT-12` 单向发布 | 过审后平台单向发布到远端 |
-| 并行轨 | `GT-10` 容器形态工作区可见性 | 不阻塞主链，只影响容器验收 |
+| `GT-0` | 可行性实测 | 六项实测出结论，后续设计不靠猜 |
+| `GT-1` ~ `GT-3` | JGit 嵌入 | 平台代 clone + 平台侧 diff 审计 |
+| `GT-11` | 分支命名与执行者分支 | 每次执行一条可追溯分支 |
+| `GT-4` ~ `GT-6` | 渐进式提交 + reviewer 验证 | 提交可查、审核基于真实代码 |
+| `GT-7` ~ `GT-9` | 拉分支集成测试 | 外部 agent 分支可取回、隔离、合并 |
+| `GT-12` | 单向发布 | 过审后平台单向发布到远端 |
+| `GT-10` | 容器形态工作区可见性（并行轨） | 不阻塞主链，只影响容器验收 |
+| `GT-13` | 交付闸门正确性 | 代码任务「没验过」不再可发布；三 sha 闸（验收 sha = 发布 tip、审核 sha 在祖先链）；失败回退 |
+
+> **`GT-14` 已移出本计划**（2026-12-13）：它的交付对象是 `project` / `workspace` 实体与串行租约，不是 git 能力，且会带入四张表与一次布局迁移——留在本计划会让本计划无法在 git 链收口后归档。新载体：`plan/HelloAI 项目级工作区与串行交付实施计划（2026-12-13）.md`（号段 `GT-14`~`GT-16`，按区间与本计划共用 `GT` 前缀）。
 
 ## 0.3 边界（不做）
 
@@ -34,6 +39,7 @@
 - 不做平台自持浏览器；「页面是否正常」不由 `GT-6` 自动回答（`VU-4` 已排除）。
 - 不做沙箱挂载布局改造（只挂 `exec/`）；`.git` 保留 + 守卫为终态。
 - 不做子任务分支 UI 展示、不做冲突自动解、不做凭证签发之外的远端权限管理。
+- 不做项目级工作区与串行租约（`GT-14`）：仓库归属从「任务」上移到「项目」是独立领域、且带一次布局迁移，见 `plan/HelloAI 项目级工作区与串行交付实施计划（2026-12-13）.md`；本计划只按「每任务一仓」收口。
 
 ---
 
@@ -45,15 +51,20 @@
 | `GT-1` | JGit 依赖与白名单 | 已完成 | — |
 | `GT-2` | 平台代 clone + 卷内就位 | 已完成 | — |
 | `GT-3` | 执行器 git 审计工具 | 已完成 | — |
-| `GT-4` | 代码文件增量提交 | 部分完成 | 六条 fail-close 逐条真机（可选）；容器形态归 `GT-10` |
+| `GT-4` | 代码文件增量提交 | 已完成 | — |
 | `GT-5` | 派发前置校验 | 已完成 | — |
 | `GT-6` | reviewer 基于提交代码验证 | 已完成 | — |
 | `GT-7` | 平台代建分支 + 短期凭证 | 已完成 | — |
 | `GT-8` | 独立 clone + 合并队列 | 已完成 | — |
 | `GT-9` | 分支集成测试 | 已完成 | — |
-| `GT-10` | app 容器工作区可见性 | 部分完成 | Linux 同路径判据②③ |
+| `GT-10` | app 容器工作区可见性 | 部分完成 | Linux 同路径判据②③（**待 Linux 环境，未验**，不虚报） |
 | `GT-11` | 执行者分支与接力谱系 | 已完成 | — |
 | `GT-12` | 单向发布与工作区前进 | 已完成 | — |
+| `GT-13` | 交付闸门正确性（类型分档 + 三 sha + 声明化 + 锁全程 + 失败回退） | 已完成 | — |
+
+> `GT-14`（项目级工作区与串行租约）已移出本计划，连同预留号 `GT-15` / `GT-16` 由 `plan/HelloAI 项目级工作区与串行交付实施计划（2026-12-13）.md` 承接；本表只列本计划号段 `GT-0`~`GT-13`。
+>
+> `GT-4` 的「六条 fail-close 逐条真机」**2026-12-13 定为可选、不排期**（主路径已有真机证据 + 单测），按「可选项不进完成定义」记 `已完成`；该说明写在 §3 `GT-4` 章内，不在本表列里——已完成行的剩余动作列只放 `—`（`verify-plan-status.sh` 判据）。
 
 ---
 
@@ -85,9 +96,32 @@
 
 ---
 
+## 2.5 能力核对结论（2026-12-13，`[实测]` 代码走查）
+
+> 完整核对（13 项逐位对读、5 处强度不足、3 处「像缺口实为设计」、3 处文档分叉）见 `review/HelloAI git 能力核对报告（2026-12-13）.md`。本节只留**对本计划有约束力的结论与裁定**。
+
+- 13 项状态**无虚报**；新登记两项差距：`G-065`（闸门强度四处）、`G-066`（项目级工作区与串行缺位）。
+- 三处「像缺口实为设计」：`REVIEW_SIDE_MARKS` 不含 git 码 / `/workspace/repo` 保留 `.git` / `GitAuditReader` 无状态入参——**下轮不修**。
+- 文档分叉三处已就地订正：`design` §3.5、差距表 `G-027`、`research` §7.7。
+
+### 2.5.1 裁定结果（`D1`~`D6` 全按建议）⇒ 立项 `GT-13`，`GT-14` 移新计划
+
+| # | 问题 | 裁定 | 影响项 | 批次 |
+|---|---|---|---|---|
+| D1 | 验收/发布失败后本地任务分支 | **回退**到本次合并前 tip，原 tip 记 `rolledBackFrom`；标记保留 | `G-065` | `GT-13` |
+| D2 | 串行队列严格度 | **不可让位**：持有者不交付不放锁；TTL 到期回收；人工释放须填原因 | `G-066` | `GT-14`（新计划） |
+| D3 | 任务级验收命令谁声明 | **planner 显式写**，没写按 BUILD 类兜底补；补不出即未声明 | `G-065` | `GT-13` |
+| D4 | 代码任务「未声明验收命令」 | **拦发布**；文档类 `NOT_REQUIRED` 放行；`ENVIRONMENT_UNAVAILABLE` 一律拦 | `G-065` | `GT-13` |
+| D5 | 交付状态存哪 | **落列 `task.delivery_state`**（9 态），三方同读 | `G-065` / `G-066` | `GT-15`（新计划预留） |
+| D6 | 外部 agent 提交可见性 | **不变**：仍推任务分支到远端 | `GT-12B` | 不做改动 |
+
+> 裁定理由与边界见 `design/HelloAI 项目级工作区与 Git 交付闭环方案确认书（2026-12-13）.md`；`D4` 的「只约束新任务」与 `GT-9` 口径一致，存量不回溯。
+
+---
+
 # 3. 分步实施与验收
 
-## 第 0 步：可行性实测（`GT-0`）
+## 可行性实测（`GT-0`）
 
 > **状态**：已完成 ｜ **剩余动作**：—
 
@@ -101,7 +135,7 @@
   - 平台 JGit diff 与原生 `git diff` 逐文件逐字节一致。
 - **验收判据**：六项各出结论并落到实现口径（已完成）。
 
-## 第 1 步：JGit 嵌入（`GT-1` ~ `GT-3`）
+## JGit 嵌入（`GT-1` ~ `GT-3`）
 
 > **状态**：已完成 ｜ **剩余动作**：—
 
@@ -137,7 +171,7 @@
 - **真机证据（2026-11-30 14:09）**：执行者调用 `internal_git_status` 得到 `A gt3-final-probe.txt`、调用 `internal_git_diff` 得到 `new file` + `+helloai gt3 final probe`，并调用 `internal_commit_stage` 得到 `COMMITTED/sha=7c3e1e0c…`。**同轮修掉两个缺口**：①两个工具此前不在 `INTERNAL_LLM_TOOLS` 白名单（模型不可见），已补并冻结测试；②审计原先读平台仓（执行者写在 `exec/s{sid}/repo`，diff 恒空），已改为「载荷带 `workDir` ⇒ 读执行者 clone」，新增仓库定位单测。
 - **剩余**：容器形态随 `GT-10`。
 
-## 第 2 步：分支命名与执行者分支（`GT-11`，已完成）
+## 分支命名与执行者分支（`GT-11`，已完成）
 
 > **状态**：已完成 ｜ **剩余动作**：—
 
@@ -148,13 +182,13 @@
 - **旧分支保留**：`a{n}` 永不删除，驳回打 `rejected` tag，作为审计证据。
 - **验收判据**：同一子任务 `a1`/`a2` 共存且旧分支可读；`t{taskId}` 上零执行方直推；序号并集推导有反证（本地 a1 + 远端 a2 ⇒ 新建必须是 a3）。
 
-## 第 3 步：渐进式提交 + reviewer 验证（`GT-4` ~ `GT-6`）
+## 渐进式提交 + reviewer 验证（`GT-4` ~ `GT-6`）
 
 > **状态**：部分完成 ｜ **剩余动作**：见 §2 剩余清单
 
-### `GT-4` 代码文件增量提交（部分完成）
+### `GT-4` 代码文件增量提交（已完成）
 
-> **状态**：部分完成 ｜ **剩余动作**：见 §2 剩余清单
+> **状态**：已完成 ｜ **剩余动作**：—
 
 - **做什么**：执行成功路径由平台把工作区提交到执行者分支；执行中可经 `internal_commit_stage` 按阶段提交，并登记 `sub_task.context.codeCommits`（sha / branch / note / paths / at / storageUrl，最近 20 条）。
 - **关键口径**：
@@ -165,7 +199,7 @@
   - 浅克隆边界必须覆盖复用分支与驳回重跑路径（`inheritShallowBoundary` + 提交前守卫）。
 - **验收判据**：零改动 ⇒ `UNCHANGED`；有改动 ⇒ `COMMITTED` 且 sha ≠ 基线、平台仓干净；阶段提交 reviewer 可见；提交落在 `-s{subId}-a{n}`。
 - **真机证据（2026-11-30）**：`codeCommits` 两次落库（`f380baf4…`、`7c3e1e0c…`），分支提交均含探针文件 `1 file changed, 1 insertion(+)`；阶段提交后结束时代提交正确返回 `UNCHANGED`。
-- **剩余**：六条 fail-close 逐条真机；容器形态随 `GT-10`。
+- **剩余（可选，不排期）**：六条 fail-close 逐条真机——2026-12-13 定为**可选、不阻塞**（主路径已有真机证据 + 单测覆盖），不再计入未结算；容器形态归 `GT-10`。
 
 ### `GT-5` 派发前置校验（已完成）
 
@@ -192,7 +226,7 @@
 - **真机证据（2026-11-30）**：①正向路径 `ReviewVerificationService` 复跑 `acceptanceCommand` 得 `PASSED/exitCode=0`，自动核验 `APPROVED`；②规范守卫命中：执行者写 `.env` ⇒ `review_spec_violation`（`violations=[".env"]`），自动核验落 `INCONCLUSIVE` + 人工介入。正向路径在 `coverage-critic-enabled=false` 下验证（RV-3 会拦截 reviewer 的 UNCONFIRMED 申报）。
 - **剩余**：容器形态归 `GT-10`；「三问本体」已裁定由平台复跑 + 规范守卫等价关闭。
 
-## 第 4 步：拉分支集成测试（`GT-7` ~ `GT-9`）
+## 拉分支集成测试（`GT-7` ~ `GT-9`）
 
 > **状态**：部分完成 ｜ **剩余动作**：见 §2 剩余清单
 
@@ -228,7 +262,7 @@
 - **2026-11-30 内部自动链真机（通过）**：代码子任务执行后平台仓 `git status` 为空（守卫生效）；reviewer `APPROVED`；`git_boundary_synced` 得 `MERGED + PUBLISHED`、`mergedSha=4f8b1a04…`。本轮勘察子任务被 RV-3 人工放行，属独立整改项。
 - **剩余**：容器形态随 `GT-10`。
 
-### `GT-9` 分支集成测试（部分完成）
+### `GT-9` 分支集成测试（已完成）
 
 > **状态**：已完成 ｜ **剩余动作**：—
 
@@ -255,7 +289,7 @@
 - **2026-12-01 第十二轮真机（`verifiesCode` 补丁后复验，secmis）**：任务 `2127711184197185537` 全链一次通过——规划单条自包含草案（`python3 -c` 字节断言）→ claim 先被 `git_dispatch_not_ready` 正确拦截 → 派发后签发临时凭证 → Trae push `fca9769` → review 前 `FETCHED fca9769` → 平台验收 `ACCEPTANCE_OK bytes=17` / `PASSED` → `MERGED + PUBLISHED` → 子任务/任务 `DONE`，首轮评审通过。同批修复 `AcceptanceCommand#verifiesCode` 漏判 `python3`（此前导致 review 跳过取回、合并旧基线并连续误驳）；平台任务分支与执行者分支 tip 均为 `fca9769`。
 - **剩余**：—。`G-027` 的 `V5`（worker 中断接续）留差距表；`V3`/`V4` 改判不适用；存量任务 `2127444239689494529` 保留为历史证据（`DONE` + 人工标记 `git_acceptance_failed`，新闸门只约束之后任务），不清理。
 
-## 第 5 步：单向发布（`GT-12`，已完成）
+## 单向发布（`GT-12`，已完成）
 
 > **状态**：已完成 ｜ **剩余动作**：—
 
@@ -267,6 +301,108 @@
   - 术语统一用「发布（publish）」，不用「同步（sync）」。
 - **真机**：`A` 2026-11-30 通过（`ALREADY_MERGED` / `UP_TO_DATE`，平台 HEAD = mergedSha）；`B` 2026-11-28 4/4 通过。
 - **剩余**：可选补一条「远端已前进」拒绝覆盖的真机反例。
+
+## `GT-13` 交付闸门正确性（已完成）
+
+> **状态**：已完成（①~④ 全落地，定向单测 98 例全绿（2026-12-13 复核复跑），三条真机判据通过；**未跑全量回归**） ｜ **前置**：无（不依赖 `workspace`） ｜ **口径来源**：`design/HelloAI 项目级工作区与 Git 交付闭环方案确认书（2026-12-13）.md` §10 `D1`/`D3`/`D4` ｜ **剩余动作**：—
+
+**开工前现状**（代码走查，见 §2.5.1，已由下述落地取代）：`publishable()` = `PASSED || NOT_APPLICABLE`；`verify(taskId, subTaskId, command)` 不收 sha；锁只包 `doMerge`（`GitMergeCoordinator` 内 `taskLocks.computeIfAbsent` → `lock.lock()`）；`onSubTaskApproved` 为 merge → verify → publish；`AcceptanceCommand#verifiesCode` 为关键词启发式（无 `make` / `go test` / `gradle` / `cargo` / `dotnet`）。
+
+**①③ 落地记录（2026-12-13，未提交）**：
+- 新增 `PublishGate`（规则表唯一实现，fail-close 无 default 放行）；`AcceptanceVerifier.Status` 增 `NOT_DECLARED` / `NOT_EXECUTED`，`verify(...)` 增 `AcceptanceKind` 参数并按文档档 / 代码档分流；`Result#publishable()` 删除。
+- `GitBoundarySyncService#onSubTaskApproved` 改为 `PublishGate.judge(...)`，kind 读 `SubTaskContextKeys.ACCEPTANCE_KIND_DECLARED`（缺失 ⇒ `AUTOMATED`）；新增 `Outcome.ACCEPTANCE_NOT_DECLARED`、原因码 `git_acceptance_not_declared`（已进 `UNSETTLED_GIT_DELIVERY`，前端原因文案同步）。
+- `AcceptanceCommand` 增 `verifiesCodeDeclared`（显式优先，`verifiesCode()` 启发式保留给 review 前取回等调用方）并补全信号表；planner 解析、提示词 §11.1 与外部执行者契约同步声明 `verifiesCode`。
+- `ReviewVerificationService` 适配四参 `verify` 并保留 `verifiesCodeDeclared`（cwd 改写不再丢声明）。
+- 单测：`PublishGateTest`（10 例规则表）+ `AcceptanceVerifierTest`（文档档 NOT_APPLICABLE / 代码档 NOT_DECLARED 分档）+ `GitBoundarySyncServiceTest`（代码档未声明拦发布并挂专用原因码）+ planner 声明 round-trip；定向 5 类 143 例全绿，前端 `vue-tsc` 通过。
+
+**②④ 落地记录（2026-12-13，未提交）**：
+- **② 三 sha 闸**：`AcceptanceVerifier#verify(...)` 增 `expectedSha`（服务端传 `merged.mergedSha()`），`Result` 增 `verifiedSha`；新增 `DeliveryShaGate`（规则表唯一实现，fail-close）：`verifiedSha` 与**发布时**任务分支 tip 等值、`reviewedSha`（= `GitMergeCoordinator.Result#sourceSha`，执行者分支 tip）须为 tip 祖先、`reviewedSha` 缺失或 tip 读不到一律按违反处理。`GitBoundarySyncService` 在发布前取值判定，违反 ⇒ `DELIVERY_MISMATCH` 拦发布 + `markManual`（detail 带 `verifiedSha` / `reviewedSha` / `tipSha` / `mergedSha` / `gateReason`）。
+- **④ 锁全程**：`GitMergeCoordinator#withTaskLock(taskId, Supplier<T>)` 由原合并段锁抽出，`onSubTaskApproved` 的 merge → verify → publish 整体包锁；同任务后续审批排队等待属**接受的代价**（见下文锁持有时长判据）。
+- **④ 失败回退**：`GitMergeCoordinator#rollbackTaskBranch` 在目标分支上 `HARD` reset 到 `preMergeSha`（不在目标分支则 ref force 更新，工作树不动），ref 与工作树一起回退；`rolledBackFrom` / `rollbackTo` / `rollbackOk` 写 `manualIntervention.detail`（不新增列，持久化归 `GT-15`）；执行者分支保留作证据。验收失败（`FAILED` / `NOT_DECLARED` / `ENVIRONMENT_UNAVAILABLE`）与发布失败均回退；**`DELIVERY_MISMATCH` 不回退**——sha 不一致时要保留现场供人工核对（重新审核或裁定放行），回退反而抹掉证据。
+- 新原因码 `git_delivery_mismatch` 进 `ManualInterventionReasons.UNSETTLED_GIT_DELIVERY`，前端 `SubTaskDetail.vue` 原因文案同步。
+- 单测：`DeliveryShaGateTest`（7 例：全匹配放行 / verified 不等 tip 拦 / 文档档（命令未跑）verified 为空放行 / ★代码档 `PASSED` 但 verified 为空拦 / reviewed 缺失 fail-close / 非祖先拦 / tip 读不到 ⇒ `TIP_UNREADABLE`）+ `GitMergeCoordinatorTest` 的 `DeliverySha`（5 例：Result 携带双 sha / 首次合并无 preMergeSha / 祖先判定按 tip / 回退重置 ref 与工作树 / 无基线回退报 SKIPPED）+ `GitBoundarySyncServiceTest` 的 `DeliveryShaGateService`（验收后推进 tip ⇒ 拦发布）与 `RollbackAfterFailure`（验收失败回退）+ `AcceptanceVerifierTest` 补 `verifiedSha` 断言；定向全绿。
+
+**真机三条判据（2026-12-13，全部通过）**：探针不依赖 LLM——直插 `task` / `sub_task`（状态 `REVIEW`，`context` 带 `gitDispatch` 与本机 git 仓库路径），走人工审核 API（`X-Agent-Id`）触发 `onSubTaskApproved`，沙箱用 `opensandbox`（`allowed_host_paths` 已放行工作区根）。探针数据与工作区目录保留为证据（`task 2130130000000000{101,201,301,401}`）。
+
+| 判据 | 构造 | 实测结果 |
+|---|---|---|
+| ① 未声明验收命令 ⇒ 拒发布 | `task …101` / `sub_task …111`，`AUTOMATED`、无 `acceptanceCommand` | `git_acceptance_not_declared`，`gateReason=NOT_DECLARED`；任务停 `IN_PROGRESS`；任务分支已回退到 base `6d39c5e`（`rolledBackFrom` 可查，工作树 `git status` 为空）；执行者分支保留（`cd407316…`） |
+| ② 验收后推进 tip ⇒ 拦发布 | `task …401` / `sub_task …411`，`acceptanceCommand={cmd:"sleep 25"}`，验收执行中并发推进任务分支 | `verified=reviewed=80cb4727…`、发布时 `tip=68fee94c…` ⇒ `git_delivery_mismatch`，`gateReason=VERIFIED_SHA_MISMATCH`；任务停 `IN_PROGRESS`；**分支不回退**（仍为 `68fee94c`，按设计留现场）；执行者分支保留 |
+| ③ 验收失败 ⇒ 回退 | `task …301` / `sub_task …311`，`acceptanceCommand={cmd:"test -f gt13-absent.txt"}` | 验收 `FAILED`（exit 1）；`git_acceptance_failed`；`rolledBackFrom=mergedSha=48c2d505…`、`rollbackTo=0b7ce90…`（= `preMergeSha`）、`rollbackOk=true`；ref 回到 base、工作树 `git status` 为空；执行者分支保留 |
+
+> 附带证据（非计划内构造）：首次 ② 探针踩中无 `origin` 的本地仓库，发布失败路径实测回退（`git_publish_failed`，`rolledBackFrom=mergedSha=6c3702b9…`，`rollbackTo=0b7ce90…`），与 ④ 发布失败回退口径一致。`DeliveryShaGate` 的 javadoc 已写明边界：本项是「记录 + 比对 + 拦截」的事后断言，不是「按 sha 执行验收」（判据 37）。
+
+**复核补记（2026-12-13 独立复核，用户「qoder 执行完了，你检查一下」）**
+
+- **三方对照通过**：单测复跑 98 例全绿（`DeliveryShaGateTest` 6 + `PublishGateTest` 10 + 其余嵌套类）；真机证据按 DB + 磁盘双查——`sub_task.context.manualIntervention` 的 `reason` / `gateReason` / `rolledBackFrom` / `rollbackTo` / `rollbackOk` 与上表逐字段一致；4 个探针目录 `git status` 均为 0 行、`task …301` tip = `0b7ce90`、`task …401` tip = `68fee94` 且 `merge-base --is-ancestor 80cb4727 68fee94` 返回 0；执行者分支 `-a1` 均保留。
+- **补掉两处 fail-open（交付件自身的缺口，非探针问题）**：①「验收 `PASSED` 但 `verifiedSha` 为空」原先落进「文档档跳过等值」分支被放行 ⇒ `judge` 增 `verifiedShaRequired`（调用方传 `status == PASSED`），为空即 `VERIFIED_SHA_MISSING` 拦；②tip 读不到原先复用 `VERIFIED_SHA_MISMATCH` ⇒ 独立原因 `TIP_UNREADABLE`，避免 `gateReason` 把排障引向「分支被推进」。`DeliveryShaGateTest` 6 → 7 例锁住这两档。
+- **口径订正**：状态行写「定向 98 例」而非「单测全绿」——**全量回归本轮未跑**（只跑 6 个类），下轮不得据「全绿」推断全仓通过。
+
+#### ① 发布闸门按 `AcceptanceKind` 分档
+
+- **做什么**：把 `Result#publishable()` 这个无上下文布尔改为 `PublishGate.judge(Result, AcceptanceKind, verifiesCode)`，规则表唯一：
+
+| 任务性质 | 验收结论 | 是否可发布 |
+|---|---|---|
+| 代码档（`verifiesCode=true` 或 kind = `AUTOMATED`） | `PASSED` | 可 |
+| 代码档 | `NOT_DECLARED` / `NOT_EXECUTED` / `NOT_APPLICABLE` / `FAILED` | **拦** |
+| 文档档（kind ∈ `STRUCTURAL` / `REVIEWED` / `ATTESTED` 且 `verifiesCode=false`） | `NOT_APPLICABLE` + reviewer `APPROVED` | 可 |
+| 任意 | `ENVIRONMENT_UNAVAILABLE`（含超时） | **一律拦**（无例外） |
+
+- **`STRUCTURAL` 属文档档**（2026-12-13 订正）：`AcceptanceKind` 的定义是「文档 / 报告 / 清单」，原表把 `STRUCTURAL` 并入代码档，会让**所有文档类子任务按代码任务被拦发布**。
+- **`TIMEOUT` 不是独立状态**（2026-12-13 订正，原表列了它）：`AcceptanceVerifier#judge` 把 `EXIT_CODE_TIMEOUT`（124）判成 `ENVIRONMENT_UNAVAILABLE`，全仓无 `TIMEOUT` 枚举值；表里留它会让下轮以为要新加状态。超时走「任意 ⇒ 一律拦」那一行。
+- **`NOT_DECLARED` / `NOT_EXECUTED` 须新增为后端状态**：`AcceptanceVerifier.Status` 现只有 `NOT_APPLICABLE` / `ENVIRONMENT_UNAVAILABLE` / `PASSED` / `FAILED` 四值，这两个值目前**只存在于前端** `types/gitDelivery.ts`（骨架）。同批必改三处：后端 `Status` 枚举 + 前端类型 + 原因文案映射（判据 20）。
+- **kind 来源改读 `context` 声明键，不读 V125 列**（2026-12-13 订正）：`sub_task.acceptance_kind` 经 `AcceptanceKind.parse` 落库，缺失/非法值统一回落 `AUTOMATED` ⇒ 列里**分不出「没声明」与「显式声明 AUTOMATED」**，而这正是本项要区分的两档。正解：读 `SubTaskSnapshot.context()` 的 `SubTaskContextKeys.ACCEPTANCE_KIND_DECLARED`（键定义 `SubTaskContextKeys:51`；写方 `PlannerDecomposeAsyncServiceImpl#…` 与 `SubTaskServiceImpl#记录声明` 两处），**不需要扩 port**。
+- **落点**：`AcceptanceVerifier`（判据抽到 `PublishGate`，`Result` 保持纯数据）+ `GitBoundarySyncService#onSubTaskApproved` 的 publish 分支前置调用。
+- **新原因码**：`git_acceptance_not_declared`（代码任务未声明命令）。**同批必改三处**：`ManualInterventionReasons.UNSETTLED_GIT_DELIVERY`、`REASON_*` 常量、前端原因文案映射——否则守卫只认旧集合、面板显示原码（判据 20）。
+- **单测**：上表 4 行各 1 例；反例必须落在「代码任务 + `NOT_APPLICABLE`」这条路径上，不许只测文档类放行（判据 35）；另加「`STRUCTURAL` + `NOT_APPLICABLE` ⇒ 放行」一例，锁死分档方向。
+
+#### ② 三 sha 一致闸
+
+- **做什么**：`AcceptanceVerifier#verify(taskId, subTaskId, command)` 增 `expectedSha`；验收输出留 `verifiedSha`；发布前按下列三条断言判定，违者 `DELIVERY_MISMATCH` 拦发布 + `markManual`：
+
+| 断言 | 关系 | 违反时 |
+|---|---|---|
+| `verifiedSha` vs **发布前任务分支 tip** | **等值** | 拦（本批主判据） |
+| `verifiedSha` 缺失 **且验收结论 `PASSED`** | — | fail-close（跑过命令却没记 sha） |
+| `reviewedSha` vs candidate | **祖先**（`isMergedInto`），不是等值 | 拦 |
+| `reviewedSha` 缺失 | — | fail-close（按违反处理，不 fail-open） |
+| 发布时 tip 读不到 | — | fail-close（独立原因 `TIP_UNREADABLE`） |
+
+- **★复核补两档（2026-12-13，原实现是 fail-open）**：交付时 `judge(...)` 只判「`verifiedSha` 非空且不等」，于是**「验收 `PASSED` 但 sha 为空」会掉进「文档档跳过断言 1」的分支直接放行**。两处订正：
+  - `judge` 增第 5 个入参 `verifiedShaRequired`，调用方传 `acceptance.status() == PASSED`——**由验收结论决定是否要求 sha，不由本类重判分档表**（否则同一分档两处写必分叉，判据 4）；为空即 `VERIFIED_SHA_MISSING` 拦。
+  - tip 读不到改用独立原因 `TIP_UNREADABLE`：原先复用 `VERIFIED_SHA_MISMATCH`，落库 `gateReason` 会把排障引向「验收后分支被推进」，而真实原因是仓库 / ref 打不开（判据 32：失败阶段先分清再归因）。
+- **`reviewedSha` 不能按等值实现**（2026-12-13 订正，原稿写「三 sha 同值」）：①全仓**没有任何 `reviewedSha` / `sourceSha` 持久化**（`grep reviewedSha` 在 `helloai-*/src` 0 命中），先有落点才谈等值；②审核对象是**执行者分支**、发布对象是**合并后的任务分支 tip**——产生 merge 提交时两者 sha **永远不等**（只有快进时才相等）。按等值实现会对正常的多子任务串行合并**误拦**。
+- **真正「同 sha 贯穿」留给 `GT-15`**：`candidateSha` 由候选集成产生，那时才能断言「验的 sha 就是发的 sha」。本项只保证「任务分支 tip 与 `verifiedSha` 一致」+「审核过的提交确实在 ancestry 里」。
+- **边界（必须写进 javadoc，别让下轮误判）**：本项**只做「记录 + 比对 + 拦截」**，不改沙箱取代码方式。沙箱仍跑 `/workspace/repo` 当前工作区，所以严格说这仍是「事后比对」而非「按 sha 验」。判据 37：本章节不能写成「已验证按 sha 执行」。
+- **单测**：`verifiedSha != tip` ⇒ 拦 + 原因码；`verifiedSha` 空且 `PASSED` ⇒ 拦（反例落在代码档这条路径上，判据 35）；`reviewedSha` 非祖先（构造 merge 提交后 `reviewedSha` = 执行者分支 tip）⇒ 拦；`reviewedSha` 缺失 ⇒ fail-close；tip 读不到 ⇒ `TIP_UNREADABLE`。
+
+#### ③ `verifiesCode` 声明化
+
+- **做什么**：`AcceptanceCommand` 增显式字段（planner 计划输出带 `verifiesCode`，与 `acceptanceCommand` 同源）；关键词启发式降为**兜底**并补全信号表（`make` / `go test` / `gradle` / `cargo` / `dotnet` / `pnpm`）；兜底判不出且任务非文档类 ⇒ 视为 `NOT_DECLARED`（走 `GT-13①` 拦发布）。
+- **依据**：`D3=A+B 兜底`——planner 写是主路径，平台按 BUILD 类补是兜底，**补不出来不许静默放行**。
+- **单测**：`make test` / `go test ./...` / `gradle test` 三条必须判为代码任务（当前会漏判为 `NOT_APPLICABLE`）；「无命令 + 非文档类」⇒ `NOT_DECLARED`。
+
+#### ④ 锁扩全程 + 失败回退
+
+- **做什么**：把 `onSubTaskApproved` 的「merge → verify → publish」整体纳入**同一把任务锁**（抽 `GitMergeCoordinator#withTaskLock(taskId, Supplier<T>)`，原 `mergeExecutorIntoTask` 改调它）；失败（verify 非 `PASSED` 或 publish 失败）⇒ 任务分支 reset 回**本次合并前 tip**，原 tip 记 `rolledBackFrom`，人工标记保留。
+- **口径精确化（对 `D1` 的技术订正，不改变裁定方向）**：`D1` 写的是「回退到 `baseSha`」。严格说应是**本次合并前 tip**（`preMergeSha`）——若同一任务前面已有通过的子任务，回退到 `baseSha` 会把它们的提交一起丢掉。首个子任务失败时两者相等，故「回退」语义不变。
+- **回退必须 ref 与工作区一起 reset**（2026-12-13 订正）：`Git.reset().setMode(ResetType.HARD).setRef(preMergeSha)`。只回退 ref 会留下**合并失败后的脏工作树**，下一次验收与合并都会看到脏状态（`git status` 非空 ⇒ 发布链拒绝、验收看到的是别人的残留）。**执行者分支保留**作证据：不删、不 reset。
+- **锁持有时长要写进判据**（2026-12-13 订正）：验收默认超时 `AcceptanceCommand.DEFAULT_TIMEOUT_SECONDS = 300`，锁扩全程意味着**同任务后续审批最多排队 ≈300s + merge/publish 耗时**。这是用串行换确定性所**接受的代价**，不是缺陷——写清以免下轮把它当性能 bug 改回去（改回去即失去「验收与发布不交叉」的保证）。
+- **`rolledBackFrom` 落哪（过渡取舍）**：`GT-13` 期间写进 `manualIntervention` 标记的 detail（`markManual(subTaskId, reason, Map)` 已支持 detail），**不新增列**——避免与 `GT-15` 的交付证据包两次迁移。代价是人工清除标记时明细丢失，故只作当下判读用途；持久审计在 `GT-15` 统一落 `task.delivery_evidence`。此取舍须在本章写明，防止下轮把它当「已落库」。
+- **单测/反例**：合并成功 + 验收失败（构造 `exit 1`）⇒ 任务分支 `rev-parse` 回到 `preMergeSha`、工作树 `git status` 为空（`HARD` reset 生效）、`rolledBackFrom` 等于失败前 tip；publish 失败（构造非法远端）⇒ 同样回退。
+
+### 出口判据（真机三条，缺一不算完成）
+
+> 2026-12-13：三条**全部通过**，证据见上文「真机三条判据」表。
+
+1. 代码任务未声明 `acceptanceCommand` ⇒ 发布被拒、`git_acceptance_not_declared` 可读、任务停在 `IN_PROGRESS`；
+2. 验收通过后人为再推进一版 ⇒ `verifiedSha != tip` ⇒ `DELIVERY_MISMATCH` 拦发布；
+3. 构造验收失败 ⇒ 任务分支回到 `preMergeSha`、**工作树 `git status` 为空**、`rolledBackFrom` 可查、`git_acceptance_failed` 仍挂。
+
+**不做**：不改沙箱取代码方式（`GT-15`）；不引入 `worktree`；不动 `GT-12B` 发布链（`D6`）；存量任务不回溯（`D4` 附注）。
+
+---
 
 ## 并行轨：`GT-10` 容器形态工作区可见性（部分完成）
 
@@ -281,7 +417,9 @@
 
 # 4. 验收总判据
 
-> 白名单仓库经 JGit 代 clone 进沙箱 `/workspace/repo`（commit 锁定）→ 平台侧工具做 git status/diff 审计、约束走 `repoPath` → 代码文件渐进提交 + 前置校验阻塞缺项 → reviewer 基于提交代码 + 同一规范验证并引用 diff → agent 分支可被取回、独立 clone 隔离、合并触发验收机重跑 → 同一子任务多次尝试各有分支且旧分支保留 → 内部产出在子任务边界单向发布到远端。`GT-0` 六项结论成立 + 五小步全通 + G-027 前置待验证项有结论，即验收通过。
+> 白名单仓库经 JGit 代 clone 进沙箱 `/workspace/repo`（commit 锁定）→ 平台侧工具做 git status/diff 审计、约束走 `repoPath` → 代码文件渐进提交 + 前置校验阻塞缺项 → reviewer 基于提交代码 + 同一规范验证并引用 diff → agent 分支可被取回、独立 clone 隔离、合并触发验收机重跑 → 同一子任务多次尝试各有分支且旧分支保留 → 内部产出在子任务边界单向发布到远端 → **交付闸门按类型分档、三 sha 同值、失败回退（`GT-13`）**。`GT-0` 六项结论成立 + 前五步全通 + `GT-13` 三条真机判据全通 + G-027 前置待验证项有结论，即验收通过。
+
+> **本判据不含项目级工作区与串行执行**：`GT-14` 的三条判据在 `plan/HelloAI 项目级工作区与串行交付实施计划（2026-12-13）.md` §3 内，不并入本判据——否则本计划永远等不到「验收通过」。
 
 **形态口径**：主链在「本地 IDEA 直跑」形态验收成立；「云服务器容器形态」需 `GT-10` 收口后单独补一轮，不拿本地结论替代容器结论。
 
@@ -291,16 +429,18 @@
 
 # 5. 编号与登记
 
-- 号段：`GT-0` ~ `GT-12`，`x` 为正整数、不跳号。
+- 号段：`GT-0` ~ `GT-13`，`x` 为正整数、不跳号。`GT-13` 于 2026-12-13 立项（`D1`/`D3`/`D4` 裁定后）。
+- **`GT-14` 起不属本计划**：`GT-14`~`GT-16` 由 `plan/HelloAI 项目级工作区与串行交付实施计划（2026-12-13）.md` 声明（共用 `GT` 前缀、按区间分工），本文件不得新增 `GT-14` 及以后编号。
 - `GT-11` 已由扩展号升为主链（`GT-4` / `GT-6` 前置）；`GT-10` 为并行轨；`GT-12` 拆 `A 前进` / `B 发布`、分两处落地。
-- 登记位置：差距表 §0（`G-033` 锚点）与 `G-027⑤⑥`。
+- 登记位置：差距表 §0（`G-033` 锚点）、`G-027⑤⑥`、`G-065`。
 
 ---
 
 # 6. 引用材料
 
 - 调研：`research/HelloAI git 能力集成与外部代码任务调研（2026-11-24）.md`
-- 设计：`design/HelloAI 交付编排能力设计.md`、`design/HelloAI 任务约束类型化设计（正式引入）.md`、`design/adr/ADR-008-task-decomposition-derivation.md`
-- 差距表：`G-033`（承载体）、`G-027`（Git 线⑤⑥）、`G-037`（`repoPath` 前置）
+- 设计：`design/HelloAI 交付编排能力设计.md`、`design/HelloAI 项目级工作区与 Git 交付闭环方案确认书（2026-12-13）.md`（`GT-13` 的唯一详述；`GT-14` 起见新计划）、`design/HelloAI 任务约束类型化设计（正式引入）.md`、`design/adr/ADR-008-task-decomposition-derivation.md`
+- 后序计划：`plan/HelloAI 项目级工作区与串行交付实施计划（2026-12-13）.md`（`GT-14`~`GT-16`）
+- 差距表：`G-033`（承载体）、`G-027`（Git 线⑤⑥）、`G-037`（`repoPath` 前置）、`G-065`（闸门强度 → `GT-13`）
 - 并行轴：`archive/implemented/HelloAI 视觉验收与沙箱浏览器实施计划（2026-11-24）.md`（平台不做自持浏览器）
 - 历史与逐批证据：`archive/reference/HelloAI git 能力集成实施计划（2026-11-24）· 批次演进记录（2026-11-30 归档）.md`

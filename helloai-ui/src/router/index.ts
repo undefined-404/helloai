@@ -39,6 +39,17 @@ const staticRoutes: RouteRecordRaw[] = [
   }
 ]
 
+// ── 开发环境专用：Git 交付面板骨架预览（mock 数据，不接后端）──
+// 为什么走静态路由：菜单树由后端下发，预览页不该出现在任何人的菜单里；
+// 生产构建下 import.meta.env.DEV === false，本分支整体被摇树，该路由不存在。
+if (import.meta.env.DEV) {
+  staticRoutes.push({
+    path: '/dev/git-delivery',
+    component: () => import('@/views/task/TaskGitDeliveryDemo.vue'),
+    meta: { title: 'Git 交付面板预览' }
+  })
+}
+
 const routes: RouteRecordRaw[] = [
   ...staticRoutes,
   {

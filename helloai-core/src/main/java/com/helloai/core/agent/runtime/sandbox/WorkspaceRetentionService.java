@@ -5,7 +5,10 @@ import com.helloai.common.config.WorkspaceRetentionProperties;
 import com.helloai.core.agent.port.AttachmentPort;
 import com.helloai.core.agent.port.AttachmentRef;
 import com.helloai.core.agent.port.TaskStatePort;
+import com.helloai.core.agent.runtime.git.UnpushedCommitGuard;
+import com.helloai.core.system.port.TaskWorkspacePort;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -49,8 +52,8 @@ import java.util.stream.Stream;
  * <ol>
  *   <li><b>删除前三判据全过</b>：容器不在池 + 任务行已终态（或无主）且超窗 + 目录内交付物已进
  *       {@code attachment}。缺一条就不删——三条各自都能独立地造成「删掉唯一副本」。</li>
- *   <li><b>只删 {@code task-{id}} 这一层</b>，绝不对 root 通配。解析不出 ID 的条目
- *       （{@code scope-*} / 用户自建目录）一律跳过。</li>
+ *   <li><b>只删本类管辖的两层</b>：{@code task-{id}} 与 {@code workspace-{id}}，绝不对 root 通配。
+ *       解析不出 ID 的条目（{@code scope-*} / 用户自建目录）一律跳过。</li>
  *   <li><b>不与容器释放同一处执行</b>：容器 kill 失败只 warn（可重建），目录删失败必须
  *       {@code error} 留痕（不可重建，静默即永久泄漏）。</li>
  *   <li><b>默认关闭 + 默认只观察</b>：{@code enabled=false} 空转、{@code dryRun=true} 只打清单。
@@ -70,13 +73,26 @@ import java.util.stream.Stream;
  *       排除之后，纯代码任务（只动仓库）可以直接回收，写文档的任务要等附件登记——这个分野是
  *       有意的：顶层 {@code .md} 才是「没有第二份副本」的那类文件。</li>
  * </ul>
+ *
+ * <h2>共享工作区（{@code workspace-*}，`GT-14`）的三条额外判据</h2>
+ * <ol>
+ *   <li><b>不按年龄回收</b>：共享目录是任务间唯一的一份仓库，{@code due} 恒为 false，
+ *       只可能在配额压力下被 LRU evict；</li>
+ *   <li><b>非终态任务引用中不回收</b>（{@code TaskStatePort#hasActiveTaskInWorkspace}）——
+ *       任一任务没跑完，下一次沙箱命令就可能要写这份目录；</li>
+ *   <li><b>未推提交守卫</b>（{@link UnpushedCommitGuard}）：平台仓或任一执行方 clone 里
+ *       存在「本地领先远端」或「{@code --no-merged} 基线」的提交即拒删——那可能是唯一副本。</li>
+ * </ol>
+ * <p>容器在册判据对共享目录按其 {@code workspace-{W}} 句柄询问（{@code hasActiveWorkspace}），
+ * 不能按任务问：同一 workspace 的其他任务仍可能挂着这个挂载根。</p>
  */
 @Slf4j
 @Component
 public class WorkspaceRetentionService {
 
-    /** 目录名前缀：只有 {@code task-*} 参与本类回收（见类注释「诚实边界」）。 */
+    /** 目录名前缀：{@code task-*} 走原三判据（`GT-2`），{@code workspace-*} 走共享三判据（`GT-14`）。 */
     private static final String TASK_PREFIX = WorkspaceRef.Kind.TASK.code() + "-";
+    private static final String WORKSPACE_PREFIX = WorkspaceRef.Kind.WORKSPACE.code() + "-";
 
     /** 交付物扫描要跳过的子树（`GT-2`）：仓库与执行方 clone 里有大量同名 {@code README.md}。 */
     private static final Set<String> NON_DELIVERABLE_ROOTS =
@@ -100,17 +116,37 @@ public class WorkspaceRetentionService {
     private final TaskStatePort taskStatePort;
     private final AttachmentPort attachmentPort;
     private final SandboxExecutionService sandboxExecutionService;
+    private final TaskWorkspacePort taskWorkspacePort;
 
+    /**
+     * Spring 装配入口（本类另有测试专用构造器，必须显式指明用哪个）。
+     *
+     * <p>不加 {@code @Autowired} 时 Spring 找不到唯一的候选构造器，会退回去找无参构造器，
+     * 结果是 {@code No default constructor found}、整个应用上下文起不来。</p>
+     */
+    @Autowired
     public WorkspaceRetentionService(OpenSandboxProperties sandboxProperties,
                                      WorkspaceRetentionProperties retentionProperties,
                                      TaskStatePort taskStatePort,
                                      AttachmentPort attachmentPort,
-                                     SandboxExecutionService sandboxExecutionService) {
+                                     SandboxExecutionService sandboxExecutionService,
+                                     TaskWorkspacePort taskWorkspacePort) {
         this.sandboxProperties = sandboxProperties;
         this.retentionProperties = retentionProperties;
         this.taskStatePort = taskStatePort;
         this.attachmentPort = attachmentPort;
         this.sandboxExecutionService = sandboxExecutionService;
+        this.taskWorkspacePort = taskWorkspacePort;
+    }
+
+    /** 测试专用：无 workspace 缓存通道（删除共享目录时不 evict）。 */
+    WorkspaceRetentionService(OpenSandboxProperties sandboxProperties,
+                              WorkspaceRetentionProperties retentionProperties,
+                              TaskStatePort taskStatePort,
+                              AttachmentPort attachmentPort,
+                              SandboxExecutionService sandboxExecutionService) {
+        this(sandboxProperties, retentionProperties, taskStatePort, attachmentPort,
+                sandboxExecutionService, null);
     }
 
     /**
@@ -125,14 +161,18 @@ public class WorkspaceRetentionService {
      * @param deletedByQuota   因配额上限而额外删除
      * @param failed           删除失败（残留需人工清理）
      * @param dryRun           本轮是否只观察
+     * @param skippedWorkspaceActive 共享工作区仍被非终态任务引用而跳过（`GT-14`）
+     * @param skippedUnpushed  共享工作区存在未推提交而跳过（`GT-14`）
+     * @param deletedWorkspace 删除的共享工作区数（只可能来自配额淘汰，`GT-14`）
      */
     public record Report(int scanned, int skippedActive, int skippedInUse, int skippedUnarchived,
                          int skippedNotDue, int deletedByAge, int deletedByQuota, int failed,
-                         boolean dryRun) {
+                         boolean dryRun, int skippedWorkspaceActive, int skippedUnpushed,
+                         int deletedWorkspace) {
 
         /** 空转的一轮（功能关闭 / 未配工作区根）。 */
         public static Report empty(boolean dryRun) {
-            return new Report(0, 0, 0, 0, 0, 0, 0, 0, dryRun);
+            return new Report(0, 0, 0, 0, 0, 0, 0, 0, dryRun, 0, 0, 0);
         }
 
         /** 本轮是否什么都没做（用于抑制无意义日志）。 */
@@ -142,7 +182,7 @@ public class WorkspaceRetentionService {
 
         /** 本轮实际（或 dry-run 下「本会」）删除的目录数。 */
         public int deleted() {
-            return deletedByAge + deletedByQuota;
+            return deletedByAge + deletedByQuota + deletedWorkspace;
         }
     }
 
@@ -177,7 +217,7 @@ public class WorkspaceRetentionService {
     // ------------------------------------------------------------------ 扫描
 
     private Report scan(Path rootDir, boolean dryRun) {
-        List<Path> dirs = listTaskDirs(rootDir);
+        List<Path> dirs = listManagedDirs(rootDir);
         if (dirs.isEmpty()) {
             return Report.empty(dryRun);
         }
@@ -187,15 +227,43 @@ public class WorkspaceRetentionService {
         int skippedInUse = 0;
         int skippedUnarchived = 0;
         int skippedNotDue = 0;
-        // 可删集合（三判据全过，与时间无关）：既供第 ② 层按保留期删，也供第 ③ 层按 LRU 淘汰
+        int skippedWorkspaceActive = 0;
+        int skippedUnpushed = 0;
+        // 可删集合（判据全过，与时间无关）：既供第 ② 层按保留期删，也供第 ③ 层按 LRU 淘汰
         List<Candidate> deletable = new ArrayList<>();
 
         for (Path dir : dirs) {
-            Long taskId = parseTaskId(dir.getFileName().toString());
+            String name = dir.getFileName().toString();
+            Long taskId = parseTaskId(name);
             if (taskId == null) {
-                // 名字不合规（scope-* / 用户自建目录）：一个字节都不动。debug 级即可——
-                // 它不是异常，只是「不归本类管」；真需要排查时按目录名一眼能看出来
-                log.debug("跳过非任务工作区目录（不参与回收）: {}", dir.getFileName());
+                Long workspaceId = parseWorkspaceId(name);
+                if (workspaceId == null) {
+                    // 名字不合规（scope-* / 用户自建目录）：一个字节都不动
+                    log.debug("跳过非管辖工作区目录（不参与回收）: {}", name);
+                    continue;
+                }
+                scanned++;
+                if (taskStatePort.hasActiveTaskInWorkspace(workspaceId)) {
+                    // 还有任务没跑完 ⇒ 它随时可能再写这份共享仓库
+                    skippedWorkspaceActive++;
+                    continue;
+                }
+                if (sandboxExecutionService.hasActiveWorkspace(workspaceId)) {
+                    // 同一 workspace 的其他任务仍挂着这个挂载根；删目录会让容器内 /workspace 变空
+                    skippedInUse++;
+                    continue;
+                }
+                List<String> unpushed = UnpushedCommitGuard.blockers(dir);
+                if (!unpushed.isEmpty()) {
+                    skippedUnpushed++;
+                    log.info("共享工作区保留：存在未推 / 未合入基线的提交，删除可能失去唯一副本"
+                            + ": workspaceId={}, dir={}, reasons={}", workspaceId, dir, unpushed);
+                    continue;
+                }
+                FileTime workspaceActivity = lastActivity(dir);
+                // ★共享目录不按年龄删（due 恒 false）：只可能在配额层被 LRU 淘汰
+                deletable.add(new Candidate(Scope.WORKSPACE, dir, workspaceId, workspaceActivity,
+                        now - workspaceActivity.toMillis(), false));
                 continue;
             }
             scanned++;
@@ -213,7 +281,7 @@ public class WorkspaceRetentionService {
             // 容器 / 交付物两道判据仍在下面照跑，不会删正在使用或唯一副本；
             // CANCELLED 的现场仍按失败档长留（success() 只认 DONE）。
             boolean publishedReclaimable = state.success() && state.publishedRemote();
-            Candidate candidate = new Candidate(dir, taskId, activity, now - activity.toMillis());
+            Candidate candidate = new Candidate(Scope.TASK, dir, taskId, activity, now - activity.toMillis());
             // ★未到保留期的目录**照样**要过「容器 / 交付物」两道判定，不能提前 continue：
             //   配额层（第 ③ 层）的候选就是这份集合——时间窗挡不住量，盘满时正是靠
             //   「未到期但确实可删」的目录腾地方。若在这里按时间窗提前跳过，配额层会永远
@@ -241,7 +309,7 @@ public class WorkspaceRetentionService {
         int deletedByAge = 0;
         int failed = 0;
         for (Candidate candidate : deletable) {
-            if (!candidate.due()) {
+            if (candidate.scope() != Scope.TASK || !candidate.due()) {
                 continue;
             }
             if (deleteOne(candidate, dryRun, "age")) {
@@ -250,17 +318,19 @@ public class WorkspaceRetentionService {
                 failed++;
             }
         }
-        int deletedByQuota = reclaimByQuota(rootDir, dryRun, deletable);
+        QuotaResult quota = reclaimByQuota(rootDir, dryRun, deletable);
 
         return new Report(scanned, skippedActive, skippedInUse, skippedUnarchived, skippedNotDue,
-                deletedByAge, deletedByQuota, failed, dryRun);
+                deletedByAge, quota.total(), failed, dryRun, skippedWorkspaceActive, skippedUnpushed,
+                quota.workspace());
     }
 
-    /** 枚举根下的 {@code task-*} 目录（按目录名排序，保证同一状态下多轮结论可比）。 */
-    private List<Path> listTaskDirs(Path rootDir) {
+    /** 枚举根下本类管辖的两类目录（{@code task-*} / {@code workspace-*}，按名字排序保证可复现）。 */
+    private List<Path> listManagedDirs(Path rootDir) {
         try (Stream<Path> stream = Files.list(rootDir)) {
             return stream.filter(Files::isDirectory)
-                    .filter(p -> parseTaskId(p.getFileName().toString()) != null)
+                    .filter(p -> parseTaskId(p.getFileName().toString()) != null
+                            || parseWorkspaceId(p.getFileName().toString()) != null)
                     .sorted(Comparator.comparing(Path::toString))
                     .limit(retentionProperties.getBatchLimit())
                     .toList();
@@ -283,18 +353,18 @@ public class WorkspaceRetentionService {
      * 若只淘汰「已超期」，此时它们已被第 ② 层删完，配额层会永远无事可做，而盘照旧满。</p>
      *
      * @param deletable 扫描阶段已通过三判据的目录（含未到期的）
-     * @return 因配额额外删除的目录数
+     * @return 因配额额外删除的目录数（总数 + 其中共享工作区数，`GT-14`）
      */
-    private int reclaimByQuota(Path rootDir, boolean dryRun, List<Candidate> deletable) {
+    private QuotaResult reclaimByQuota(Path rootDir, boolean dryRun, List<Candidate> deletable) {
         long limitBytes = retentionProperties.getMaxTotalGb() * BYTES_PER_GB;
         if (limitBytes <= 0) {
             // `<=0` = 显式关闭配额（不是「上限为零」）：当作上限 0 会在误填时每轮全量淘汰，
             // 现场表现为「盘不满了、目录也没了」，比「配额不生效」难查得多
-            return 0;
+            return QuotaResult.NONE;
         }
         long used = directorySize(rootDir);
         if (used <= limitBytes) {
-            return 0;
+            return QuotaResult.NONE;
         }
         // 只留「还在盘上」的（第 ② 层可能已删掉一部分；dry-run 下都没删，按原样算）
         List<Candidate> remaining = new ArrayList<>(deletable);
@@ -304,11 +374,12 @@ public class WorkspaceRetentionService {
             log.warn("工作区根占用已超上限，但可删集合为空：清理无法缓解，需调整保留期或扩容"
                             + ": root={}, usedMB={}, limitMB={}",
                     rootDir, used / 1024 / 1024, limitBytes / 1024 / 1024);
-            return 0;
+            return QuotaResult.NONE;
         }
-        // LRU：最久未活跃的先淘汰（activity 升序；相同时按 taskId 定序，保证多轮结论可复现）
-        remaining.sort(Comparator.comparing(Candidate::activity).thenComparing(Candidate::taskId));
+        // LRU：最久未活跃的先淘汰（activity 升序；相同时按 refId 定序，保证多轮结论可复现）
+        remaining.sort(Comparator.comparing(Candidate::activity).thenComparing(Candidate::refId));
         int reclaimed = 0;
+        int workspaceReclaimed = 0;
         for (Candidate candidate : remaining) {
             if (used <= limitBytes) {
                 break;
@@ -317,10 +388,19 @@ public class WorkspaceRetentionService {
             long size = directorySize(candidate.dir());
             if (deleteOne(candidate, dryRun, "quota")) {
                 reclaimed++;
+                if (candidate.scope() == Scope.WORKSPACE) {
+                    workspaceReclaimed++;
+                }
                 used -= size;
             }
         }
-        return reclaimed;
+        return new QuotaResult(reclaimed, workspaceReclaimed);
+    }
+
+    /** 配额淘汰结果：总数 + 其中共享工作区数（其余计入 {@code deletedByQuota}）。 */
+    private record QuotaResult(int total, int workspace) {
+
+        static final QuotaResult NONE = new QuotaResult(0, 0);
     }
 
     // ------------------------------------------------------------------ 删除
@@ -328,19 +408,26 @@ public class WorkspaceRetentionService {
     /** 删除一个候选目录（dry-run 时只打清单，一个字节都不删）。 */
     private boolean deleteOne(Candidate candidate, boolean dryRun, String tag) {
         if (dryRun) {
-            log.info("[dry-run] 本会回收工作区目录（未执行）: tag={}, taskId={}, dir={}, lastActivity={}",
-                    tag, candidate.taskId(), candidate.dir(), candidate.activity());
+            log.info("[dry-run] 本会回收工作区目录（未执行）: tag={}, scope={}, refId={}, dir={}, lastActivity={}",
+                    tag, candidate.scope(), candidate.refId(), candidate.dir(), candidate.activity());
             return true;
         }
         List<Path> blocked = WorkspaceDirectoryCleaner.deleteRecursively(
                 candidate.dir(), "retention-" + tag);
         if (blocked.isEmpty()) {
-            log.info("工作区目录已回收: tag={}, taskId={}, dir={}", tag, candidate.taskId(), candidate.dir());
+            if (candidate.scope() == Scope.WORKSPACE && taskWorkspacePort != null) {
+                // 失效锚之一（`GT-14`）：目录已不在盘上，缓存里的「task → workspace」应立即失效，
+                // 否则同进程内后续任务仍会解析到刚被删的共享目录
+                taskWorkspacePort.evictWorkspace(candidate.refId());
+            }
+            log.info("工作区目录已回收: tag={}, scope={}, refId={}, dir={}",
+                    tag, candidate.scope(), candidate.refId(), candidate.dir());
             return true;
         }
         // 删不掉必须 error（不是 warn）：目录不可重建，静默残留即永久泄漏
         log.error("工作区目录回收失败，残留需人工清理（不可重建，静默即永久泄漏）"
-                + ": tag={}, taskId={}, dir={}, blocked={}", tag, candidate.taskId(), candidate.dir(), blocked);
+                        + ": tag={}, scope={}, refId={}, dir={}, blocked={}",
+                tag, candidate.scope(), candidate.refId(), candidate.dir(), blocked);
         return false;
     }
 
@@ -456,10 +543,24 @@ public class WorkspaceRetentionService {
      * {@code null}（调用方跳过）——<b>绝不猜</b>：猜错一个 ID 就可能删掉别人任务的目录。</p>
      */
     static Long parseTaskId(String name) {
-        if (name == null || !name.startsWith(TASK_PREFIX)) {
+        return parseId(name, TASK_PREFIX);
+    }
+
+    /**
+     * 从目录名解析 workspace ID（{@code workspace-123} ⇒ {@code 123}）。
+     *
+     * <p>与 {@link #parseTaskId} 同一条「绝不猜」纪律：只认 {@code workspace-{正整数}}，
+     * 其余（含 {@code workspace-7-copy}）一律 {@code null}。两个前缀互斥，解析顺序无歧义。</p>
+     */
+    static Long parseWorkspaceId(String name) {
+        return parseId(name, WORKSPACE_PREFIX);
+    }
+
+    private static Long parseId(String name, String prefix) {
+        if (name == null || !name.startsWith(prefix)) {
             return null;
         }
-        String idText = name.substring(TASK_PREFIX.length());
+        String idText = name.substring(prefix.length());
         if (idText.isEmpty()) {
             return null;
         }
@@ -484,23 +585,30 @@ public class WorkspaceRetentionService {
         return root == null || root.isBlank() ? null : root.trim();
     }
 
+    /** 目录归属：{@code task-*} 走 GT-2 三判据；{@code workspace-*} 走 GT-14 共享判据（永不按年龄删）。 */
+    private enum Scope {
+        TASK, WORKSPACE
+    }
+
     /**
-     * 一个候选目录（三判据已过）。
+     * 一个候选目录（判据已过）。
      *
+     * @param scope    目录归属（决定日志字段与删除后的失效动作）
      * @param dir      目录
-     * @param taskId   任务 ID
+     * @param refId    任务 ID（{@code TASK}）或 workspace ID（{@code WORKSPACE}）
      * @param activity 最后活跃时间（保留期与 LRU 的共同基准）
      * @param idleMs   距今闲置毫秒
-     * @param due      是否已过保留期（第 ② 层只删 {@code due=true}；第 ③ 层两种都可用）
+     * @param due      是否已过保留期（第 ② 层只删 {@code TASK} 且 {@code due=true}；第 ③ 层两种都可用）
      */
-    private record Candidate(Path dir, Long taskId, FileTime activity, long idleMs, boolean due) {
+    private record Candidate(Scope scope, Path dir, Long refId, FileTime activity, long idleMs,
+                             boolean due) {
 
-        Candidate(Path dir, Long taskId, FileTime activity, long idleMs) {
-            this(dir, taskId, activity, idleMs, true);
+        Candidate(Scope scope, Path dir, Long refId, FileTime activity, long idleMs) {
+            this(scope, dir, refId, activity, idleMs, true);
         }
 
         Candidate withDue(boolean value) {
-            return new Candidate(dir, taskId, activity, idleMs, value);
+            return new Candidate(scope, dir, refId, activity, idleMs, value);
         }
     }
 }

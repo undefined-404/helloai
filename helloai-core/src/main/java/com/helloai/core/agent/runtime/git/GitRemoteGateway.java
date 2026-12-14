@@ -242,7 +242,8 @@ public class GitRemoteGateway {
      * review 前从<b>显式远端 URL</b> 取回外部执行者分支。
      *
      * <p><b>为什么不能用 exec clone 的 origin</b>：外部任务的 exec clone 是从平台本地镜像
-     * clone 的，origin 指向 `{root}/task-{T}/repo`，那里永远只有 base；外部 agent 的提交
+     * clone 的，origin 指向平台任务级目录（{@code {root}/workspace-{W}/repo}，存量任务为
+     * {@code {root}/task-{T}/repo}），那里永远只有 base；外部 agent 的提交
      * 只在 `gitDispatch.repoUrl` 指向的真实远端。必须按载荷里的 repoUrl fetch。</p>
      */
     public BranchFetchResult fetchBranchForReviewFromRemote(Path repoDir, String remoteUrl, String branchName) {

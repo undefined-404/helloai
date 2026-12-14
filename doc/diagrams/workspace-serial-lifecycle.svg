@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 320" width="680" height="320" role="img" aria-label="单 workspace 串行执行的最小生命周期循环">
+  <title>单 workspace 串行执行的最小生命周期循环</title>
+  <desc>一个 workspace 内只有一份项目代码，需求按选项目、聊需求、执行验收、交付释放租约四步循环；同一时刻只有一个任务持有租约。</desc>
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M2 1 L8 5 L2 9" fill="none" stroke="#8c959f" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+  <style>
+    .t{font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+    .ttl{font-size:12px;font-weight:600;fill:#1f2328}
+    .sub{font-size:10px;fill:#57606a}
+    .note{font-size:10px;fill:#57606a}
+    .box{fill:#ffffff;stroke:#d0d7de;stroke-width:1}
+    .dash{fill:none;stroke:#8c959f;stroke-width:1;stroke-dasharray:5 4}
+    .arw{stroke:#8c959f;stroke-width:1.4;fill:none;marker-end:url(#ar)}
+    .chip{fill:#f6f8fa;stroke:#d0d7de;stroke-width:1}
+  </style>
+
+  <rect x="40" y="38" width="600" height="206" rx="16" fill="#fbfcfd" stroke="#d0d7de" stroke-width="1" stroke-dasharray="5 4"/>
+  <text class="t sub" x="56" y="60">workspace-{W} · 唯一一份项目代码</text>
+  <text class="t sub" x="624" y="60" text-anchor="end">同一时刻只跑一个任务</text>
+
+  <!-- 四步 -->
+  <g class="t">
+    <rect x="56" y="76" width="124" height="56" rx="8" fill="#ffffff" stroke="#0969da" stroke-width="1"/>
+    <text class="ttl" x="118" y="98" text-anchor="middle">选项目</text>
+    <text class="sub" x="118" y="116" text-anchor="middle">建一份工作区</text>
+
+    <rect x="204" y="76" width="124" height="56" rx="8" fill="#ffffff" stroke="#0969da" stroke-width="1"/>
+    <text class="ttl" x="266" y="98" text-anchor="middle">聊需求</text>
+    <text class="sub" x="266" y="116" text-anchor="middle">拆解出计划</text>
+
+    <rect x="352" y="76" width="124" height="56" rx="8" fill="#fffdf5" stroke="#9a6700" stroke-width="1"/>
+    <text class="ttl" x="414" y="98" text-anchor="middle">执行 · 验收</text>
+    <text class="sub" x="414" y="116" text-anchor="middle">先拿到租约</text>
+
+    <rect x="500" y="76" width="124" height="56" rx="8" fill="#ffffff" stroke="#0969da" stroke-width="1"/>
+    <text class="ttl" x="562" y="98" text-anchor="middle">交付</text>
+    <text class="sub" x="562" y="116" text-anchor="middle">释放租约</text>
+  </g>
+
+  <line class="arw" x1="182" y1="104" x2="199" y2="104"/>
+  <line class="arw" x1="330" y1="104" x2="347" y2="104"/>
+  <line class="arw" x1="478" y1="104" x2="495" y2="104"/>
+
+  <!-- 回环 -->
+  <path class="arw" d="M562 132 L562 168 L118 168 L118 136"/>
+
+  <text class="t note" x="340" y="162" text-anchor="middle" fill="#1f2328">下一个需求，仍落在这个 workspace</text>
+
+  <!-- 租约信息条 -->
+  <rect x="56" y="182" width="568" height="24" rx="6" fill="#f6f8fa" stroke="#d0d7de" stroke-width="0.8"/>
+  <g class="t note">
+    <text x="70" y="198">租约 = 同一 workspace 的执行权</text>
+    <text x="304" y="198">TTL 到期自动回收 · 执行中心跳续租</text>
+    <text x="624" y="198" text-anchor="end">人工可强制释放</text>
+  </g>
+
+  <!-- 关键约束 -->
+  <g class="t">
+    <text class="ttl" x="40" y="266" fill="#1f2328">三条不变量</text>
+    <rect class="chip" x="40" y="276" width="192" height="30" rx="6"/>
+    <text class="note" x="52" y="295">① 一个 workspace 只有一份代码</text>
+    <rect class="chip" x="244" y="276" width="196" height="30" rx="6"/>
+    <text class="note" x="256" y="295">② 同一时刻只有一个任务持有</text>
+    <rect class="chip" x="452" y="276" width="188" height="30" rx="6"/>
+    <text class="note" x="464" y="295">③ 未交付不得放锁（占到底）</text>
+  </g>
+</svg>

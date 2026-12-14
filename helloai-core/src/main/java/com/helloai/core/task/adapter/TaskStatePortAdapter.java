@@ -1,5 +1,7 @@
 package com.helloai.core.task.adapter;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.helloai.common.constant.TaskStatus;
 import com.helloai.core.agent.port.TaskStatePort;
 import com.helloai.core.agent.runtime.git.GitBoundarySyncService;
 import com.helloai.core.task.entity.Task;
@@ -35,6 +37,18 @@ public class TaskStatePortAdapter implements TaskStatePort {
             return TaskStateSnapshot.absent();
         }
         return new TaskStateSnapshot(true, task.getStatus(), publishedRemote(task));
+    }
+
+    @Override
+    public boolean hasActiveTaskInWorkspace(Long workspaceId) {
+        if (workspaceId == null) {
+            return false;
+        }
+        // 终态集合直接枚举：新增非终态（如 QUEUED）不会误放行；逻辑删除由 @TableLogic 自动过滤
+        Long count = taskService.getBaseMapper().selectCount(new LambdaQueryWrapper<Task>()
+                .eq(Task::getWorkspaceId, workspaceId)
+                .notIn(Task::getStatus, TaskStatus.DONE, TaskStatus.CANCELLED));
+        return count != null && count > 0;
     }
 
     /**

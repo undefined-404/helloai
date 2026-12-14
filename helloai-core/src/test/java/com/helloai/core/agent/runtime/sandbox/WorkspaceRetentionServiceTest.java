@@ -296,9 +296,62 @@ class WorkspaceRetentionServiceTest {
         assertThat(WorkspaceRetentionService.parseTaskId("subtask-7")).isNull();
         assertThat(WorkspaceRetentionService.parseTaskId("scope-7")).isNull();
         assertThat(WorkspaceRetentionService.parseTaskId("task-7-copy")).isNull();
+        assertThat(WorkspaceRetentionService.parseWorkspaceId("workspace-9")).isEqualTo(9L);
+        assertThat(WorkspaceRetentionService.parseWorkspaceId("workspace-")).isNull();
+        assertThat(WorkspaceRetentionService.parseWorkspaceId("workspace-9-copy")).isNull();
+        assertThat(WorkspaceRetentionService.parseWorkspaceId("task-9")).isNull();
+        assertThat(WorkspaceRetentionService.parseTaskId("workspace-9")).isNull();
     }
 
-    // ---------------------------------------------------------------- 6. 配额层
+    // ---------------------------------------------------------------- 5.b 共享工作区（GT-14）
+
+    @Test
+    @DisplayName("★共享工作区不按年龄删：即使非常旧、无任务引用，时间窗也不动手")
+    void workspaceDirIsNeverReclaimedByAge() throws IOException {
+        Path dir = Files.createDirectories(root.resolve("workspace-77"));
+        ageDir(dir, 10_000);
+
+        WorkspaceRetentionService.Report report = service.reapOnce();
+
+        assertThat(report.deleted()).isZero();
+        assertThat(Files.exists(dir)).as("共享目录的唯一删除入口是配额，时间窗不许动手").isTrue();
+    }
+
+    @Test
+    @DisplayName("★共享工作区仍被非终态任务引用 ⇒ 不删（配额再紧也不删）")
+    void workspaceReferencedByActiveTaskIsKept() throws IOException {
+        props.setMaxTotalGb(1);
+        Path dir = Files.createDirectories(root.resolve("workspace-78"));
+        Files.createDirectories(dir.resolve(WorkspaceLayout.REPO_LEAF));
+        sparseFile(dir, "payload.bin", 1_200L * 1024 * 1024);
+        statePort.activeWorkspace(78L);
+
+        WorkspaceRetentionService.Report report = service.reapOnce();
+
+        assertThat(report.skippedWorkspaceActive()).isEqualTo(1);
+        assertThat(Files.exists(dir)).isTrue();
+    }
+
+    @Test
+    @DisplayName("★共享工作区有未推提交（无远端可证明）⇒ 不删")
+    void workspaceWithUnpushedCommitIsKept() throws IOException {
+        Path dir = Files.createDirectories(root.resolve("workspace-79"));
+        Path repo = Files.createDirectories(dir.resolve(WorkspaceLayout.REPO_LEAF));
+        try (var git = org.eclipse.jgit.api.Git.init().setDirectory(repo.toFile()).call()) {
+            Files.writeString(repo.resolve("README.md"), "# x");
+            git.add().addFilepattern("README.md").call();
+            git.commit().setMessage("local only").setAuthor("t", "t@example.com")
+                    .setCommitter("t", "t@example.com").call();
+        } catch (Exception e) {
+            throw new IOException("造 git 夹具失败", e);
+        }
+
+        WorkspaceRetentionService.Report report = service.reapOnce();
+
+        assertThat(report.skippedUnpushed()).as("无任何远端引用 ⇒ 不能证明已推送").isEqualTo(1);
+        assertThat(Files.exists(dir)).isTrue();
+    }
+
 
     @Test
     @DisplayName("★配额上限：超阈值时按 LRU 淘汰「未到期但可删」的目录")
@@ -407,6 +460,7 @@ class WorkspaceRetentionServiceTest {
 
         private final Map<Long, TaskStatus> states = new HashMap<>();
         private final Set<Long> published = new HashSet<>();
+        private final Set<Long> activeWorkspaces = new HashSet<>();
         private int queries;
 
         void put(Long taskId, TaskStatus status) {
@@ -424,6 +478,15 @@ class WorkspaceRetentionServiceTest {
                 return TaskStateSnapshot.absent();
             }
             return new TaskStateSnapshot(true, states.get(taskId), published.contains(taskId));
+        }
+
+        @Override
+        public boolean hasActiveTaskInWorkspace(Long workspaceId) {
+            return workspaceId != null && activeWorkspaces.contains(workspaceId);
+        }
+
+        void activeWorkspace(Long workspaceId) {
+            activeWorkspaces.add(workspaceId);
         }
     }
 

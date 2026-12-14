@@ -155,6 +155,7 @@
     | `spec` | 沙箱规格名 | 省略即平台默认规格（`python:3.12`，**没有 JDK/Maven、无外网**）。**`mvn` 类命令必须写 `"java"`**；其它命令省略 |
     | `timeoutSeconds` | 超时 | 省略即 300。纯离线单测可省略 |
     | `expectExitCode` | 期望退出码 | 省略即 0。**只有「非零也算通过」时才写** |
+    | `verifiesCode` | 这条命令是否在验代码产物 | 省略即平台按关键词启发式判断。**勘察类命令（`ls` / `git rev-parse` 等不验码的）应显式写 `false`**；验码命令不必写 |
 
     **写命令的硬约束**（写错不报错，只会让验收恒过或恒不过）：
     - **网络口径**：默认镜像（python）**无外网**；声明 `"spec": "java"` 时只放行 Maven Central，
@@ -176,10 +177,15 @@
     示例（Java 单模块）：`{"cmd": "mvn -B -pl helloai-core test -DskipTests=false && echo ACCEPTANCE_OK", "spec": "java", "timeoutSeconds": 1800}`
     示例（前端，依赖须已在仓库内——node 规格禁网）：`{"cmd": "npm run test -- --run && echo ACCEPTANCE_OK", "cwd": "web", "spec": "node"}`
     示例（无需跑测试的静态断言）：`{"cmd": "test -s src/main/java/EnvUtils.java && echo ACCEPTANCE_OK"}`
+    示例（勘察类、不验代码）：`{"cmd": "ls -la && echo ACCEPTANCE_OK", "verifiesCode": false}`
 
     **不要填的情况**：`STRUCTURAL` / `REVIEWED` / `ATTESTED` 三类**一律不要填**
     （它们的判定者不是机器，塞一条命令等于假装机器验过了）；也可以整字段省略 ——
-    省略 = 本子任务不适用验收机，**放行发布**（不是失败）。
+    对这三类，省略 = 本子任务不适用验收机，**放行发布**（不是失败）。
+
+    **⚠ `AUTOMATED` 不能省**：标了 `AUTOMATED`（代码 / 配置 / 数据类）却省略 `acceptanceCommand`，
+    平台会把它判成「代码任务没写测试」并**拦发布**（`GT-13`，D4）。确实验不了代码的勘察类子任务，
+    给一条能自证的只读命令并写 `"verifiesCode": false`，不要直接省略。
 12. **执行环境前置（env-first）**：写 content 之前先判断本子任务**能不能在给定环境里做完**——三问：
     代码在哪 / 跑得动吗 / 连什么库（对应上文「执行环境声明」段）。
 
@@ -324,7 +330,7 @@
     "deliverable": "交付物描述",
     "acceptance": "验收标准",
     "acceptanceKind": "AUTOMATED",
-    "acceptanceCommand": {"cmd": "mvn -q -o test -Dtest=EnvUtilsTest && echo ACCEPTANCE_OK", "timeoutSeconds": 600},
+    "acceptanceCommand": {"cmd": "mvn -B test -Dtest=EnvUtilsTest -DskipTests=false && echo ACCEPTANCE_OK", "spec": "java", "timeoutSeconds": 1800},
     "priority": "HIGH",
     "dependsOn": [],
     "contract": false,
@@ -341,7 +347,7 @@
   ]
 }
 
-`drafts` 元素字段全部必填；acceptanceKind 只能取 AUTOMATED / STRUCTURAL / REVIEWED / ATTESTED，且必须与 acceptance 的写法一致（见第 11 条表格）；priority 只能取 HIGH / MEDIUM / LOW；dependsOn 是整数数组（前置子任务序号，无依赖填 []）；contract 只能取 true / false（契约定义子任务，全任务至多 1 个且必须排第 1 位；仅 BUILD 原型可为 true）；requiredSkills 只能取「平台技能目录」内已登记标签（无则填 []）；constraints 仅 COARSE 粒度必填、其余档位可空；constraintRefs 数组（**默认取「平台默认契约集」骨架并按子任务裁剪，不得输出空数组**——若 constraints 写了 code-style 的适用章节，此处必须给出同 scope 的 code-style 条目；仅在完全不涉及任何产物质量判定时省略，并在 constraints 首句写 `【无契约引用】` + 理由；kind 只能取 TEXT / DOCUMENT / SKILL——本平台现支持 DOCUMENT，每条的 ref 必须命中「平台约束文档目录」，scope 为章节 id 数组、可省略表示整文档、省略字段将被平台丢弃）；uncertainties 可空数组（无不确定性时填 []，kind 只能取 ASSUMPTION / UNCONFIRMED / TO_LOOK_UP / TO_DERIVE，每条须带本子任务内唯一的 `ref` 与一个 `blockedBy` 整数数组——填该缺口除本草案外还卡住的草案序号，只卡自己就填 []，越界 / 自身序号会被平台丢弃；`UNCONFIRMED` 还须带 `impact`，只能取 LOW / MEDIUM / HIGH，其余类别可省略、省略按 MEDIUM）；attachmentRefs 是整数数组（**「会话附件清单」里的序号，1-based，见第 13 条**；无相关附件填 []）；acceptanceCommand 是**对象或省略**（见第 11.1 条：仅 `AUTOMATED` 需要填，`cmd` 必填、`cwd`/`spec`/`timeoutSeconds`/`expectExitCode` 省略即默认；命令必须离线可跑、不依赖交互、末尾带 `ACCEPTANCE_OK` 式自证标记、不得改动受控文件）。
+`drafts` 元素字段全部必填；acceptanceKind 只能取 AUTOMATED / STRUCTURAL / REVIEWED / ATTESTED，且必须与 acceptance 的写法一致（见第 11 条表格）；priority 只能取 HIGH / MEDIUM / LOW；dependsOn 是整数数组（前置子任务序号，无依赖填 []）；contract 只能取 true / false（契约定义子任务，全任务至多 1 个且必须排第 1 位；仅 BUILD 原型可为 true）；requiredSkills 只能取「平台技能目录」内已登记标签（无则填 []）；constraints 仅 COARSE 粒度必填、其余档位可空；constraintRefs 数组（**默认取「平台默认契约集」骨架并按子任务裁剪，不得输出空数组**——若 constraints 写了 code-style 的适用章节，此处必须给出同 scope 的 code-style 条目；仅在完全不涉及任何产物质量判定时省略，并在 constraints 首句写 `【无契约引用】` + 理由；kind 只能取 TEXT / DOCUMENT / SKILL——本平台现支持 DOCUMENT，每条的 ref 必须命中「平台约束文档目录」，scope 为章节 id 数组、可省略表示整文档、省略字段将被平台丢弃）；uncertainties 可空数组（无不确定性时填 []，kind 只能取 ASSUMPTION / UNCONFIRMED / TO_LOOK_UP / TO_DERIVE，每条须带本子任务内唯一的 `ref` 与一个 `blockedBy` 整数数组——填该缺口除本草案外还卡住的草案序号，只卡自己就填 []，越界 / 自身序号会被平台丢弃；`UNCONFIRMED` 还须带 `impact`，只能取 LOW / MEDIUM / HIGH，其余类别可省略、省略按 MEDIUM）；attachmentRefs 是整数数组（**「会话附件清单」里的序号，1-based，见第 13 条**；无相关附件填 []）；acceptanceCommand 是**对象**（见第 11.1 条：`AUTOMATED` 必填，`cmd` 必填、`cwd`/`spec`/`timeoutSeconds`/`expectExitCode` 省略即默认、`verifiesCode` 仅在命令不验代码时显式写 `false`；命令必须离线可跑、不依赖交互、末尾带 `ACCEPTANCE_OK` 式自证标记、不得改动受控文件；`STRUCTURAL` / `REVIEWED` / `ATTESTED` 省略本字段）。
 
 **`reviewFocus` 是计划级审查注意力清单**：整个计划最多 5 条；`draftRef` 是本批 `drafts` 的 1-based 序号（整数），必须指向真实草案；每条只写「验收标准覆盖不到、但审查时必须特别留意的输入或失败模式」与合理预期，**不要复述 acceptance**。没有可写的就给空数组 `[]`。平台会按 `draftRef` 注入对应子任务的审查提示词，只作注意力提醒，不改变验收判定。
 

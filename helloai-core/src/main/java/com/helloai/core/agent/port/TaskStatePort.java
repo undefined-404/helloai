@@ -38,6 +38,17 @@ public interface TaskStatePort {
     TaskStateSnapshot findState(Long taskId);
 
     /**
+     * 该共享工作区是否仍被<b>非终态</b>任务引用（`GT-14` 回收前置）。
+     *
+     * <p>目录是任务间共享的：只要还有一个任务没跑完，它随时可能再写这份仓库，删目录会让
+     * 那个任务的下一次沙箱命令面对空 {@code /workspace}。终态任务（含软删）不算引用。</p>
+     *
+     * @param workspaceId workspace ID（{@code null} ⇒ {@code false}）
+     * @return 存在非终态任务引用为 true
+     */
+    boolean hasActiveTaskInWorkspace(Long workspaceId);
+
+    /**
      * 任务状态快照（只读投影，零 task 实体泄漏）。
      *
      * @param exists          任务行是否存在（物理删除后为 {@code false}）

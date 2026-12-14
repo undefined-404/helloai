@@ -44,6 +44,11 @@ public record WorkspaceRef(Kind kind, Long ownerId, Long contextId, String specF
 
     /** 复用作用域类型（与 {@code SandboxScopes.Kind} 同义，独立定义使运行时不再依赖 legacy 解析器）。 */
     public enum Kind {
+        /**
+         * 项目工作区级（`GT-14`）：同一 workspace 的任务共用一份检出，沙箱挂
+         * {@code workspace-{W}}；串行由 {@code workspace_lease} 保证（`D2` 不可让位）。
+         */
+        WORKSPACE("workspace"),
         /** 任务级共享（`SL-1`）：同任务子任务共用同一规格沙箱。 */
         TASK("task"),
         /** 子任务级（{@code scope=subtask} 回滚模式）：行为回到 2026-11-11 前。 */
@@ -112,10 +117,27 @@ public record WorkspaceRef(Kind kind, Long ownerId, Long contextId, String specF
     /** 每种作用域类型唯一合法的寿命。 */
     private static Lifetime expectedLifetime(Kind kind) {
         return switch (kind) {
-            case TASK, SCOPE -> Lifetime.TASK;
+            case WORKSPACE, TASK, SCOPE -> Lifetime.TASK;
             case SUBTASK -> Lifetime.TURN;
             case ONESHOT -> Lifetime.CALL;
         };
+    }
+
+    /**
+     * 项目工作区（`GT-14`）：`workspace-{W}` 任务级共享、读写、活到任务终态。
+     *
+     * <p>与 {@link #task} 的区别只在目录归属：仓库归 workspace 而非 task，
+     * 同一项目不同任务复用同一份检出。</p>
+     */
+    public static WorkspaceRef workspace(Long workspaceId, Long contextId) {
+        return new WorkspaceRef(Kind.WORKSPACE, workspaceId, contextId, null,
+                Isolation.TASK_WORKSPACE, Access.READ_WRITE, Lifetime.TASK);
+    }
+
+    /** 项目工作区只读（核验者）：容器级只读随 `SL-10`。 */
+    public static WorkspaceRef workspaceReadOnly(Long workspaceId, Long contextId) {
+        return new WorkspaceRef(Kind.WORKSPACE, workspaceId, contextId, null,
+                Isolation.TASK_WORKSPACE, Access.READ_ONLY, Lifetime.TASK);
     }
 
     /** 执行者工作区：任务级共享、读写、活到任务终态。 */

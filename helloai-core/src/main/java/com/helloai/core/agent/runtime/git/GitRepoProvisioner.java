@@ -6,6 +6,7 @@ import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.transport.CredentialsProvider;
 import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider;
 import com.helloai.core.agent.port.GitTaskContextPort;
+import com.helloai.core.agent.runtime.workspace.WorkspaceProvisioner;
 import org.eclipse.jgit.api.errors.GitAPIException;
 import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.ObjectId;
@@ -19,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 平台代 clone（`GT-2`）：把任务仓库拉到宿主工作区目录，供沙箱以 {@code /workspace/repo} 看到。
@@ -26,7 +28,8 @@ import java.util.List;
  * <h2>为什么是平台代 clone，而不是沙箱内 {@code git clone}</h2>
  * <p>预设镜像 {@code node:20-bookworm-slim} <b>不带 git</b>，且沙箱 {@code network-policy} 默认
  * {@code deny}（拉不到远端）。这不是配置疏漏，是设计前提：沙箱只负责执行、不负责取数。
- * 故字节由平台 JGit 写进 {@code {workspace-root}/task-{taskId}/repo}，再由既有卷挂载带进容器
+ * 故字节由平台 JGit 写进任务级目录（{@code {workspace-root}/workspace-{W}/repo}；存量任务
+ * 为 {@code task-{taskId}/repo}），再由既有卷挂载带进容器
  * ——挂的是<b>整个任务目录</b>，仓库自然落在 {@code /workspace/repo}，无需第二条挂载。
  *
  * <h2>为什么落点是 {@code repo/} 而不是工作区根</h2>
@@ -63,17 +66,19 @@ public class GitRepoProvisioner {
     private final GitRepoConfigStore gitRepoConfigStore;
     private final GitTaskContextPort gitTaskContextPort;
     private final GitCredentialBindingService gitCredentialBindingService;
+    private final WorkspaceProvisioner workspaceProvisioner;
+    private final com.helloai.core.system.port.TaskWorkspacePort taskWorkspacePort;
 
     /** 测试 / 无设置页场景：白名单只走 yml。生产容器只注入下面的 public 构造器。 */
     GitRepoProvisioner(GitProperties gitProperties, GitWorkspaceLocator locator,
                        GitCredentialsProvider credentialsProvider) {
-        this(gitProperties, locator, credentialsProvider, null, null, null);
+        this(gitProperties, locator, credentialsProvider, null, null, null, null, null);
     }
 
     GitRepoProvisioner(GitProperties gitProperties, GitWorkspaceLocator locator,
                        GitCredentialsProvider credentialsProvider,
                        GitRepoConfigStore gitRepoConfigStore) {
-        this(gitProperties, locator, credentialsProvider, gitRepoConfigStore, null, null);
+        this(gitProperties, locator, credentialsProvider, gitRepoConfigStore, null, null, null, null);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -81,13 +86,17 @@ public class GitRepoProvisioner {
                               GitCredentialsProvider credentialsProvider,
                               GitRepoConfigStore gitRepoConfigStore,
                               GitTaskContextPort gitTaskContextPort,
-                              GitCredentialBindingService gitCredentialBindingService) {
+                              GitCredentialBindingService gitCredentialBindingService,
+                              WorkspaceProvisioner workspaceProvisioner,
+                              com.helloai.core.system.port.TaskWorkspacePort taskWorkspacePort) {
         this.gitProperties = gitProperties;
         this.locator = locator;
         this.credentialsProvider = credentialsProvider;
         this.gitRepoConfigStore = gitRepoConfigStore;
         this.gitTaskContextPort = gitTaskContextPort;
         this.gitCredentialBindingService = gitCredentialBindingService;
+        this.workspaceProvisioner = workspaceProvisioner;
+        this.taskWorkspacePort = taskWorkspacePort;
     }
 
     /**
@@ -122,7 +131,7 @@ public class GitRepoProvisioner {
         if (platformRepo == null) {
             return new Result(Status.SKIPPED, null, null, "无法定位平台仓（taskId=" + taskId + "）");
         }
-        Path execRepo = locator.execRepoDir(taskId, subTaskId);
+        Path execRepo = locator.boundExecRepoDir(taskId, subTaskId);
         if (execRepo == null) {
             return new Result(Status.SKIPPED, null, null,
                     "无法定位执行方工作区（taskId=" + taskId + ", subTaskId=" + subTaskId + "）");
@@ -280,7 +289,8 @@ public class GitRepoProvisioner {
      * <p>调用时机：<b>沙箱建立之前</b>——卷挂载发生在容器创建那一刻，clone 晚于它，容器里就看不到仓库
      * （要等下一个容器）。故派发前置（`GT-5`）是本方法的自然调用点。</p>
      *
-     * @param taskId 任务 ID（决定 {@code {root}/task-{taskId}}，null ⇒ SKIPPED）
+     * @param taskId 任务 ID（决定落点 {@code {root}/workspace-{W}} 或存量
+     *               {@code {root}/task-{taskId}}，null ⇒ SKIPPED）
      * @param decl   仓库声明（{@code repoUrl} 是唯一必要项）
      * @return 结果（不抛异常：失败也是结果，调用方据 {@link Result#ok()} 决定是否派发）
      */
@@ -289,14 +299,24 @@ public class GitRepoProvisioner {
             return new Result(Status.SKIPPED, null, null,
                     "git 能力未启用（helloai.git.enabled=false）");
         }
-        Path repoDir = locator.repoDir(taskId);
+        String repoUrl = decl == null ? null : decl.repoUrl();
+        if (repoUrl == null || repoUrl.isBlank()) {
+            return new Result(Status.REJECTED, locator.boundRepoDir(taskId), null,
+                    "任务未声明仓库地址（context.repoUrl）");
+        }
+        // GT-14：首个带 repoUrl 的新任务自动建档（project / workspace / 回填 task.workspace_id）。
+        // 存量任务没有建档标记，保持旧路径（不搬 55M、不重复 clone）。
+        WorkspaceProvisioner.Result provisioned = maybeProvisionWorkspace(taskId, decl);
+        if (provisioned != null && !provisioned.bound()) {
+            return new Result(Status.REJECTED, locator.boundRepoDir(taskId), null,
+                    "项目工作区建档失败（fail-close）: " + provisioned.message());
+        }
+        // ★写路径用 boundRepoDir（不判存在）：首次 clone 前目录必然不存在，
+        //   带存在性判定的读路径会回退旧路径，导致 clone 落点与读取点分叉
+        Path repoDir = locator.boundRepoDir(taskId);
         if (repoDir == null) {
             return new Result(Status.SKIPPED, null, null,
                     "无法定位任务仓库目录（taskId=" + taskId + "，检查 SANDBOX_VOLUME_WORKSPACE_ROOT）");
-        }
-        String repoUrl = decl == null ? null : decl.repoUrl();
-        if (repoUrl == null || repoUrl.isBlank()) {
-            return new Result(Status.REJECTED, repoDir, null, "任务未声明仓库地址（context.repoUrl）");
         }
         // G-060：会话级凭证绑定 = 用户对该仓库的显式授权，优先于全局白名单
         CredentialsProvider override = boundProvider(taskId, repoUrl);
@@ -313,6 +333,42 @@ public class GitRepoProvisioner {
             return new Result(Status.ALREADY_PRESENT, repoDir, head, "仓库已在位");
         }
         return cloneInto(taskId, repoDir, decl, override);
+    }
+
+    /**
+     * 按建档标记决定是否自动建 project / workspace（`GT-14`）。
+     *
+     * @return {@code null} = 本任务不走自动建档（存量任务 / 已绑定 / 未打标记），继续旧路径
+     */
+    private WorkspaceProvisioner.Result maybeProvisionWorkspace(Long taskId, RepoDeclaration decl) {
+        if (workspaceProvisioner == null || taskWorkspacePort == null || taskId == null) {
+            return null;
+        }
+        Long bound = taskWorkspacePort.findWorkspaceIdByTaskId(taskId);
+        if (bound != null) {
+            return null;
+        }
+        Map<String, Object> context = taskContext(taskId);
+        if (context == null
+                || !Boolean.TRUE.equals(context.get(RepoDeclaration.KEY_WORKSPACE_AUTO))) {
+            return null;
+        }
+        Object conversationId = context.get("conversationId");
+        Long conversation = conversationId instanceof Number number ? number.longValue() : null;
+        return workspaceProvisioner.ensure(taskId, decl.repoUrl(), decl.branchName(), conversation);
+    }
+
+    /** 任务上下文（端口缺席时返回 null：测试 / 裁剪场景保持旧行为）。 */
+    private Map<String, Object> taskContext(Long taskId) {
+        if (gitTaskContextPort == null || taskId == null) {
+            return null;
+        }
+        try {
+            return gitTaskContextPort.findContext(taskId);
+        } catch (RuntimeException e) {
+            log.warn("读取任务上下文失败（按非建档任务处理）: taskId={}, err={}", taskId, e.getMessage());
+            return null;
+        }
     }
 
     /** 真正的 clone 动作（失败一律清场）。 */

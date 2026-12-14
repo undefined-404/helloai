@@ -217,10 +217,11 @@ public interface PlannerAnalysisService {
          * {@code PlannerDecomposeAsyncServiceImpl#resolveAcceptanceCommand}——一个坏字段只丢自己，
          * 不击穿整批拆解。</p>
          *
-         * <p><b>缺失 / {@code cmd} 空白 = 未声明</b> ⇒ 验收机判 {@code NOT_APPLICABLE} 并放行发布
-         * （不是失败）。这与「声明了但环境跑不了」（{@code ENVIRONMENT_UNAVAILABLE}，拦发布）是
+         * <p><b>缺失 / {@code cmd} 空白 = 未声明</b> ⇒ 按任务性质分流：文档档判
+         * {@code NOT_APPLICABLE} 放行发布（不是失败），代码档判 {@code NOT_DECLARED} 拦发布
+         * （`GT-13` `D4`）。这与「声明了但环境跑不了」（{@code ENVIRONMENT_UNAVAILABLE}，拦发布）是
          * 两档，刻意不混——混了会让「没有验收命令」被读成「验收通过」。详见
-         * {@code AcceptanceVerifier.Status}。</p>
+         * {@code AcceptanceVerifier.Status} / {@code PublishGate}。</p>
          */
         @JsonProperty("acceptanceCommand")
         private JsonNode acceptanceCommandNode;

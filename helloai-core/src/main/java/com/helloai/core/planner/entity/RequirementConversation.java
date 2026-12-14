@@ -35,6 +35,16 @@ public class RequirementConversation extends BaseEntity {
     private Long taskId;
 
     /**
+     * 选定的项目工作区（`G-066` / `GT-14`，V167）：软引用，NULL = 未绑定（走旧路径）。
+     *
+     * <p>工作台「选项目」即选定 workspace；物理表名是 {@code requirement_conversation}
+     * （设计稿写作 {@code conversation.workspace_id}）。</p>
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @TableField("workspace_id")
+    private Long workspaceId;
+
+    /**
      * 执行期重构派生的来源子任务（`ADR-008` §19.6 / `AD-4`，`V148`）。
      *
      * <p>非空表示「这条会话是为了把某个 `RESTRUCTURING` 子任务拆成独立任务而开的」：

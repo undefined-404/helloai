@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 420" width="680" height="420" role="img" aria-label="TaskGitDeliveryPanel 四区线框">
+  <title>TaskGitDeliveryPanel 四区线框（已落 Vue 骨架，mock 数据）</title>
+  <desc>面板分工作区、改动、验收、操作四区，头部给交付状态与告警，操作区放人工验收与重跑。</desc>
+  <style>
+    .t{font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+    .hd{font-size:11px;font-weight:600;fill:#1f2328}
+    .kv{font-size:9px;fill:#57606a}
+    .val{font-size:9px;fill:#1f2328}
+    .sec{font-size:10px;font-weight:600;fill:#0969da}
+    .card{fill:#ffffff;stroke:#d0d7de;stroke-width:1}
+  </style>
+
+  <rect x="20" y="16" width="640" height="392" rx="10" fill="#fbfcfd" stroke="#d0d7de" stroke-width="1"/>
+
+  <!-- 头部 -->
+  <g class="t">
+    <text class="hd" x="36" y="42">任务 #1024 · 登录页增加图形验证码</text>
+    <rect x="512" y="28" width="132" height="20" rx="10" fill="#eef8f0" stroke="#1a7f37" stroke-width="1"/>
+    <text class="sec" x="578" y="42" text-anchor="middle" fill="#1a7f37">READY_FOR_HUMAN</text>
+
+    <rect x="36" y="58" width="608" height="22" rx="5" fill="#fffdf5" stroke="#9a6700" stroke-width="1" stroke-dasharray="4 3"/>
+    <text class="kv" x="46" y="73" fill="#9a6700">告警：验收命令已声明并通过；远端任务分支已发布，可 checkout 复核（1 条）</text>
+  </g>
+
+  <!-- 区1 工作区 -->
+  <g class="t">
+    <rect class="card" x="36" y="92" width="296" height="132" rx="8"/>
+    <text class="sec" x="48" y="112">① 工作区</text>
+    <text class="kv" x="48" y="132">项目</text><text class="val" x="120" y="132">secmis / workspace-3</text>
+    <text class="kv" x="48" y="150">仓库</text><text class="val" x="120" y="150">gitee.com/…/secmis</text>
+    <text class="kv" x="48" y="168">基线</text><text class="val" x="120" y="168">base_branch = helloai/main</text>
+    <text class="kv" x="48" y="186">任务分支</text><text class="val" x="120" y="186">helloai/t1024</text>
+    <text class="kv" x="48" y="204">HEAD</text><text class="val" x="120" y="204">fca9769 · 租约释放 · 队列 0</text>
+  </g>
+
+  <!-- 区2 改动 -->
+  <g class="t">
+    <rect class="card" x="348" y="92" width="296" height="132" rx="8"/>
+    <text class="sec" x="360" y="112">② 改动</text>
+    <text class="kv" x="360" y="130">12 个文件</text>
+    <text class="val" x="432" y="130" fill="#1a7f37">+340</text>
+    <text class="val" x="470" y="130" fill="#cf222e">−88</text>
+    <text class="kv" x="360" y="146">· 3 次提交（含 1 次阶段提交）</text>
+    <rect x="360" y="156" width="272" height="58" rx="4" fill="#ffffff" stroke="#d0d7de" stroke-width="0.8"/>
+    <text class="val" x="370" y="173">src/.../CaptchaController.java</text>
+    <text class="val" x="370" y="188" fill="#1a7f37">+   @GetMapping("/captcha")</text>
+    <text class="val" x="370" y="203" fill="#cf222e">−   // TODO 校验码</text>
+  </g>
+
+  <!-- 区3 验收 -->
+  <g class="t">
+    <rect class="card" x="36" y="236" width="296" height="132" rx="8"/>
+    <text class="sec" x="48" y="256">③ 验收</text>
+    <text class="kv" x="48" y="274">类型 / 命令</text><text class="val" x="130" y="274">AUTOMATED · grep -c</text>
+    <text class="kv" x="48" y="292">状态 / 退出码</text><text class="val" x="130" y="292" fill="#1a7f37">PASSED / 0</text>
+    <text class="kv" x="48" y="310">环境</text><text class="val" x="130" y="310">python:3.12-nogit</text>
+    <text class="kv" x="48" y="328">sha 一致性</text><text class="val" x="130" y="328" fill="#1a7f37">MATCH（verified == published）</text>
+    <text class="kv" x="48" y="346">审核</text><text class="val" x="130" y="346">APPROVED · reviewer-2</text>
+  </g>
+
+  <!-- 区4 操作 -->
+  <g class="t">
+    <rect class="card" x="348" y="236" width="296" height="132" rx="8"/>
+    <text class="sec" x="360" y="256">④ 操作</text>
+    <rect x="360" y="264" width="128" height="22" rx="4" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
+    <text class="kv" x="424" y="279" text-anchor="middle">查看 Diff / 提交</text>
+    <rect x="496" y="264" width="128" height="22" rx="4" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
+    <text class="kv" x="560" y="279" text-anchor="middle">验收日志</text>
+    <rect x="360" y="292" width="264" height="22" rx="4" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
+    <text class="kv" x="492" y="307" text-anchor="middle">复制 checkout 命令</text>
+    <rect x="360" y="322" width="128" height="24" rx="4" fill="#eef8f0" stroke="#1a7f37" stroke-width="1"/>
+    <text class="kv" x="424" y="338" text-anchor="middle" fill="#1a7f37">人工验收通过</text>
+    <rect x="496" y="322" width="128" height="24" rx="4" fill="#fdeeee" stroke="#cf222e" stroke-width="1"/>
+    <text class="kv" x="560" y="338" text-anchor="middle" fill="#cf222e">驳回并返工</text>
+    <rect x="360" y="352" width="264" height="0" />
+    <text class="kv" x="360" y="360">重跑验收 · 不可用原因：已发布（需先撤销发布标记）</text>
+  </g>
+
+  <text class="t kv" x="36" y="392" fill="#8c959f">线框对应 helloai-ui/src/views/task/components/TaskGitDeliveryPanel.vue（mock 数据，路由 /dev/git-delivery 仅 DEV 可见）</text>
+</svg>

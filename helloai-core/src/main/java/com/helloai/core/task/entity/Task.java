@@ -124,6 +124,14 @@ public class Task extends BaseEntity {
     private Long ownerId;
 
     /**
+     * 借用的项目工作区（`G-066` / `GT-14`，V167）：软引用，NULL = 存量任务（走 {@code task-{T}/repo} 旧路径）。
+     *
+     * <p>仓库归 workspace 不归 task：同项目同基线多任务共享一份检出，串行由
+     * {@code workspace_lease} 保证（D2 不可让位）。</p>
+     */
+    private Long workspaceId;
+
+    /**
      * 拆解租约到期时刻（`V146`）。
      *
      * <p>不用 {@code update_time} 判活：拆解线程调模型的十几分钟里一次库都不写，无法用心跳证明活着，

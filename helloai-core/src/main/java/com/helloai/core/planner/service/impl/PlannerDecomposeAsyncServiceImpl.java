@@ -147,7 +147,9 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
               · 需要跑测试：命令可执行且离线可跑（默认镜像无外网；`mvn` 类命令**必须显式写 `"spec": "java"`**
                 并带 `-DskipTests=false`，不要写 `-o`——java 规格只放行 Maven Central，首次需联网拉依赖，
                 `timeoutSeconds` 给足如 1800）；
-              · 无需跑测试：只断言文件存在与内容。
+              · 无需跑测试：只断言文件存在与内容，并写 `"verifiesCode": false`（不验代码的勘察命令）。
+              标了 `AUTOMATED` 的代码子任务**不要整字段省略** `acceptanceCommand`：那会被判
+              「代码任务没写测试」而拦发布（`GT-13`）。
             - 平台会在 review 前校验远端执行者分支已推进；未 push 的提交会被拒绝（`executor_branch_not_ready`）。
             """;
 
@@ -1989,7 +1991,8 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
                 textOf(node.get("cwd")),
                 textOf(node.get("spec")),
                 intOf(node.get("timeoutSeconds")),
-                intOf(node.get("expectExitCode")));
+                intOf(node.get("expectExitCode")),
+                boolOf(node.get("verifiesCode")));
         Map<String, Object> out = parsed.toMap();
         // cmd 必然非空（上面已判），故 out 一定非空；保留这条断言是为了让「toMap 只写非缺省字段」
         // 这条契约一旦被改动时，在这里就炸掉，而不是等验收侧静默读到空 Map 判 NOT_APPLICABLE。
@@ -2008,6 +2011,32 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
         }
         String trimmed = node.textValue().trim();
         return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    /**
+     * 从 JSON 节点取布尔（容忍 {@code true}/{@code false} 与 {@code "true"}/{@code "false"}）。
+     *
+     * <p>其余脏值一律 {@code null} = 未声明，由 {@link AcceptanceCommand#effectiveVerifiesCode()}
+     * 回落关键词启发式。不把 {@code 1}/{@code "yes"} 之类当布尔：声明方要么按约定写，
+     * 要么交给兜底判据，半猜半收会把「声明了 false」静默变成「声明了 true」（`GT-13③`）。</p>
+     */
+    private static Boolean boolOf(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (node.isBoolean()) {
+            return node.booleanValue();
+        }
+        if (node.isTextual()) {
+            String trimmed = node.textValue().trim();
+            if ("true".equalsIgnoreCase(trimmed)) {
+                return Boolean.TRUE;
+            }
+            if ("false".equalsIgnoreCase(trimmed)) {
+                return Boolean.FALSE;
+            }
+        }
+        return null;
     }
 
     /**

@@ -4,8 +4,10 @@ import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider;
 import org.eclipse.jgit.transport.CredentialsProvider;
 import com.helloai.core.agent.port.GitTaskContextPort;
 import com.helloai.common.config.GitProperties;
+import com.helloai.common.constant.AcceptanceKind;
 import com.helloai.common.constant.AgentRole;
 import com.helloai.common.constant.ManualInterventionReasons;
+import com.helloai.common.constant.SubTaskContextKeys;
 import com.helloai.common.constant.TimelineEventCode;
 import com.helloai.common.util.AcceptanceCommand;
 import com.helloai.core.agent.port.SubTaskCommandPort;
@@ -65,6 +67,12 @@ public class GitBoundarySyncService {
     /** 合并后验收机因环境不满足未能执行（`GT-8`）：命令可能一次都没真正跑起来。 */
     public static final String REASON_ACCEPTANCE_ENV_UNAVAILABLE =
             ManualInterventionReasons.GIT_ACCEPTANCE_ENV_UNAVAILABLE;
+    /** 代码类子任务未声明验收命令 ⇒ 拒绝发布（`GT-13①`，`D4`）。 */
+    public static final String REASON_ACCEPTANCE_NOT_DECLARED =
+            ManualInterventionReasons.GIT_ACCEPTANCE_NOT_DECLARED;
+    /** 三 sha 断言不成立 ⇒ 拒绝发布（`GT-13②`）。 */
+    public static final String REASON_DELIVERY_MISMATCH =
+            ManualInterventionReasons.GIT_DELIVERY_MISMATCH;
 
     /**
      * 审计基线在 {@code task.context} 里的键（`GT-6` 要求「前进后必须重算基线」）。
@@ -188,7 +196,24 @@ public class GitBoundarySyncService {
          * 命令可能一次都没真正跑起来。合并二者会让「镜像里没有 mvn」被记成「代码不合格」，
          * 于是真正要改的代码问题会被这片噪声淹掉。</p>
          */
-        ACCEPTANCE_ENV_UNAVAILABLE
+        ACCEPTANCE_ENV_UNAVAILABLE,
+        /**
+         * 合并成功，但<b>代码类子任务没有可执行的验收命令</b> ⇒ 不发布，已挂人工标记（`GT-13`）。
+         *
+         * <p>与 {@link #ACCEPTANCE_FAILED} 分开：那条是「验了没过」，这条是「根本没验」；
+         * 与 {@link #ACCEPTANCE_ENV_UNAVAILABLE} 也分开：平台没缺任何东西，缺的是声明。
+         * 处置动作是补 {@code acceptanceCommand} / {@code verifiesCode}，不是改代码或修镜像。</p>
+         */
+        ACCEPTANCE_NOT_DECLARED,
+        /**
+         * 合并成功，但<b>三 sha 断言不成立</b> ⇒ 不发布，已挂人工标记（`GT-13②`）。
+         *
+         * <p>与 {@link #ACCEPTANCE_FAILED} 分开：那条是「命令跑了没过」，这条是「要发布的东西
+         * 不是验过的那一个」（验收后分支被推进 / 审核提交不缺失 / 不在祖先链上）。
+         * 【注意：本档**不回退**任务分支】——tip 前移可能来自别人的提交，HARD reset 会把它们
+         * 一起丢掉；处置是先查任务分支上多了谁的提交。</p>
+         */
+        DELIVERY_MISMATCH
     }
 
     // ------------------------------------------------------------------ 闸门：DONE 且审核通过
@@ -380,6 +405,17 @@ public class GitBoundarySyncService {
             log.info("已从远端取回执行者分支，准备合并: subTaskId={}, branch={}, status={}, sha={}",
                     subTaskId, payload.branchName(), fetched.status(), fetched.sha());
         }
+        // ★GT-13④：合并 → 验收 → 发布整体纳入同一把任务锁。只锁合并的话，T1 跑验收期间
+        //   （默认最长 300s）T2 可以推进任务分支，于是「验的」与「发的」交叉——这正是
+        //   三 sha 闸门要拦的窗口，而锁本身应当先把它关小。代价是同任务后续审批排队，
+        //   属用串行换确定性，不是性能缺陷。
+        return mergeCoordinator.withTaskLock(taskId,
+                () -> mergeVerifyPublish(subTaskId, taskId, subTask, payload, repoDir, taskBranch));
+    }
+
+    /** 锁内段：合并 → 验收 → 三 sha → 发布（`GT-13④`）。失败按档回退 / 挂人工标记，不抛异常。 */
+    private Result mergeVerifyPublish(Long subTaskId, Long taskId, SubTaskSnapshot subTask,
+                                      GitDispatchPayload payload, Path repoDir, String taskBranch) {
         GitMergeCoordinator.Result merged = mergeCoordinator.mergeExecutorIntoTask(
                 repoDir, payload.branchName(), taskBranch, taskId);
         if (!merged.ok()) {
@@ -404,40 +440,102 @@ public class GitBoundarySyncService {
         // ★GT-8：验收机插在「合并 → 发布」之间，而不是发布之后。已推送的远端 ref 收不回来
         //   （写者切分只保证平台是唯一写者，不保证外部 agent 没拉走），所以「推上去再撤回」
         //   是一个做不到的操作。验收不过就不推，远端保持干净，无需回滚。
+        // ★GT-13：能否发布不再由验收结论单独决定，还要看子任务性质（代码档 / 文档档）。
+        //   同一条「没有命令」，对文档是合法结论、对代码是缺陷——判定必须两者都看到。
+        Map<String, Object> context = subTask.context();
+        AcceptanceCommand command = AcceptanceCommand.parse(
+                context == null ? null : context.get(AcceptanceCommand.CONTEXT_KEY));
+        AcceptanceKind kind = resolveAcceptanceKind(context);
+        // ★GT-13②：expectedSha = 本次合并后的任务分支 tip。验收结论把它作为 verifiedSha 带出，
+        //   发布前再与「发布时的实际 tip」比对——验收之后分支若被推进，就拒绝发布。
         AcceptanceVerifier.Result acceptance = acceptanceVerifier.verify(
-                taskId, subTaskId, AcceptanceCommand.parse(subTask.context() == null
-                        ? null : subTask.context().get(AcceptanceCommand.CONTEXT_KEY)));
+                taskId, subTaskId, command, kind, merged.mergedSha());
         recordAcceptance(taskId, subTaskId, acceptance, merged.mergedSha());
-        if (!acceptance.publishable()) {
-            // 两档分开记：代码不过该去改代码 / 改验收命令；环境不可用该去查镜像与规格。
-            // 合成一句会把人送去查错方向，而两种情形的处置成本差一个数量级。
-            boolean codeFailure = acceptance.codeFailure();
-            String reason = codeFailure ? REASON_ACCEPTANCE_FAILED : REASON_ACCEPTANCE_ENV_UNAVAILABLE;
-            String message = "合并成功（" + merged.mergedSha() + "）但验收未通过 ⇒ 未发布（" + acceptance.message()
-                    + "）；★远端 " + taskBranch + " 不含本子任务的提交；"
-                    + (codeFailure ? "需修正代码或调整验收命令后重试" : "属平台侧环境问题，非代码不合格");
-            markManual(subTaskId, reason, Map.of(
-                    "message", message,
+        PublishGate.Decision gate = PublishGate.judge(acceptance, kind,
+                command != null && command.effectiveVerifiesCode());
+        if (!gate.publishable()) {
+            // 三类分开记：改代码 / 补声明 / 查环境，处置动作与成本各不相同。
+            // 合成一句会把人送去查错方向，而三种情形的处置成本差一个数量级。
+            String reason;
+            Outcome outcome;
+            String next;
+            switch (gate.blockReason()) {
+                case FAILED -> {
+                    reason = REASON_ACCEPTANCE_FAILED;
+                    outcome = Outcome.ACCEPTANCE_FAILED;
+                    next = "需修正代码或调整验收命令后重试";
+                }
+                case NOT_DECLARED -> {
+                    reason = REASON_ACCEPTANCE_NOT_DECLARED;
+                    outcome = Outcome.ACCEPTANCE_NOT_DECLARED;
+                    next = "代码类子任务必须显式声明 acceptanceCommand 后才能发布（勘察类命令写 verifiesCode=false）";
+                }
+                default -> {
+                    reason = REASON_ACCEPTANCE_ENV_UNAVAILABLE;
+                    outcome = Outcome.ACCEPTANCE_ENV_UNAVAILABLE;
+                    next = "属平台侧环境问题，非代码不合格";
+                }
+            }
+            // ★GT-13④：验收失败 ⇒ 任务分支回退到本次合并前 tip（工作区一起 HARD reset），
+            //   否则这一版未过闸的合并会留在本地，下一次验收 / 合并看到的是脏基线。
+            Map<String, Object> detail = new HashMap<>(Map.of(
                     "taskBranch", taskBranch,
                     "acceptanceStatus", acceptance.status().name(),
                     "acceptanceCmd", acceptance.command() == null ? "" : acceptance.command(),
                     "exitCode", acceptance.exitCode() == null ? "" : String.valueOf(acceptance.exitCode()),
-                    "mergedSha", merged.mergedSha() == null ? "" : merged.mergedSha()));
-            return new Result(codeFailure ? Outcome.ACCEPTANCE_FAILED : Outcome.ACCEPTANCE_ENV_UNAVAILABLE,
-                    message, merged.mergedSha(), false);
+                    "mergedSha", merged.mergedSha() == null ? "" : merged.mergedSha(),
+                    "gateReason", gate.blockReason().name()));
+            String rollbackNote = rollbackAfterFailure(detail, repoDir, taskBranch, merged);
+            String message = "合并成功（" + merged.mergedSha() + "）但发布闸门拒绝发布（"
+                    + acceptance.status() + "）：" + gate.message()
+                    + "；★远端 " + taskBranch + " 不含本子任务的提交" + rollbackNote + "；" + next;
+            detail.put("message", message);
+            markManual(subTaskId, reason, detail);
+            return new Result(outcome, message, merged.mergedSha(), false);
+        }
+
+        // ★GT-13②：三 sha 断言。用**发布时重新读取**的 tip 判等值，不看 mergedSha 缓存——
+        //   锁已覆盖全程，这里不是为了防并发合并，而是把断言本身留下（锁是本批的保证，
+        //   断言是证据；`GT-15` 候选集成后锁会换形态，断言仍在）。
+        String tipNow = refSha(repoDir, taskBranch);
+        boolean reviewedAncestor = mergeCoordinator.isAncestor(
+                repoDir, merged.sourceSha(), tipNow);
+        DeliveryShaGate.Decision shaGate = DeliveryShaGate.judge(
+                acceptance.verifiedSha(), merged.sourceSha(), tipNow, reviewedAncestor,
+                // ★复核补（2026-12-13）：PASSED 表示命令确实跑过并成功 ⇒ 必须有 verifiedSha。
+                //   原实现没有这一入参，「PASSED 但 sha 为空」会掉进文档档跳过分支（fail-open）。
+                acceptance.status() == AcceptanceVerifier.Status.PASSED);
+        if (!shaGate.publishable()) {
+            // ★本档**不回退**：tip 前移可能来自别人的提交，HARD reset 会把它们一起丢掉。
+            Map<String, Object> detail = new HashMap<>(Map.of(
+                    "taskBranch", taskBranch,
+                    "verifiedSha", acceptance.verifiedSha() == null ? "" : acceptance.verifiedSha(),
+                    "reviewedSha", merged.sourceSha() == null ? "" : merged.sourceSha(),
+                    "tipSha", tipNow == null ? "" : tipNow,
+                    "mergedSha", merged.mergedSha() == null ? "" : merged.mergedSha(),
+                    "gateReason", shaGate.blockReason().name()));
+            String message = "合并成功（" + merged.mergedSha() + "）但三 sha 断言不成立："
+                    + shaGate.message() + "；★远端 " + taskBranch + " 不含本子任务的提交"
+                    + "；需先查任务分支上多了谁的提交";
+            detail.put("message", message);
+            markManual(subTaskId, REASON_DELIVERY_MISMATCH, detail);
+            return new Result(Outcome.DELIVERY_MISMATCH, message, merged.mergedSha(), false);
         }
 
         GitRemoteGateway.PublishResult published =
                 remoteGateway.publish(repoDir, taskBranch, boundProvider(taskId));
         if (!published.ok()) {
-            String message = "任务分支已合并（" + merged.mergedSha() + "）但发布失败（status="
-                    + published.status() + "）: " + published.message()
-                    + "；★远端 " + taskBranch + " 尚未包含本子任务的提交";
-            markManual(subTaskId, REASON_PUBLISH_FAILED, Map.of(
-                    "message", message,
+            Map<String, Object> detail = new HashMap<>(Map.of(
                     "taskBranch", taskBranch,
                     "publishStatus", published.status().name(),
                     "mergedSha", merged.mergedSha() == null ? "" : merged.mergedSha()));
+            // ★GT-13④：发布失败同样回退本地（远端未更新，本地留着这一版会让你以为「差一次重推」）
+            String rollbackNote = rollbackAfterFailure(detail, repoDir, taskBranch, merged);
+            String message = "任务分支已合并（" + merged.mergedSha() + "）但发布失败（status="
+                    + published.status() + "）: " + published.message()
+                    + "；★远端 " + taskBranch + " 尚未包含本子任务的提交" + rollbackNote;
+            detail.put("message", message);
+            markManual(subTaskId, REASON_PUBLISH_FAILED, detail);
             return new Result(Outcome.PUBLISH_FAILED, message, merged.mergedSha(), false);
         }
 
@@ -454,6 +552,48 @@ public class GitBoundarySyncService {
         log.info("git 子任务边界收口完成: subTaskId={}, {}", subTaskId, message);
         return new Result(alreadyMerged ? Outcome.ALREADY_SYNCED : Outcome.MERGED_AND_PUBLISHED,
                 message, merged.mergedSha(), true);
+    }
+
+    /**
+     * 验收 / 发布失败后把任务分支回退到本次合并前 tip（`GT-13④`）。
+     *
+     * <p><b>回退目标为什么是 {@code preMergeSha} 而不是 {@code baseSha}</b>：同任务前面已通过的
+     * 子任务提交不能被一起丢掉；首个子任务失败时两者相等。任务分支在本次合并前不存在时
+     * 没有基线，跳过并在 detail 里写明（{@code rollback=SKIPPED_NO_BASELINE}），
+     * 不给一个看起来成功实则没做的结果。</p>
+     *
+     * <p><b>为什么把明细写进 {@code manualIntervention.detail}</b>：`GT-13` 期间不新增列——
+     * 避免与 `GT-15` 的交付证据包两次迁移。代价是人工清除标记时明细丢失，持久审计在
+     * `GT-15` 统一落 {@code task.delivery_evidence}；此取舍不得被当成「已落库」。</p>
+     *
+     * @return 追加到消息末尾的人可读回退说明
+     */
+    private String rollbackAfterFailure(Map<String, Object> detail, Path repoDir,
+                                        String taskBranch, GitMergeCoordinator.Result merged) {
+        detail.put("rolledBackFrom", merged.mergedSha() == null ? "" : merged.mergedSha());
+        if (merged.preMergeSha() == null || merged.preMergeSha().isBlank()) {
+            detail.put("rollback", "SKIPPED_NO_BASELINE");
+            return "；本次合并前任务分支不存在，无回退基线（未回退）";
+        }
+        GitMergeCoordinator.RollbackResult rollback =
+                mergeCoordinator.rollbackTaskBranch(repoDir, taskBranch, merged.preMergeSha());
+        detail.put("rollbackTo", merged.preMergeSha());
+        detail.put("rollbackOk", rollback.ok());
+        detail.put("rollbackDetail", rollback.message());
+        return rollback.ok()
+                ? "；任务分支已回退到 " + merged.preMergeSha()
+                : "；★任务分支回退失败（" + rollback.message() + "），需人工处理";
+    }
+
+    /** 读 ref sha（{@code GT-13②} 发布前重读 tip；失败 ⇒ null，由闸门 fail-close）。 */
+    private String refSha(Path repoDir, String branch) {
+        try {
+            return branchService.refSha(repoDir, branch).orElse(null);
+        } catch (ExecutorBranchService.BranchCreateException e) {
+            log.warn("读取分支 sha 失败（三 sha 闸门将 fail-close）: branch={}, err={}",
+                    branch, e.getMessage());
+            return null;
+        }
     }
 
     // ------------------------------------------------------------------ GT-12A：reviewer 验证前取回
@@ -657,9 +797,26 @@ public class GitBoundarySyncService {
         payload.putIfAbsent("action", switch (reason) {
             case REASON_MERGE_FAILED -> "人工确认是否重试合并：修正冲突 / 补建分支后重新调用边界收口";
             case REASON_PUBLISH_FAILED -> "人工确认远端状态：远端可能已前进，需先取回再重投";
+            case REASON_ACCEPTANCE_FAILED -> "人工确认代码或验收命令：修正后重新审核，或由人工裁定放行";
+            case REASON_ACCEPTANCE_ENV_UNAVAILABLE -> "人工确认验收环境（镜像 / 规格 / cwd），修好后重新审核";
+            case REASON_ACCEPTANCE_NOT_DECLARED -> "补齐 acceptanceCommand（勘察类命令写 verifiesCode:false）后重新审核，或由人工裁定放行";
+            case REASON_DELIVERY_MISMATCH -> "人工核对任务分支：确认验收后是否被推进、审核提交是否在选择历史中，再决定重新审核或裁定放行";
             default -> "人工确认工作区状态：清理未提交改动后重试前进";
         });
         subTaskCommandPort.markManualIntervention(subTaskId, reason, payload);
+    }
+
+    /**
+     * 从 {@code sub_task.context} 解析验收类型（`GT-13①`）。
+     *
+     * <p><b>读声明键，不读 V125 列</b>：列经 {@code AcceptanceKind.parse} 落库后，缺失 / 非法值
+     * 统一回落 {@code AUTOMATED}——列里分不出「没声明」与「显式 AUTOMATED」，而这正是发布闸门
+     * 要区分的两档。键缺失 ⇒ {@code parse(null)} = {@code AUTOMATED}（代码档，fail-close）。</p>
+     */
+    private static AcceptanceKind resolveAcceptanceKind(Map<String, Object> context) {
+        Object declared = context == null
+                ? null : context.get(SubTaskContextKeys.ACCEPTANCE_KIND_DECLARED);
+        return AcceptanceKind.parse(declared instanceof String text ? text : null);
     }
 
     /** 时间线（best-effort：失败只 debug，绝不影响 git 结果）。 */
@@ -690,6 +847,9 @@ public class GitBoundarySyncService {
         payload.put("status", acceptance.status().name());
         payload.put("message", acceptance.message());
         payload.put("mergedSha", mergedSha == null ? "" : mergedSha);
+        if (acceptance.verifiedSha() != null) {
+            payload.put("verifiedSha", acceptance.verifiedSha());
+        }
         if (acceptance.command() != null) {
             payload.put("cmd", acceptance.command());
         }

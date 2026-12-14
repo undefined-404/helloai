@@ -38,12 +38,11 @@ FILES=(
   "HelloAI MA-8 安全扫描只记不拦实施计划（2026-11-20）.md"
   "HelloAI MA-10 执行链超时治理实施计划（2026-11-20）.md"
   "HelloAI git 能力集成实施计划（2026-11-24）.md"
+  "HelloAI 项目级工作区与串行交付实施计划（2026-12-13）.md"
   "HelloAI 任务约束类型化试点实施计划（2026-11-23）.md"
   "HelloAI 拆解并发 fencing 实施计划（2026-11-26）.md"
   "HelloAI superpowers 规划链借鉴落地实施计划（2026-12-02）.md"
-  "HelloAI LLM Provider 模型标准化实施计划（2026-12-10）.md"
   "HelloAI 平台 API Key 额度记账实施计划（2026-12-10）.md"
-  "HelloAI 平台 Key 单行覆盖轮换实施计划（2026-12-12）.md"
 )
 
 # Windows 的 Store 存根 `python3` 存在但不可用（rc≠0、无输出），先验证再采用。

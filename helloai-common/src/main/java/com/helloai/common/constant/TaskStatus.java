@@ -27,6 +27,15 @@ public enum TaskStatus {
      */
     AWAITING_PLAN_CONFIRM,
 
+    /**
+     * 排队中：草案已确认，但同工作区的串行租约被别的任务占用（`GT-14-C`，D2 不让位）。
+     *
+     * <p>与 {@code PENDING} 的区别是「等什么」：{@code PENDING} 等拆解，{@code QUEUED} 等
+     * 工作区执行权。租约释放（前序任务终态 / TTL 回收 / 人工释放）后由对账任务接续为
+     * {@code IN_PROGRESS} 并触发派发；排队期间子任务保持 {@code PENDING}，不进入分发链。</p>
+     */
+    QUEUED,
+
     IN_PROGRESS,
     DONE,
     CANCELLED

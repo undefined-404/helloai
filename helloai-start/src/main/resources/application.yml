@@ -256,6 +256,23 @@ helloai:
               - repo.maven.apache.org
               - repo1.maven.org
           timeout-seconds: 1800
+  # GT-14 宿主工作区目录回收（task-* / workspace-*）。基线是「不启用 + 只观察」两道闸。
+  #   ★为什么两个闸不是一个：工作区目录**不可重建**——仓库、仅存在于本地的执行者分支、
+  #   未上传的交付物只有这一份，删错即不可逆；容器反而可重建（spec 在库里）。
+  #   故「功能开了」与「允许真删」必须是两个独立决定，先 dry-run 观察清单再关第二个闸。
+  #   ★本段只写按 profile 分档的键；保留期 / 配额 / 扫描周期沿用
+  #   WorkspaceRetentionProperties 的默认值（success 24h、failure 168h、配额 50GB、1h），
+  #   不在 yml 重复写死——同一事实两处写会分叉。
+  #   local / dev 覆盖 enabled 的默认值（键保持同步、只有值不同），server/prod 维持 false。
+  workspace:
+    retention:
+      enabled: ${HELLOAI_WORKSPACE_RETENTION_ENABLED:false}
+      # 只观察不删：仍走完整判定（共享目录三判据 + 配额计算），只把「本来会删哪些」打进日志。
+      dry-run: ${HELLOAI_WORKSPACE_RETENTION_DRY_RUN:true}
+    # GT-14 串行执行租约：TTL = 多久没续租视为持有者已死（巡检每 30s 轮续租，到期回收）。
+    lease:
+      ttl-seconds: ${HELLOAI_WORKSPACE_LEASE_TTL_SECONDS:600}
+      batch-limit: ${HELLOAI_WORKSPACE_LEASE_BATCH_LIMIT:200}
   # G-059：仓库修改意图分析（仅提示/预填，不产生可派发 git 任务）
   intent:
     # MODIFY_REPO 预填阈值（0~1）；低于阈值降级为 AMBIGUOUS 走追问

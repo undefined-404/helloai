@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 436" width="680" height="436" role="img" aria-label="交付状态机与候选集成流水线">
+  <title>交付状态机 + 候选集成流水线</title>
+  <desc>交付状态独立于任务状态；候选集成先把执行者分支合到临时 clone 得到 candidateSha，验收与审核都针对同一 candidateSha，全部通过后才推进任务分支并发布。</desc>
+  <defs>
+    <marker id="ar3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M2 1 L8 5 L2 9" fill="none" stroke="#8c959f" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+  <style>
+    .t{font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+    .hd{font-size:12px;font-weight:600;fill:#1f2328}
+    .st{font-size:10px;font-weight:600;fill:#1f2328}
+    .sub{font-size:9.5px;fill:#57606a}
+    .sm{font-size:9px;fill:#57606a}
+    .arw{stroke:#8c959f;stroke-width:1.3;fill:none;marker-end:url(#ar3)}
+    .dash{stroke:#8c959f;stroke-width:1.2;fill:none;stroke-dasharray:4 3}
+  </style>
+
+  <!-- 状态机 -->
+  <text class="t hd" x="24" y="26">① 交付状态（独立轴，不改 TaskStatus 语义）</text>
+
+  <g class="t">
+    <rect x="24" y="40" width="150" height="42" rx="6" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
+    <text class="st" x="99" y="58" text-anchor="middle">NOT_REQUIRED</text>
+    <text class="sm" x="99" y="72" text-anchor="middle">非代码任务</text>
+
+    <rect x="196" y="40" width="150" height="42" rx="6" fill="#ffffff" stroke="#0969da" stroke-width="1"/>
+    <text class="st" x="271" y="58" text-anchor="middle">PREPARING</text>
+    <text class="sm" x="271" y="72" text-anchor="middle">建工作区 / 建分支</text>
+
+    <rect x="368" y="40" width="150" height="42" rx="6" fill="#ffffff" stroke="#0969da" stroke-width="1"/>
+    <text class="st" x="443" y="58" text-anchor="middle">EXECUTING</text>
+    <text class="sm" x="443" y="72" text-anchor="middle">执行者在自己 clone</text>
+
+    <rect x="540" y="40" width="116" height="42" rx="6" fill="#ffffff" stroke="#0969da" stroke-width="1"/>
+    <text class="st" x="598" y="58" text-anchor="middle">VERIFYING</text>
+    <text class="sm" x="598" y="72" text-anchor="middle">跑验收命令</text>
+  </g>
+  <line class="arw" x1="174" y1="61" x2="194" y2="61"/>
+  <line class="arw" x1="346" y1="61" x2="366" y2="61"/>
+  <line class="arw" x1="518" y1="61" x2="538" y2="61"/>
+
+  <g class="t">
+    <rect x="24" y="96" width="150" height="42" rx="6" fill="#ffffff" stroke="#0969da" stroke-width="1"/>
+    <text class="st" x="99" y="114" text-anchor="middle">REVIEWING</text>
+    <text class="sm" x="99" y="128" text-anchor="middle">reviewer 审同一 sha</text>
+
+    <rect x="196" y="96" width="150" height="42" rx="6" fill="#ffffff" stroke="#0969da" stroke-width="1"/>
+    <text class="st" x="271" y="114" text-anchor="middle">INTEGRATING</text>
+    <text class="sm" x="271" y="128" text-anchor="middle">合并 / 推进任务分支</text>
+
+    <rect x="368" y="96" width="150" height="42" rx="6" fill="#eef8f0" stroke="#1a7f37" stroke-width="1"/>
+    <text class="st" x="443" y="114" text-anchor="middle">READY_FOR_HUMAN</text>
+    <text class="sm" x="443" y="128" text-anchor="middle">已发布，等人 checkout</text>
+
+    <rect x="540" y="96" width="116" height="42" rx="6" fill="#eef8f0" stroke="#1a7f37" stroke-width="1"/>
+    <text class="st" x="598" y="114" text-anchor="middle">HUMAN_ACCEPTED</text>
+    <text class="sm" x="598" y="128" text-anchor="middle">仍不自动合主干</text>
+  </g>
+  <line class="arw" x1="99" y1="82" x2="99" y2="94"/>
+  <line class="arw" x1="174" y1="117" x2="194" y2="117"/>
+  <line class="arw" x1="346" y1="117" x2="366" y2="117"/>
+  <line class="arw" x1="518" y1="117" x2="538" y2="117"/>
+
+  <g class="t">
+    <rect x="24" y="152" width="632" height="30" rx="6" fill="#fdeeee" stroke="#cf222e" stroke-width="1" stroke-dasharray="4 3"/>
+    <text class="st" x="40" y="171" fill="#cf222e">DELIVERY_BLOCKED</text>
+    <text class="sm" x="168" y="171">任一态失败可入：验收失败 / 环境不可用 / 冲突 / 发布失败；只由人工处置或明确重跑出此态</text>
+  </g>
+
+  <!-- 候选集成 -->
+  <text class="t hd" x="24" y="214">② 候选集成：先验后进任务分支（现状是先合并再验）</text>
+
+  <g class="t">
+    <rect x="24" y="228" width="96" height="52" rx="6" fill="#ffffff" stroke="#8c959f" stroke-width="1"/>
+    <text class="st" x="72" y="248" text-anchor="middle">执行者分支</text>
+    <text class="sm" x="72" y="264" text-anchor="middle">a{n}</text>
+
+    <rect x="132" y="228" width="104" height="52" rx="6" fill="#ffffff" stroke="#0969da" stroke-width="1"/>
+    <text class="st" x="184" y="248" text-anchor="middle">candidateSha</text>
+    <text class="sm" x="184" y="264" text-anchor="middle">临时集成 clone</text>
+
+    <rect x="248" y="228" width="96" height="52" rx="6" fill="#ffffff" stroke="#0969da" stroke-width="1"/>
+    <text class="st" x="296" y="248" text-anchor="middle">验收</text>
+    <text class="sm" x="296" y="264" text-anchor="middle">命令退出码</text>
+
+    <rect x="356" y="228" width="96" height="52" rx="6" fill="#ffffff" stroke="#0969da" stroke-width="1"/>
+    <text class="st" x="404" y="248" text-anchor="middle">审核</text>
+    <text class="sm" x="404" y="264" text-anchor="middle">diff 行号</text>
+
+    <rect x="464" y="228" width="96" height="52" rx="6" fill="#ffffff" stroke="#9a6700" stroke-width="1"/>
+    <text class="st" x="512" y="248" text-anchor="middle">推进 t{T}</text>
+    <text class="sm" x="512" y="264" text-anchor="middle">仅 FF，不 force</text>
+
+    <rect x="572" y="228" width="84" height="52" rx="6" fill="#ffffff" stroke="#1a7f37" stroke-width="1"/>
+    <text class="st" x="614" y="248" text-anchor="middle">发布</text>
+    <text class="sm" x="614" y="264" text-anchor="middle">READY</text>
+  </g>
+  <line class="arw" x1="120" y1="254" x2="130" y2="254"/>
+  <line class="arw" x1="236" y1="254" x2="246" y2="254"/>
+  <line class="arw" x1="344" y1="254" x2="354" y2="254"/>
+  <line class="arw" x1="452" y1="254" x2="462" y2="254"/>
+  <line class="arw" x1="560" y1="254" x2="570" y2="254"/>
+
+  <!-- 三 sha 一致 -->
+  <g class="t">
+    <rect x="24" y="298" width="632" height="46" rx="8" fill="#ffffff" stroke="#cf222e" stroke-width="1.4"/>
+    <text class="st" x="40" y="318" fill="#cf222e">发布前必须证明三处同值</text>
+    <text class="sm" x="40" y="334">verifiedSha（验收针对的） == reviewedSha（reviewer 看的） == publishedSha（推出去的）；任一不等即 DELIVERY_BLOCKED，不做「差不多就行」</text>
+  </g>
+
+  <!-- 现状 vs 目标 -->
+  <g class="t">
+    <text class="sm" x="24" y="368" fill="#57606a">现状：mergeExecutorIntoTask → 任务分支已前进 → verify(工作区当前内容) → publish　⇒　失败的合并留在任务分支历史里，且验证对象不是待发 commit</text>
+    <text class="sm" x="24" y="384" fill="#57606a">目标：candidate → verify(candidate) → review(candidate) → 推进 → publish　⇒　任务分支只含已通过集成验收的结果，失败不进历史</text>
+    <text class="sm" x="24" y="400" fill="#57606a">可行性：candidate 用第二个独立 clone 承载，不依赖 JGit 的 worktree API（JGit 7.8.1 无 WorktreeAddCommand）</text>
+    <text class="sm" x="24" y="416" fill="#8c959f">注：状态名与 helloai-ui/src/types/gitDelivery.ts 的 DeliveryState 九态一一对应，前后端不得各造一套。</text>
+  </g>
+</svg>

@@ -89,7 +89,8 @@ public class ExecutorCommitService {
     /**
      * 把工作区快照提交到执行者分支。
      *
-     * @param repoDir    任务仓库目录（平台侧克隆出来的 {@code {root}/task-N/repo}）
+     * @param repoDir    任务仓库目录（平台侧克隆出来的 {@code {root}/workspace-{W}/repo}，
+     *                   存量任务为 {@code {root}/task-N/repo}）
      * @param branchName <b>执行者分支全名</b>（{@code helloai/t{tid}-s{sid}-a{n}}）；
      *                   传任务分支 {@code helloai/t{tid}} 会被拒绝
      * @param subTaskId  子任务 ID，写进 {@code SubTask-Id} trailer

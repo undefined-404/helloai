@@ -1,0 +1,152 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 1020" width="1180" height="1020" role="img" aria-label="HelloAI 后续计划批次路线图">
+  <title>HelloAI 后续计划批次路线图（2026-12-14 盘点）</title>
+  <desc>按「本专项收尾 / 独立可并行 / 预留号 / 运维窗口」四层展示剩余批次：约 12 个代码批次，其中可立即开工 8 个、需环境或外部样本 2 个、预留号 2 个；另有上线核对清单属运维窗口。</desc>
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M2 1 L8 5 L2 9" fill="none" stroke="#8c959f" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+  <style>
+    .t{font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+    .ttl{font-size:15px;font-weight:700;fill:#1f2328}
+    .sub{font-size:10.5px;fill:#57606a}
+    .lane{font-size:11px;font-weight:600;fill:#57606a}
+    .h{font-size:12px;font-weight:600;fill:#1f2328}
+    .b{font-size:9.8px;fill:#57606a}
+    .tag{font-size:9.5px;font-weight:600}
+    .box{fill:#ffffff;stroke:#d0d7de;stroke-width:1}
+    .arw{stroke:#8c959f;stroke-width:1.3;fill:none;marker-end:url(#ar)}
+    .arwd{stroke:#9a6700;stroke-width:1.3;fill:none;stroke-dasharray:5 4;marker-end:url(#ar)}
+  </style>
+
+  <text class="t ttl" x="40" y="34">HelloAI 后续计划批次路线图</text>
+  <text class="t sub" x="40" y="54">2026-12-14 盘点 · 事实源：各计划 §3 状态行 + 差距表 G-xxx（已完成 45 行之外的 21 行非「已完成」）</text>
+
+  <!-- 图例 -->
+  <rect x="40" y="70" width="118" height="24" rx="12" fill="#dafbe1" stroke="#1a7f37" stroke-width="1"/>
+  <text class="t tag" x="99" y="86" text-anchor="middle" fill="#1a7f37">已完成底座</text>
+  <rect x="170" y="70" width="132" height="24" rx="12" fill="#ddf4ff" stroke="#0969da" stroke-width="1"/>
+  <text class="t tag" x="236" y="86" text-anchor="middle" fill="#0969da">可立即开工</text>
+  <rect x="314" y="70" width="150" height="24" rx="12" fill="#fff8c5" stroke="#9a6700" stroke-width="1"/>
+  <text class="t tag" x="389" y="86" text-anchor="middle" fill="#9a6700">需环境 / 外部样本</text>
+  <rect x="476" y="70" width="110" height="24" rx="12" fill="#fbefff" stroke="#8250df" stroke-width="1"/>
+  <text class="t tag" x="531" y="86" text-anchor="middle" fill="#8250df">预留号</text>
+  <rect x="598" y="70" width="160" height="24" rx="12" fill="#f6f8fa" stroke="#8c959f" stroke-width="1"/>
+  <text class="t tag" x="678" y="86" text-anchor="middle" fill="#57606a">运维窗口（非批次）</text>
+  <rect x="790" y="70" width="350" height="24" rx="12" fill="#1f2328"/>
+  <text class="t tag" x="965" y="86" text-anchor="middle" fill="#ffffff">共约 12 批：可立即 8 · 条件 2 · 预留 2</text>
+
+  <!-- 已完成底座 -->
+  <rect x="40" y="110" width="1100" height="46" rx="10" fill="#f0fff5" stroke="#1a7f37" stroke-width="1"/>
+  <text class="t h" x="58" y="130" fill="#1a7f37">已完成底座（本轮不再动）</text>
+  <text class="t sub" x="58" y="146">GT-14 A–E（含 D-1 事件化 / D-2 租约参数 / D-3 口径撤销 / E-1 扫描纳入 QUEUED / E-2 存量口径）· GT-13 交付闸门 · git GT-0~GT-9 / GT-11 / GT-12 · MA 系列 · 个人助理 / 附件 / 站内消息 / 核验双域</text>
+
+  <!-- 层 1：GT-14 收尾 -->
+  <rect x="40" y="176" width="1100" height="160" rx="14" fill="#fbfcfd" stroke="#d0d7de" stroke-width="1" stroke-dasharray="6 4"/>
+  <text class="t lane" x="56" y="198">① 本专项收尾（GT-14，唯一正式剩余批次）</text>
+
+  <rect x="70" y="210" width="520" height="110" rx="8" class="box" stroke="#0969da"/>
+  <text class="t h" x="84" y="232" fill="#0969da">B1 · GT-14-F 生命周期与入口</text>
+  <text class="t b" x="84" y="252">· 项目软删 → workspace-{W} 删除（未推提交守卫 + 非终态引用判据）</text>
+  <text class="t b" x="84" y="270">· evictWorkspace 接线</text>
+  <text class="t b" x="84" y="288">· 工作台「选项目」→ conversation.workspace_id 写入 + 项目列表端点</text>
+  <text class="t b" x="84" y="306">· 人工释放按钮（后端端点已有，前端未接）</text>
+  <text class="t tag" x="500" y="306" text-anchor="end" fill="#0969da">出口：④ 删除条件可执行 · ③ 闭环</text>
+
+  <rect x="620" y="210" width="490" height="110" rx="8" fill="#fffdf5" stroke="#9a6700" stroke-width="1" stroke-dasharray="5 4"/>
+  <text class="t h" x="634" y="232" fill="#9a6700">E-1 真机残留（环境前置，非代码缺陷）</text>
+  <text class="t b" x="634" y="252">· 判据：排队任务接续后 gitRemoteBranchSha 已物化</text>
+  <text class="t b" x="634" y="270">· 条件：挂载沙箱卷（SANDBOX_VOLUME_WORKSPACE_ROOT 非空 + 本地 repo 检出）</text>
+  <text class="t b" x="634" y="288">· 代码已落；本机为空集 ⇒ prepareOnce 无法物化，待有卷环境补验</text>
+
+  <!-- 层 2：独立可并行 -->
+  <rect x="40" y="356" width="1100" height="470" rx="14" fill="#fbfcfd" stroke="#d0d7de" stroke-width="1" stroke-dasharray="6 4"/>
+  <text class="t lane" x="56" y="378">② 独立可并行批次（与 GT-14-F 解耦；AC 与 TD-13 各自串行）</text>
+
+  <!-- 行 1 -->
+  <rect x="70" y="386" width="330" height="120" rx="8" class="box" stroke="#0969da"/>
+  <text class="t h" x="84" y="408" fill="#0969da">B2 · AC 额度记账 ①（AC-1~AC-5）</text>
+  <text class="t b" x="84" y="428">· 凭证 credentialId 变体 → AgentContext.model</text>
+  <text class="t b" x="84" y="446">· AC-3：迁移 ≥V169 + 实体字段（需重启）</text>
+  <text class="t b" x="84" y="464">· 事件补 model → 终态三方法按单价算 cost</text>
+  <text class="t tag" x="380" y="496" text-anchor="end" fill="#0969da">数据链路一次打通</text>
+
+  <rect x="425" y="386" width="330" height="120" rx="8" class="box" stroke="#0969da"/>
+  <text class="t h" x="439" y="408" fill="#0969da">B4 · TD-13 ①（S0 + S5 + S3 收尾）</text>
+  <text class="t b" x="439" y="428">· S0：覆盖矩阵预研（要点谁生成 / 存哪 / 怎么对齐）</text>
+  <text class="t b" x="439" y="446">· S5：门 3a 三规则，首轮只 warn 不 block</text>
+  <text class="t b" x="439" y="464">· S3：三处 UI（被拦规则明细 / 自检告警空态 / 角标）</text>
+  <text class="t tag" x="735" y="496" text-anchor="end" fill="#0969da">S0 未定稿则 G3A_COVERAGE_GAP 关闭</text>
+
+  <rect x="780" y="386" width="330" height="120" rx="8" class="box" stroke="#0969da"/>
+  <text class="t h" x="794" y="408" fill="#0969da">B6 · 拆解并发 fencing L4</text>
+  <text class="t b" x="794" y="428">· PlanAttemptService#renew + TaskService#renewDecomposeLease</text>
+  <text class="t b" x="794" y="446">· 心跳周期取两租约较小值 / 3</text>
+  <text class="t b" x="794" y="464">· 独立开关 helloai.planner.lease-renew-enabled，默认关</text>
+  <text class="t tag" x="1090" y="496" text-anchor="end" fill="#0969da">计划内明确「必须最后做」</text>
+
+  <line class="arw" x1="235" y1="506" x2="235" y2="524"/>
+  <line class="arw" x1="590" y1="506" x2="590" y2="524"/>
+
+  <!-- 行 2 -->
+  <rect x="70" y="526" width="330" height="120" rx="8" class="box" stroke="#0969da"/>
+  <text class="t h" x="84" y="548" fill="#0969da">B3 · AC 额度记账 ②（AC-6~AC-7）</text>
+  <text class="t b" x="84" y="568">· 管理端日聚合 + 挂 G-026 入口</text>
+  <text class="t b" x="84" y="586">· cost 单测 + deepseek 真机清单</text>
+  <text class="t b" x="84" y="604">· 前置：B2 的 AC-3 迁移与 model 透传已生效</text>
+  <text class="t tag" x="380" y="636" text-anchor="end" fill="#0969da">观测口径：只消费 input/output_price</text>
+
+  <rect x="425" y="526" width="330" height="120" rx="8" class="box" stroke="#0969da"/>
+  <text class="t h" x="439" y="548" fill="#0969da">B5 · TD-13 ②（S6）</text>
+  <text class="t b" x="439" y="568">· 门 3b / 门 4 影子：两份 rubric prompt</text>
+  <text class="t b" x="439" y="586">· A 类重修「验收强度不得下降」比对</text>
+  <text class="t b" x="439" y="604">· 收敛守卫 ≤2 轮转人工；首轮只 warn</text>
+  <text class="t tag" x="735" y="636" text-anchor="end" fill="#0969da">前置：B4 的 S0/S5</text>
+
+  <rect x="780" y="526" width="330" height="120" rx="8" class="box" stroke="#0969da"/>
+  <text class="t h" x="794" y="548" fill="#0969da">B7 · Paperclip PC-8~PC-10</text>
+  <text class="t b" x="794" y="568">· PC-8 headless 契约：模板 / 白名单 / stdin prompt / 超时</text>
+  <text class="t b" x="794" y="586">· PC-9 输出解析器（纯函数，usage 按 message.id 去重）</text>
+  <text class="t b" x="794" y="604">· PC-10 session 续接四重 AND 判据 + 自愈</text>
+  <text class="t tag" x="1090" y="636" text-anchor="end" fill="#0969da">纯逻辑先行，不外跑</text>
+
+  <!-- 行 3 -->
+  <rect x="70" y="666" width="330" height="120" rx="8" fill="#fffdf5" stroke="#9a6700" stroke-width="1" stroke-dasharray="5 4"/>
+  <text class="t h" x="84" y="688" fill="#9a6700">B8 · Paperclip PC-6 成本闸门（条件）</text>
+  <text class="t b" x="84" y="708">· 框架已就绪，待接线与拦截效果观察</text>
+  <text class="t b" x="84" y="726">· 条件：第 2 个 LLM agent 攒够 ≥5 次成功</text>
+  <text class="t b" x="84" y="744">· 关联：G-008；预算来源口径仍待定</text>
+  <text class="t tag" x="380" y="776" text-anchor="end" fill="#9a6700">样本不足前不宣称已生效</text>
+
+  <rect x="425" y="666" width="330" height="120" rx="8" fill="#fffdf5" stroke="#9a6700" stroke-width="1" stroke-dasharray="5 4"/>
+  <text class="t h" x="439" y="688" fill="#9a6700">B9 · GT-10 容器形态验证（环境）</text>
+  <text class="t b" x="439" y="708">· Linux 服务器同路径 bind mount（判据②）</text>
+  <text class="t b" x="439" y="726">· 该形态下 diff 有内容（判据③）</text>
+  <text class="t b" x="439" y="744">· deploy/app/docker-compose.gt10.yml 已就绪</text>
+  <text class="t tag" x="735" y="776" text-anchor="end" fill="#9a6700">待 Linux 环境，不虚报</text>
+
+  <rect x="780" y="666" width="330" height="120" rx="8" class="box" stroke="#0969da"/>
+  <text class="t h" x="794" y="688" fill="#0969da">B10 · 验证收口批</text>
+  <text class="t b" x="794" y="708">· G-059 / G-060 真机复核后收口（差距表仍标实现中）</text>
+  <text class="t b" x="794" y="726">· G-037 正式引入验收 + 规范符合率观察</text>
+  <text class="t b" x="794" y="744">· 只在既有代码上补证据，不新增功能面</text>
+  <text class="t tag" x="1090" y="776" text-anchor="end" fill="#0969da">可与 B1/B2 并行</text>
+
+  <!-- 层 3：预留号 -->
+  <rect x="40" y="846" width="1100" height="120" rx="14" fill="#fdfaff" stroke="#8250df" stroke-width="1" stroke-dasharray="6 4"/>
+  <text class="t lane" x="56" y="868" fill="#8250df">③ 预留号（前置：GT-14 全绿后立项展开）</text>
+
+  <rect x="70" y="878" width="520" height="74" rx="8" fill="#ffffff" stroke="#8250df" stroke-width="1"/>
+  <text class="t h" x="84" y="900" fill="#8250df">B11 · GT-15 候选集成与交付证据包</text>
+  <text class="t b" x="84" y="920">candidateSha → 验收 / 审核同版本 → 三 sha 一致 → task.delivery_state 九态落列</text>
+  <text class="t b" x="84" y="938">关联：G-065；需先有 workspace 才能定「候选在哪验」</text>
+
+  <rect x="620" y="878" width="490" height="74" rx="8" fill="#ffffff" stroke="#8250df" stroke-width="1"/>
+  <text class="t h" x="634" y="900" fill="#8250df">B12 · GT-16 交付面板接真值</text>
+  <text class="t b" x="634" y="920">四区聚合端点 + checkout 命令可复现 + E-3 看板排队计数三处同改</text>
+  <text class="t b" x="634" y="938">依赖：B11 的 delivery_state</text>
+
+  <!-- 运维窗口 -->
+  <rect x="40" y="978" width="1100" height="30" rx="8" fill="#f6f8fa" stroke="#8c959f" stroke-width="1"/>
+  <text class="t b" x="56" y="997">运维窗口（不计入代码批次）：上线核对清单 —— 备份 / 还原演练 + Docker 引擎升级，需服务器停机窗口；沙箱卷挂载同时是 E-1 与沙箱真机判据的环境前置。</text>
+</svg>

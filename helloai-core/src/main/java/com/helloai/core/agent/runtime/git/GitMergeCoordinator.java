@@ -90,6 +90,10 @@ public class GitMergeCoordinator {
      * @param status   结论
      * @param mergedSha 合并后的任务分支 tip（{@code MERGED} / {@code ALREADY_MERGED} 时非 null）
      * @param message  人可读原因（失败时是排障唯一线索）
+     * @param sourceSha 本次合并的源（执行者分支）tip；{@code GT-13②} 把它当 {@code reviewedSha}
+     *                  （审核对象就是这条分支的内容）。无法解析源分支时为 {@code null}
+     * @param preMergeSha <b>本次合并前</b>的任务分支 tip（`GT-13④` 回退目标）。任务分支在
+     *                  本次合并前不存在时为 {@code null}
      * @param touchedPaths 本次执行者分支触碰的文件（`GT-8`；**空列表不等于「零改动」**——
      *                  要配合 {@link #touchedKnown()} 读）
      * @param collisionPaths 与「任务分支自同一基线以来的改动」的交集（碰撞候选；
@@ -97,12 +101,21 @@ public class GitMergeCoordinator {
      * @param touchedKnown {@code touchedPaths} / {@code collisionPaths} 是否真的算出来了
      */
     public record Result(Status status, String mergedSha, String message,
+                         String sourceSha, String preMergeSha,
                          java.util.List<String> touchedPaths, java.util.List<String> collisionPaths,
                          boolean touchedKnown) {
 
         /** 兼容构造：不带 touchedPaths 明细（多数调用点不关心这件事）。 */
         public Result(Status status, String mergedSha, String message) {
-            this(status, mergedSha, message, java.util.List.of(), java.util.List.of(), false);
+            this(status, mergedSha, message, null, null,
+                    java.util.List.of(), java.util.List.of(), false);
+        }
+
+        /** 不带触碰清单、但带两个 sha（`GT-13②④` 的成功路径）。 */
+        public Result(Status status, String mergedSha, String message,
+                      String sourceSha, String preMergeSha) {
+            this(status, mergedSha, message, sourceSha, preMergeSha,
+                    java.util.List.of(), java.util.List.of(), false);
         }
 
         public boolean ok() {
@@ -115,7 +128,8 @@ public class GitMergeCoordinator {
 
         /** 带上 touchedPaths 明细（成功路径用；失败路径保留三参构造，避免把「没算」说成「算空了」）。 */
         Result withTouched(java.util.List<String> touched, java.util.List<String> collision) {
-            return new Result(status, mergedSha, message, touched, collision, true);
+            return new Result(status, mergedSha, message, sourceSha, preMergeSha,
+                    touched, collision, true);
         }
     }
 
@@ -152,9 +166,7 @@ public class GitMergeCoordinator {
                     + "（不允许合进 master——只有 depth=0 的根任务分支才可直连，那不在本类）");
         }
         // ★进程内锁：把「读状态 → merge → 写结果」串成一段（GT-0 ⑤）
-        ReentrantLock lock = taskLocks.computeIfAbsent(taskId, k -> new ReentrantLock());
-        lock.lock();
-        try {
+        return withTaskLock(taskId, () -> {
             // ★触碰清单必须**合并前**算，不能合并后补：合并一旦成功，源分支就成了任务分支的
             //   祖先，merge-base(source, task) 立刻退化为 source 自己的 tip ⇒ 差集恒为空。
             //   症状是「touchedKnown=true 但清单为空」——看着像「这支没改文件」，其实算晚了。
@@ -178,9 +190,112 @@ public class GitMergeCoordinator {
             return mine != null && mine.known()
                     ? result.withTouched(mine.paths(), collisions)
                     : result;
+        });
+    }
+
+    /**
+     * 在任务级锁内执行一段动作（`GT-13④`：合并 → 验收 → 发布全程串行）。
+     *
+     * <p><b>为什么锁要扩到验收与发布</b>：只锁合并时，T1 合并完去跑验收（默认最长 300s），
+     * T2 在此期间合并推进任务分支；T1 验收通过的其实是「T2 合入前的工作区」或反之——
+     * 验证与发布交叉，{@code verifiedSha != tip} 的窗口由锁本身产生。扩到全程后，
+     * 同任务后续审批最多排队约「验收超时 + merge/publish 耗时」，这是<b>用串行换确定性
+     * 接受的代价</b>，不是性能缺陷（改回半程锁即失去「验收与发布不交叉」的保证）。</p>
+     *
+     * <p><b>可重入</b>：{@link #mergeExecutorIntoTask} 内部也用本锁，外层持锁时再进不出错
+     * （{@link ReentrantLock}），故无需拆两把。</p>
+     */
+    public <T> T withTaskLock(long taskId, java.util.function.Supplier<T> action) {
+        ReentrantLock lock = taskLocks.computeIfAbsent(taskId, k -> new ReentrantLock());
+        lock.lock();
+        try {
+            return action.get();
         } finally {
             lock.unlock();
         }
+    }
+
+    /**
+     * {@code ancestorSha} 是否为 {@code descendantSha} 的祖先（`GT-13②` 的 reviewedSha 断言）。
+     *
+     * <p><b>为什么用祖先判断而不是等值</b>：审核对象是执行者分支、发布对象是合并后的任务分支
+     * tip——产生 merge 提交时两者<b>永远不等</b>（只有快进才相等）。按等值实现会把正常的多子
+     * 任务串行合并全部误拦。真正「验的 sha 就是发的 sha」留给 `GT-15` 的候选集成。</p>
+     *
+     * <p><b>解析失败 = 非祖先</b>（fail-close）：解析不了就无法证明「发布内容经过审核」，
+     * 此时放行等于把断言降级成装饰。</p>
+     */
+    public boolean isAncestor(Path repoDir, String ancestorSha, String descendantSha) {
+        if (repoDir == null || ancestorSha == null || ancestorSha.isBlank()
+                || descendantSha == null || descendantSha.isBlank()) {
+            return false;
+        }
+        try (Git git = Git.open(repoDir.toFile());
+             org.eclipse.jgit.revwalk.RevWalk walk =
+                     new org.eclipse.jgit.revwalk.RevWalk(git.getRepository())) {
+            org.eclipse.jgit.revwalk.RevCommit ancestor =
+                    walk.parseCommit(ObjectId.fromString(ancestorSha));
+            org.eclipse.jgit.revwalk.RevCommit descendant =
+                    walk.parseCommit(ObjectId.fromString(descendantSha));
+            return walk.isMergedInto(ancestor, descendant);
+        } catch (Exception e) {
+            log.warn("判断提交祖先关系失败（按非祖先处置，fail-close）: dir={}, ancestor={}, descendant={}, err={}",
+                    repoDir, ancestorSha, descendantSha, e.toString());
+            return false;
+        }
+    }
+
+    /**
+     * 把任务分支回退到本次合并前的 tip（`GT-13④`，验收 / 发布失败后调用）。
+     *
+     * <p><b>为什么必须连工作区一起 reset</b>：只回退 ref 会留下合并后的脏工作树，
+     * 下一次验收看到的是上一轮残留、下一次合并会因工作区脏被拒绝（或被误判成执行方未提交）。
+     * 故 HEAD 在任务分支上时用 {@code reset(HARD)}；不在时只回退 ref（工作区本来就没被
+     * 那次合并触及）。<b>执行者分支不动</b>——它是失败证据，删掉就无法归因。</p>
+     *
+     * @return 回退结论（不抛异常）
+     */
+    public RollbackResult rollbackTaskBranch(Path repoDir, String taskBranch, String preMergeSha) {
+        if (repoDir == null) {
+            return new RollbackResult(false, "仓库目录为空");
+        }
+        if (preMergeSha == null || preMergeSha.isBlank()) {
+            return new RollbackResult(false, "本次合并前任务分支不存在，无回退基线");
+        }
+        if (!GitPublishPolicy.isTaskBranch(taskBranch)) {
+            return new RollbackResult(false, "目标不是任务分支，拒绝回退: " + taskBranch);
+        }
+        try (Git git = Git.open(repoDir.toFile())) {
+            Repository repository = git.getRepository();
+            if (taskBranch.equals(repository.getBranch())) {
+                git.reset()
+                        .setMode(org.eclipse.jgit.api.ResetCommand.ResetType.HARD)
+                        .setRef(preMergeSha)
+                        .call();
+            } else {
+                RefUpdate update = repository.updateRef(Constants.R_HEADS + taskBranch);
+                update.setNewObjectId(ObjectId.fromString(preMergeSha));
+                update.setForceUpdate(true);
+                update.setRefLogMessage("rollback " + taskBranch + " to " + preMergeSha, false);
+                RefUpdate.Result result = update.update();
+                if (result == RefUpdate.Result.REJECTED
+                        || result == RefUpdate.Result.LOCK_FAILURE
+                        || result == RefUpdate.Result.IO_FAILURE) {
+                    return new RollbackResult(false, "回退 ref 被拒绝（result=" + result + "）");
+                }
+            }
+            log.info("任务分支已回退: branch={}, to={}, dir={}", taskBranch, preMergeSha, repoDir);
+            return new RollbackResult(true, "任务分支 " + taskBranch + " 已回退到 " + preMergeSha);
+        } catch (IOException | org.eclipse.jgit.api.errors.GitAPIException | RuntimeException e) {
+            log.warn("任务分支回退失败: dir={}, branch={}, to={}, err={}",
+                    repoDir, taskBranch, preMergeSha, e.toString());
+            return new RollbackResult(false,
+                    "回退异常: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+        }
+    }
+
+    /** 回退结论（{@code ok=false} 时调用方仍须挂人工标记，并带上失败原因）。 */
+    public record RollbackResult(boolean ok, String message) {
     }
 
     // ------------------------------------------------------------------ GT-8 丙形态：跨仓库搬运
@@ -190,7 +305,8 @@ public class GitMergeCoordinator {
      *
      * <h3>★为什么必需：clone 一分开，「提交」和「合并」就不在同一个仓库里了</h3>
      * <p>丙形态下每个子任务在自己的 {@code exec/s{subId}/repo} 里写文件、由平台在<b>那里</b>
-     * 代提交到 {@code a{n}}；而合并发生在平台仓 {@code task-{T}/repo}。两条分支分属两个仓库、
+     * 代提交到 {@code a{n}}；而合并发生在平台仓（任务级目录 {@code workspace-{W}/repo}，
+     * 存量任务为 {@code task-{T}/repo}）。两条分支分属两个仓库、
      * 两套 ref ⇒ 不搬过来的话 {@link #mergeExecutorIntoTask} 会返回
      * {@code SOURCE_MISSING}（「执行方没提交」），而归因<b>完全错</b>——它明明提交了。</p>
      *
@@ -267,12 +383,16 @@ public class GitMergeCoordinator {
             if (source == null || source.getObjectId() == null) {
                 return Result.of(Status.SOURCE_MISSING, "本地不存在执行者分支 " + sourceBranch);
             }
+            String sourceSha = source.getObjectId().getName();
             Ref target = repository.exactRef(Constants.R_HEADS + taskBranch);
+            // ★pre-merge tip 就是回退目标（`GT-13④`）：取的是「本次合并前」的任务分支，
+            //   不是 baseSha——同任务前面已通过的子任务提交不能被一起丢掉。
             String targetSha = target == null || target.getObjectId() == null
                     ? null : target.getObjectId().getName();
-            if (source.getObjectId().getName().equals(targetSha)) {
+            if (sourceSha.equals(targetSha)) {
                 return new Result(Status.ALREADY_MERGED, targetSha,
-                        "执行者分支 tip 与任务分支相同，无需合并: " + sourceBranch);
+                        "执行者分支 tip 与任务分支相同，无需合并: " + sourceBranch,
+                        sourceSha, targetSha);
             }
             // 任务分支还不存在：直接从执行者分支建（等价快进），不必走 merge。
             // 这里只改 ref、不动工作区——调用方随后若要在此分支上继续，需自行 checkout。
@@ -284,7 +404,9 @@ public class GitMergeCoordinator {
                 update.update();
                 String sha = source.getObjectId().getName();
                 log.info("任务分支自执行者分支建立: task={}, from={}, sha={}", taskBranch, sourceBranch, sha);
-                return new Result(Status.MERGED, sha, "任务分支新建于 " + sourceBranch + " 的 tip");
+                // preMergeSha=null：本次合并前任务分支不存在，失败时无回退基线（`GT-13④`）
+                return new Result(Status.MERGED, sha, "任务分支新建于 " + sourceBranch + " 的 tip",
+                        sourceSha, null);
             }
 
             // ★必须先 checkout 到任务分支：MergeCommand 永远合并到「当前 HEAD」，
@@ -319,9 +441,11 @@ public class GitMergeCoordinator {
                     log.info("合并完成: {} -> {}, status={}, sha={}",
                             sourceBranch, taskBranch, status, mergedSha);
                     if (status == MergeResult.MergeStatus.ALREADY_UP_TO_DATE) {
-                        return new Result(Status.ALREADY_MERGED, mergedSha, "已包含该提交");
+                        return new Result(Status.ALREADY_MERGED, mergedSha, "已包含该提交",
+                                sourceSha, targetSha);
                     }
-                    return new Result(Status.MERGED, mergedSha, "合并完成（" + status + "）");
+                    return new Result(Status.MERGED, mergedSha, "合并完成（" + status + "）",
+                            sourceSha, targetSha);
                 }
                 // 冲突：MergeCommand 已把冲突写进工作区 ⇒ 必须中止，把仓库还原到合并前
                 // （留着冲突态会让下一次 merge 无条件失败，且执行者会看到一堆冲突标记）

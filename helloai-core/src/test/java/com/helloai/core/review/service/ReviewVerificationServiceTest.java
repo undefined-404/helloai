@@ -51,13 +51,13 @@ class ReviewVerificationServiceTest {
 
         assertThat(outcome.status()).isEqualTo(AcceptanceVerifier.Status.NOT_APPLICABLE);
         assertThat(outcome.blocksPass()).isFalse();
-        verify(acceptanceVerifier, never()).verify(any(), any(), any());
+        verify(acceptanceVerifier, never()).verify(any(), any(), any(), any(), any());
     }
 
     @Test
     @DisplayName("命令通过 ⇒ PASSED，不构成冲突")
     void passedDoesNotBlock() {
-        when(acceptanceVerifier.verify(eq(10L), eq(22L), any()))
+        when(acceptanceVerifier.verify(eq(10L), eq(22L), any(), any(), any()))
                 .thenReturn(new AcceptanceVerifier.Result(
                         AcceptanceVerifier.Status.PASSED, "ok", 0, "mvn test", "ok"));
 
@@ -70,7 +70,7 @@ class ReviewVerificationServiceTest {
     @Test
     @DisplayName("命令失败 ⇒ FAILED，构成「通过但实测失败」的冲突")
     void failedBlocksPass() {
-        when(acceptanceVerifier.verify(eq(10L), eq(22L), any()))
+        when(acceptanceVerifier.verify(eq(10L), eq(22L), any(), any(), any()))
                 .thenReturn(new AcceptanceVerifier.Result(
                         AcceptanceVerifier.Status.FAILED, "exit 1", 1, "mvn test", "boom"));
 
@@ -83,7 +83,7 @@ class ReviewVerificationServiceTest {
     @Test
     @DisplayName("环境不可用 ⇒ 不构成冲突（沙箱缺工具不是代码错）")
     void environmentUnavailableDoesNotBlock() {
-        when(acceptanceVerifier.verify(eq(10L), eq(22L), any()))
+        when(acceptanceVerifier.verify(eq(10L), eq(22L), any(), any(), any()))
                 .thenReturn(new AcceptanceVerifier.Result(
                         AcceptanceVerifier.Status.ENVIRONMENT_UNAVAILABLE, "no mvn", null, "mvn test", null));
 
@@ -101,13 +101,13 @@ class ReviewVerificationServiceTest {
         ReviewVerificationService.Outcome outcome = service.verify(subTaskWithCommand());
 
         assertThat(outcome.status()).isEqualTo(AcceptanceVerifier.Status.NOT_APPLICABLE);
-        verify(acceptanceVerifier, never()).verify(any(), any(), any());
+        verify(acceptanceVerifier, never()).verify(any(), any(), any(), any(), any());
     }
 
     @Test
     @DisplayName("执行通道抛异常 ⇒ 降级 ENVIRONMENT_UNAVAILABLE，不抛给评审链路")
     void channelExceptionDegrades() {
-        when(acceptanceVerifier.verify(eq(10L), eq(22L), any()))
+        when(acceptanceVerifier.verify(eq(10L), eq(22L), any(), any(), any()))
                 .thenThrow(new IllegalStateException("channel down"));
 
         ReviewVerificationService.Outcome outcome = service.verify(subTaskWithCommand());
@@ -132,7 +132,7 @@ class ReviewVerificationServiceTest {
         SubTaskView subTask = new SubTaskView(22L, 10L, SubTaskStatus.REVIEW, null, 0,
                 "写接口文档", "整理 REST 接口清单", "接口文档", "覆盖全部端点", null, ctx, List.of());
         ArgumentCaptor<AcceptanceCommand> captor = ArgumentCaptor.forClass(AcceptanceCommand.class);
-        when(acceptanceVerifier.verify(eq(10L), eq(22L), captor.capture()))
+        when(acceptanceVerifier.verify(eq(10L), eq(22L), captor.capture(), any(), any()))
                 .thenReturn(new AcceptanceVerifier.Result(
                         AcceptanceVerifier.Status.PASSED, "ok", 0, "test -f gt4-probe.txt", "ok"));
 
@@ -157,7 +157,7 @@ class ReviewVerificationServiceTest {
         SubTaskView subTask = new SubTaskView(22L, 10L, SubTaskStatus.REVIEW, null, 0,
                 "写接口文档", "整理 REST 接口清单", "接口文档", "覆盖全部端点", null, ctx, List.of());
         ArgumentCaptor<AcceptanceCommand> captor = ArgumentCaptor.forClass(AcceptanceCommand.class);
-        when(acceptanceVerifier.verify(eq(10L), eq(22L), captor.capture()))
+        when(acceptanceVerifier.verify(eq(10L), eq(22L), captor.capture(), any(), any()))
                 .thenReturn(new AcceptanceVerifier.Result(
                         AcceptanceVerifier.Status.PASSED, "ok", 0, "test -f gt4-probe.txt", "ok"));
 

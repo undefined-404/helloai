@@ -56,11 +56,14 @@ public class WorkspaceRetentionTask {
             if (report.nothingHappened()) {
                 return;
             }
-            log.info("工作区目录回收: 扫描={}, 删除={}（超期 {} / 配额 {}）, 失败={}, dryRun={}, "
-                            + "跳过[在跑={}, 在池={}, 未归档={}, 未到期={}]",
+            log.info("工作区目录回收: 扫描={}, 删除={}（超期 {} / 配额 {} / 共享 {}）, 失败={}, dryRun={}, "
+                            + "跳过[在跑={}, 在池={}, 未归档={}, 未到期={}], "
+                            + "共享目录跳过[仍有活跃任务={}, 未推提交={}]",
                     report.scanned(), report.deleted(), report.deletedByAge(), report.deletedByQuota(),
-                    report.failed(), report.dryRun(), report.skippedActive(), report.skippedInUse(),
-                    report.skippedUnarchived(), report.skippedNotDue());
+                    report.deletedWorkspace(), report.failed(), report.dryRun(),
+                    report.skippedActive(), report.skippedInUse(),
+                    report.skippedUnarchived(), report.skippedNotDue(),
+                    report.skippedWorkspaceActive(), report.skippedUnpushed());
         } catch (Exception e) {
             // 单轮失败不抛出：调度线程不能因一次 IO / DB 抖动停摆，下一轮自然重试
             // （与 SandboxIdleReaperTask / PlanAttemptDispatchTask 同一口径）

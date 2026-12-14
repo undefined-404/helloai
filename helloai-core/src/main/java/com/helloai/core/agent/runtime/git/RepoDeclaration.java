@@ -44,6 +44,17 @@ public record RepoDeclaration(String repoUrl, String baseSha, String branchName,
     public static final String KEY_BRANCH_NAME = "branchName";
 
     /**
+     * 自动建档标记（`GT-14`）：{@code true} = 本任务首次派发时自动创建 project / workspace
+     * 并回填 {@code task.workspace_id}。
+     *
+     * <p><b>为什么需要显式标记而不是「有 repoUrl 就建」</b>：V167 之前的存量 git 任务同样带
+     * {@code context.repoUrl}，但它们的仓库已在 {@code task-{T}/repo}——按「有地址就建」会把
+     * 存量任务引到一个空的新 workspace 里重新 clone（55M × N），且存量目录永不回收。
+     * 标记只由终稿建任务写入（新任务），存量任务没有它 ⇒ 回退旧路径（计划 §0.4 口径）。</p>
+     */
+    public static final String KEY_WORKSPACE_AUTO = "workspaceAuto";
+
+    /**
      * 起点策略的键名——<b>转发 {@link SubTaskContextKeys#START_FROM}，此处不是第二份定义</b>。
      *
      * <p>本键的两侧不在同一域：写入方在 task 域（返工三入口），读取方在 agent 域（本包）。

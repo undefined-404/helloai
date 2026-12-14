@@ -12,6 +12,7 @@ import com.helloai.common.util.SubTaskRound;
 import com.helloai.common.constant.SubTaskContextKeys;
 import com.helloai.common.constant.SubTaskStatus;
 import com.helloai.common.constant.TimelineEventCode;
+import com.helloai.common.constant.TaskStatus;
 import com.helloai.core.agent.AgentCapability;
 import com.helloai.core.agent.entity.Agent;
 import com.helloai.core.agent.executor.AgentSelector;
@@ -28,6 +29,7 @@ import com.helloai.core.agent.port.TaskDispatchPort;
 import com.helloai.core.agent.port.TaskDispatchPort.DispatchConstraints;
 import com.helloai.core.agent.runtime.git.GitDispatchPayload;
 import com.helloai.core.agent.runtime.git.GitDispatchPreparer;
+import com.helloai.core.agent.runtime.workspace.WorkspaceLeaseService;
 import com.helloai.core.agent.runtime.git.StartFrom;
 import com.helloai.core.agent.runtime.git.StartFromRecorder;
 import com.helloai.core.agent.runtime.git.StartTrigger;
@@ -67,6 +69,13 @@ public class SubTaskDispatchServiceImpl implements SubTaskDispatchService {
     private final CircuitBreakerAlertService alertService;
     /** 派发前的 git 前置（`GT-4`：建执行者分支 + 产出四项载荷）。 */
     private final GitDispatchPreparer gitDispatchPreparer;
+
+    /**
+     * `GT-14-C`：工作区串行租约。派发是「执行权」的唯一消费口，排队状态与租约在这里兜底：
+     * 任务 {@code QUEUED} ⇒ 直接跳过；{@code IN_PROGRESS} 的项目任务若租约已失（重启 / 过期 /
+     * 手工释放）则重新抢占，抢不到就回 QUEUED——保证任何派发路径都不会绕过租约执行。
+     */
+    private final WorkspaceLeaseService workspaceLeaseService;
 
     /**
      * 状态迁移唯一入口（`GT-5`：派发前置不满足时落 BLOCKED）。
@@ -465,6 +474,35 @@ public class SubTaskDispatchServiceImpl implements SubTaskDispatchService {
             throw new BizException("只有 PENDING 状态的子任务才能自动分配: subTaskId=" + subTaskId + ", status=" + subTask.getStatus());
         }
 
+        // `GT-14-C` 工作区串行闸门：所有派发入口（确认后自动分发 / 补偿 / 孤儿重派）共用。
+        // QUEUED 任务不派发；IN_PROGRESS 的项目任务在派发前确认租约仍在手（重启 / 过期 /
+        // 人工释放后重新抢占），抢不到就排队——执行权只认租约，不让位（D2）。
+        Task ownerTask = loadTask(subTask);
+        if (ownerTask != null) {
+            if (ownerTask.getStatus() == TaskStatus.QUEUED) {
+                log.debug("所属任务在排队（等待同工作区租约释放），跳过分发: subTaskId={}, taskId={}",
+                        subTaskId, ownerTask.getId());
+                return null;
+            }
+            if (ownerTask.getStatus() == TaskStatus.IN_PROGRESS
+                    && ownerTask.getWorkspaceId() != null
+                    && !workspaceLeaseService.acquire(ownerTask.getWorkspaceId(), ownerTask.getId())) {
+                // CAS：只有「此刻仍是 IN_PROGRESS」才回队列。并发取消 / 终态时 0 行，
+                // 不能无条件写——那会把已停任务复活成 QUEUED 并留下假事件（判据 32）。
+                if (taskService.casStatus(ownerTask.getId(), TaskStatus.IN_PROGRESS, TaskStatus.QUEUED)) {
+                    taskTimelineService.recordEvent(ownerTask.getId(), subTaskId,
+                            TimelineEventCode.TASK_WORKSPACE_QUEUED.code(), AgentRole.SYSTEM, null,
+                            Map.of("workspaceId", ownerTask.getWorkspaceId(), "trigger", "dispatch_gate"));
+                    log.info("工作区租约获取失败，任务回到排队: taskId={}, subTaskId={}, workspaceId={}",
+                            ownerTask.getId(), subTaskId, ownerTask.getWorkspaceId());
+                } else {
+                    log.info("派发闸门未回队列（任务状态已被并发改变，本次不派发）: taskId={}, subTaskId={}",
+                            ownerTask.getId(), subTaskId);
+                }
+                return null;
+            }
+        }
+
         // 任务级选人约束（executorAgentIds 白名单 + required_skills 技能 AND 匹配）
         DispatchConstraints constraints = resolveConstraints(subTask);
         AgentSelector.Selection selection =
@@ -483,7 +521,7 @@ public class SubTaskDispatchServiceImpl implements SubTaskDispatchService {
         // ★ GT-4：git 任务在派发前必须先把执行者分支建好、把四项载荷写进 sub_task.context。
         // 放在计数之前——前置不满足属「未派出」，不该消耗重派预算（与上方 P1-1 同一条口径）；
         // 放在选人之后——选不出人时不必 clone（那是 6.5s 的网络动作）
-        prepareGitDispatch(subTask, loadTask(subTask), preferred);
+        prepareGitDispatch(subTask, ownerTask, preferred);
 
         // ★ P1-1 修复：只有真正选出执行者、进入派发，才消耗一次重派预算。
         // 「无候选」「状态非 PENDING」等**未派出**的失败不再累加 attempt_total、

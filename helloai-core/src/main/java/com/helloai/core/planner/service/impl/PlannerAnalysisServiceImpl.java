@@ -39,6 +39,7 @@ import com.helloai.core.task.service.TaskDerivationService;
 import com.helloai.core.task.service.TaskRunningSpecService;
 import com.helloai.core.task.service.TaskService;
 import com.helloai.core.task.service.TaskTimelineService;
+import com.helloai.core.task.service.TaskWorkspaceQueueService;
 import com.helloai.core.task.spec.TaskBaseline;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -116,6 +117,9 @@ public class PlannerAnalysisServiceImpl implements PlannerAnalysisService {
     private final PlanDraftFindingsStore planDraftFindingsStore;
     /** `ADR-008` 草案期派生：建独立 Task `Y`（只依赖 task 域契约，不触碰 task.mapper/entity）。 */
     private final TaskDerivationService taskDerivationService;
+
+    /** `GT-14-C`：项目工作区串行准入（抢不到租约 ⇒ 任务排队，不触发派发）。 */
+    private final TaskWorkspaceQueueService taskWorkspaceQueueService;
 
     /**
      * `GT-7`：落「待建远端任务分支」意图（**纯本地写，零网络 IO**）。
@@ -435,9 +439,10 @@ public class PlannerAnalysisServiceImpl implements PlannerAnalysisService {
     }
 
     private List<SubTaskView> finishConfirm(TaskView task, List<SubTaskView> confirmed) {
-        if (taskService.updateStatus(task.id(), TaskStatus.IN_PROGRESS) == null) {
-            throw new BizException("任务状态推进失败（updateStatus 未命中），请重试: taskId=" + task.id());
-        }
+        // `GT-14-C`：项目工作区串行准入。同一 workspace 同时只跑一条任务（D2 不让位）：
+        // 抢不到租约 ⇒ QUEUED，子任务保持 PENDING，等前序任务释放后由对账任务接续派发。
+        // 租约取舍 + 状态推进 + 排队事件在同一事务内完成（P1-2），失败整体回滚。
+        boolean admitted = taskWorkspaceQueueService.admitAndAdvance(task.id(), "plan_confirm");
         // 草案已全部转正、任务已离开 PLANNING ⇒ findings 描述的草案状态已不存在，必须清。
         // 不清的后果：后续读侧按 findings 非空判定「仍有未解阻断」，把已确认的任务标成待修，
         // 而它此刻已经 IN_PROGRESS、草案也已 PENDING（真机确认路径复现过）。
@@ -491,17 +496,23 @@ public class PlannerAnalysisServiceImpl implements PlannerAnalysisService {
         // （任务创建即分发）开关控制；否则开关关闭时只能等孤儿扫描兜底，
         // 内循环无法自动运转。ready 守卫会自动拦住依赖未就绪的节点。
         // ADR-008：派生草案物化为 AWAITING_DERIVED / DONE，不进入分发链，按最新状态跳过。
-        for (SubTaskView draft : confirmed) {
-            SubTaskView current = subTaskService.getView(draft.id());
-            if (current == null || current.status() != SubTaskStatus.PENDING) {
-                continue;
+        // GT-14-C：排队中的任务不派发——子任务保持 PENDING，由接续路径（终态释放 / 巡检）触发。
+        if (admitted) {
+            for (SubTaskView draft : confirmed) {
+                SubTaskView current = subTaskService.getView(draft.id());
+                if (current == null || current.status() != SubTaskStatus.PENDING) {
+                    continue;
+                }
+                try {
+                    subTaskDispatchService.dispatchPendingSubTaskAuto(draft.id(), AgentRole.EXECUTOR);
+                } catch (Exception e) {
+                    log.warn("草案转正后自动分发失败（保持 PENDING 等待兜底任务）: subTaskId={}, err={}",
+                            draft.id(), e.getMessage());
+                }
             }
-            try {
-                subTaskDispatchService.dispatchPendingSubTaskAuto(draft.id(), AgentRole.EXECUTOR);
-            } catch (Exception e) {
-                log.warn("草案转正后自动分发失败（保持 PENDING 等待兜底任务）: subTaskId={}, err={}",
-                        draft.id(), e.getMessage());
-            }
+        } else {
+            log.info("任务已进入工作区排队（不出让执行权，同工作区前序任务释放后接续）: taskId={}, subTaskCount={}",
+                    taskId, confirmed.size());
         }
         log.info("任务规划草案已确认: taskId={}, subTaskCount={}", taskId, confirmed.size());
         return confirmed.stream().map(d -> subTaskService.getView(d.id())).toList();

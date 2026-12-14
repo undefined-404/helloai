@@ -4,7 +4,9 @@ import com.helloai.common.config.OpenSandboxProperties;
 import com.helloai.core.agent.runtime.sandbox.impl.SandboxSpecMapper;
 import com.helloai.core.agent.runtime.sandbox.impl.SkillPackageInstaller;
 import com.helloai.core.agent.tool.ToolInvocationContext;
+import com.helloai.core.system.port.TaskWorkspacePort;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -33,6 +35,11 @@ import java.util.List;
  * <p><b>作用域回滚</b>：{@code helloai.sandbox.opensandbox.scope=subtask} ⇒ 子任务级句柄，不查库
  * （行为回到  前）。</p>
  *
+ * <p><b>workspace 绑定（`GT-14`）</b>：任务行带 {@code workspace_id} 时，任务级句柄改为
+ * {@link WorkspaceRef#workspace}——挂载根随之变成 {@code workspace-{W}}，与平台仓 / 执行方
+ * clone 的落点同根；未绑定的（存量任务）仍走 {@code task-{T}}。{@code workspace_id} 由
+ * {@link TaskWorkspacePort} 提供（system 端口、agent 实现、进程内缓存）。</p>
+ *
  * <p><b>为什么 {@code taskId} 优先于查库</b>：`SL-1` 起槽键是任务级，若每条命令都查一次
  * 「子任务属于哪个任务」，一次 20 轮执行就是 20 次额外查询；执行链本来就知道 {@code taskId}
  * （{@code RuntimeTurnExecutor} / {@code BusinessSurfaceLoopRunner} 都持有），透传一次即可。</p>
@@ -48,13 +55,29 @@ public class SandboxRuntimeAdapter implements SandboxExecutionService {
     private final SkillPackageInstaller skillInstaller;
     private final SandboxScopes scopes;
     private final OpenSandboxProperties properties;
+    private final TaskWorkspacePort taskWorkspacePort;
 
+    /**
+     * Spring 装配入口（本类另有测试专用构造器，必须显式指明用哪个）。
+     *
+     * <p>不加 {@code @Autowired} 时 Spring 找不到唯一的候选构造器，会退回去找无参构造器，
+     * 结果是 {@code No default constructor found}、整个应用上下文起不来（启动实测踩到过）。</p>
+     */
+    @Autowired
     public SandboxRuntimeAdapter(SandboxRuntime runtime, SkillPackageInstaller skillInstaller,
-                                 SandboxScopes scopes, OpenSandboxProperties properties) {
+                                 SandboxScopes scopes, OpenSandboxProperties properties,
+                                 TaskWorkspacePort taskWorkspacePort) {
         this.runtime = runtime;
         this.skillInstaller = skillInstaller;
         this.scopes = scopes;
         this.properties = properties;
+        this.taskWorkspacePort = taskWorkspacePort;
+    }
+
+    /** 测试专用：无 workspace 通道，任务句柄恒走 {@code task-{T}}（等价改造前行为）。 */
+    SandboxRuntimeAdapter(SandboxRuntime runtime, SkillPackageInstaller skillInstaller,
+                          SandboxScopes scopes, OpenSandboxProperties properties) {
+        this(runtime, skillInstaller, scopes, properties, null);
     }
 
     @Override
@@ -105,7 +128,7 @@ public class SandboxRuntimeAdapter implements SandboxExecutionService {
         // 与 writeReviewerArtifact 同一回落口径：scope=subtask 回滚模式下工作区是子任务级的，
         // 强行用任务级槽会让命令跑在另一份工作区上。回滚模式是过渡形态，跟它保持一致即可。
         WorkspaceRef ref = taskScopeEnabled() || subTaskId == null
-                ? WorkspaceRef.task(taskId, subTaskId)
+                ? taskRef(taskId, subTaskId, false)
                 : WorkspaceRef.subtask(subTaskId);
         return runtime.exec(ref, spec, command, timeoutSeconds, SandboxCallOrigin.PLATFORM, 0);
     }
@@ -124,6 +147,13 @@ public class SandboxRuntimeAdapter implements SandboxExecutionService {
         if (taskId == null) {
             return;
         }
+        // 绑定 workspace 的任务，容器槽挂在 workspace-{W} 上；未绑定的仍挂在 task-{T} 上。
+        // 两条都释放一次：bind 发生在首个容器创建之前，正常不会两种都在册，但释放是幂等且便宜的，
+        // 漏一条的后果是「任务已终态、容器还在池里」——只能靠空闲 TTL 兜底
+        Long workspaceId = workspaceIdOf(taskId);
+        if (workspaceId != null) {
+            runtime.release(WorkspaceRef.workspace(workspaceId, null));
+        }
         runtime.release(WorkspaceRef.task(taskId, null));
         // 作用域缓存同步失效：任务已终结，「子任务 ID ⇒ task:{taskId}」的旧解析不应再命中
         scopes.invalidateTask(taskId);
@@ -140,7 +170,26 @@ public class SandboxRuntimeAdapter implements SandboxExecutionService {
         if (taskId == null) {
             return false;
         }
+        Long workspaceId = workspaceIdOf(taskId);
+        if (workspaceId != null
+                && runtime.hasActiveSlot(WorkspaceRef.workspace(workspaceId, null))) {
+            return true;
+        }
         return runtime.hasActiveSlot(WorkspaceRef.task(taskId, null));
+    }
+
+    /**
+     * 该共享工作区是否有在册容器（回收 {@code workspace-{W}} 前的硬前置，`GT-14`）。
+     *
+     * <p>与 {@link #hasActiveTaskWorkspace(Long)} 同一条「问容器、不推断」的口径：绑定同一
+     * workspace 的任一任务仍在容器里，目录就不能删。</p>
+     */
+    @Override
+    public boolean hasActiveWorkspace(Long workspaceId) {
+        if (workspaceId == null) {
+            return false;
+        }
+        return runtime.hasActiveSlot(WorkspaceRef.workspace(workspaceId, null));
     }
 
     @Override
@@ -194,7 +243,7 @@ public class SandboxRuntimeAdapter implements SandboxExecutionService {
             return runtime.writeFile(WorkspaceRef.subtask(subTaskId), path, content);
         }
         // 默认口径：reviewer 任务级只读槽（`SL-10` 只读卷只封 /workspace，/tmp/staged 四形态可写）
-        return runtime.writeFile(WorkspaceRef.taskReadOnly(taskId, subTaskId), path, content);
+        return runtime.writeFile(taskRef(taskId, subTaskId, true), path, content);
     }
 
     /**
@@ -218,17 +267,46 @@ public class SandboxRuntimeAdapter implements SandboxExecutionService {
         boolean reviewer = ToolInvocationContext.currentReviewer();
         Long boundTaskId = ToolInvocationContext.currentTaskId();
         if (boundTaskId != null) {
-            return reviewer
-                    ? WorkspaceRef.taskReadOnly(boundTaskId, contextId)
-                    : WorkspaceRef.task(boundTaskId, contextId);
+            return taskRef(boundTaskId, contextId, reviewer);
         }
         SandboxScopes.Resolved resolved = scopes.resolve(contextId);
         return switch (resolved.kind()) {
-            case TASK -> reviewer
-                    ? WorkspaceRef.taskReadOnly(resolved.id(), contextId)
-                    : WorkspaceRef.task(resolved.id(), contextId);
+            case TASK -> taskRef(resolved.id(), contextId, reviewer);
             case SCOPE -> WorkspaceRef.scope(resolved.id(), contextId);
         };
+    }
+
+    /**
+     * 任务句柄：任务已绑定 workspace（`GT-14`）⇒ {@code workspace-{W}} 挂载；否则 {@code task-{T}}。
+     *
+     * <p><b>为什么不缓存 workspaceId 在这一层</b>：{@link TaskWorkspacePort} 自己带进程内缓存，
+     * 失效锚是 bind / evict；此处再缓存一层只会多一个需要同步失效的副本。</p>
+     */
+    private WorkspaceRef taskRef(Long taskId, Long contextId, boolean reviewer) {
+        Long workspaceId = workspaceIdOf(taskId);
+        if (workspaceId != null) {
+            return reviewer
+                    ? WorkspaceRef.workspaceReadOnly(workspaceId, contextId)
+                    : WorkspaceRef.workspace(workspaceId, contextId);
+        }
+        return reviewer
+                ? WorkspaceRef.taskReadOnly(taskId, contextId)
+                : WorkspaceRef.task(taskId, contextId);
+    }
+
+    /** {@code taskId → workspaceId}（无绑定 / 查询失败都按未绑定处理，回落旧布局）。 */
+    private Long workspaceIdOf(Long taskId) {
+        if (taskWorkspacePort == null || taskId == null) {
+            return null;
+        }
+        try {
+            return taskWorkspacePort.findWorkspaceIdByTaskId(taskId);
+        } catch (RuntimeException e) {
+            // 纯解析不得因一次查询失败把整条执行链打断：回落旧布局并留痕
+            log.warn("解析任务 workspace 失败，按未绑定处理（回落 task-{T}）: taskId={}, err={}",
+                    taskId, e.getMessage());
+            return null;
+        }
     }
 
     /** 任务级作用域是否启用（{@link OpenSandboxProperties#getScope()}；null 按缺省 task）。 */

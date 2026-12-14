@@ -2,6 +2,7 @@ package com.helloai.core.agent.runtime.git;
 
 import com.helloai.common.config.GitProperties;
 import com.helloai.common.config.OpenSandboxProperties;
+import com.helloai.common.constant.SubTaskContextKeys;
 import com.helloai.common.util.AcceptanceCommand;
 import com.helloai.core.agent.port.SubTaskCommandPort;
 import com.helloai.core.agent.port.SubTaskQueryPort;
@@ -126,6 +127,10 @@ class GitBoundarySyncServiceTest {
                 acceptanceVerifier);
 
         subTaskContext = new HashMap<>();
+        // ★GT-13：本类多数用例验的是「搬运 / 发布」语义，与验收性质无关。默认按**文档档**声明，
+        //   让「没声明验收命令 ⇒ 放行」保持 GT-13 之前的既有行为；代码档（拦发布）由
+        //   AcceptanceGate 组用 withCodeKind() 显式覆盖——否则默认值会把新分支遮住。
+        subTaskContext.put(SubTaskContextKeys.ACCEPTANCE_KIND_DECLARED, "STRUCTURAL");
         when(subTaskQueryPort.findById(anyLong())).thenAnswer(inv -> SubTaskSnapshot.builder()
                 .id(SUB_TASK_ID)
                 .taskId(TASK_ID)
@@ -217,6 +222,14 @@ class GitBoundarySyncServiceTest {
         }
     }
 
+    /** 本地任务仓库某分支的 tip（`GT-13④` 回退断言用）。 */
+    private String localSha(String branch) throws Exception {
+        try (Git git = Git.open(repoDir.toFile())) {
+            var ref = git.getRepository().exactRef(Constants.R_HEADS + branch);
+            return ref == null || ref.getObjectId() == null ? null : ref.getObjectId().getName();
+        }
+    }
+
     private void withPayload(String branchName) {
         subTaskContext.put(GitDispatchPayload.KEY,
                 new GitDispatchPayload("file://" + remoteBare, "base", branchName, "fresh").toMap());
@@ -252,6 +265,16 @@ class GitBoundarySyncServiceTest {
     private void withAcceptanceResult(int exitCode, String output) {
         when(sandboxStub.executeForTask(anyLong(), anyLong(), any(), anyString(), any()))
                 .thenReturn(new ExecuteResponse(output, exitCode, false));
+    }
+
+    /** 声明为代码档（AUTOMATED）：没声明验收命令即拦发布（`GT-13①`，D4）。 */
+    private void withCodeKind() {
+        subTaskContext.put(SubTaskContextKeys.ACCEPTANCE_KIND_DECLARED, "AUTOMATED");
+    }
+
+    /** 声明为文档档（{@code kind} 取 STRUCTURAL / REVIEWED / ATTESTED）：无命令 ⇒ 不适用，放行。 */
+    private void withDocKind(String kind) {
+        subTaskContext.put(SubTaskContextKeys.ACCEPTANCE_KIND_DECLARED, kind);
     }
 
     /**
@@ -748,6 +771,7 @@ class GitBoundarySyncServiceTest {
         void failedAcceptanceBlocksPublish() throws Exception {
             executorCommit("helloai/t42-s7-a1", "second.txt", "b\n");
             withPayload("helloai/t42-s7-a1");
+            withCodeKind();
             withAcceptanceCommand("mvn test");
             withAcceptanceResult(1, "2 tests failed");
 
@@ -770,6 +794,7 @@ class GitBoundarySyncServiceTest {
         void environmentFailureUsesItsOwnReason() throws Exception {
             executorCommit("helloai/t42-s7-a1", "second.txt", "b\n");
             withPayload("helloai/t42-s7-a1");
+            withCodeKind();
             withAcceptanceCommand("mvn test", "no-such-spec");
             // 规格名不存在由通道侧回 -3，验收机必须判成环境不可用而非代码不合格
             when(sandboxStub.executeForTask(anyLong(), anyLong(), any(), anyString(), any()))
@@ -792,6 +817,7 @@ class GitBoundarySyncServiceTest {
         void passedAcceptanceStillPublishes() throws Exception {
             executorCommit("helloai/t42-s7-a1", "second.txt", "b\n");
             withPayload("helloai/t42-s7-a1");
+            withCodeKind();
             withAcceptanceCommand("mvn test");
             withAcceptanceResult(0, "BUILD SUCCESS");
 
@@ -804,10 +830,11 @@ class GitBoundarySyncServiceTest {
         }
 
         @Test
-        @DisplayName("★未声明验收命令 ⇒ NOT_APPLICABLE，照常发布（存量任务零影响）")
-        void undeclaredCommandStillPublishes() throws Exception {
+        @DisplayName("★文档档未声明验收命令 ⇒ NOT_APPLICABLE，照常发布（文档类不需要验收机）")
+        void undeclaredDocKindStillPublishes() throws Exception {
             executorCommit("helloai/t42-s7-a1", "second.txt", "b\n");
             withPayload("helloai/t42-s7-a1");
+            withDocKind("STRUCTURAL");
 
             GitBoundarySyncService.Result result = service.onSubTaskApproved(SUB_TASK_ID);
 
@@ -818,6 +845,137 @@ class GitBoundarySyncServiceTest {
             // 验收事件仍落库（status=NOT_APPLICABLE），否则「这次为什么没跑验收」查不到
             verify(taskTimelinePort).recordEvent(eq(TASK_ID), eq(SUB_TASK_ID),
                     eq("git_acceptance_verified"), any(), any(), any());
+        }
+
+        @Test
+        @DisplayName("★代码档未声明验收命令 ⇒ 拦发布并挂专用原因码（GT-13① D4：没写测试不许发）")
+        void undeclaredCodeKindBlocksPublish() throws Exception {
+            executorCommit("helloai/t42-s7-a1", "second.txt", "b\n");
+            withPayload("helloai/t42-s7-a1");
+            withCodeKind();
+
+            GitBoundarySyncService.Result result = service.onSubTaskApproved(SUB_TASK_ID);
+
+            assertThat(result.outcome())
+                    .isEqualTo(GitBoundarySyncService.Outcome.ACCEPTANCE_NOT_DECLARED);
+            assertThat(result.published()).isFalse();
+            assertThat(result.ok()).as("拒绝发布必须挂人工介入").isFalse();
+            // 决定性判据：远端一点没动
+            assertThat(remoteSha("helloai/t42")).isNull();
+            verify(subTaskCommandPort).markManualIntervention(eq(SUB_TASK_ID),
+                    eq(GitBoundarySyncService.REASON_ACCEPTANCE_NOT_DECLARED), any());
+            // 与 FAILED / ENV 两档分开统计：处置动作是「补声明」，不是改代码或修环境
+            verify(subTaskCommandPort, never()).markManualIntervention(eq(SUB_TASK_ID),
+                    eq(GitBoundarySyncService.REASON_ACCEPTANCE_FAILED), any());
+            verify(subTaskCommandPort, never()).markManualIntervention(eq(SUB_TASK_ID),
+                    eq(GitBoundarySyncService.REASON_ACCEPTANCE_ENV_UNAVAILABLE), any());
+            // 声明缺失仍要留痕（status=NOT_DECLARED），否则「为什么没发」只能猜
+            verify(taskTimelinePort).recordEvent(eq(TASK_ID), eq(SUB_TASK_ID),
+                    eq("git_acceptance_verified"), any(), any(),
+                    org.mockito.ArgumentMatchers.argThat(
+                            (Map<String, Object> payload) -> "NOT_DECLARED".equals(payload.get("status"))));
+        }
+    }
+
+    @Nested
+    @DisplayName("GT-13② 三 sha 断言")
+    class DeliveryShaGateService {
+
+        /**
+         * ★出口判据 2 的自动化形态：验收通过后任务分支被推进 ⇒ {@code verifiedSha != tip}。
+         *
+         * <p>用验收桩在返回退出码之前**真的**在任务分支上提交一版，模拟「验收期间 / 之后
+         * 人为再推进一版」。锁已覆盖全程，真实并发平台合并不进来；但断言本身仍须独立成立
+         * （`GT-15` 换锁形态后它是唯一防线）。</p>
+         */
+        @Test
+        @DisplayName("★验收后任务分支被推进 ⇒ DELIVERY_MISMATCH 拦发布，远端不动")
+        void advancedTipBlocksPublish() throws Exception {
+            executorCommit("helloai/t42-s7-a1", "second.txt", "b\n");
+            withPayload("helloai/t42-s7-a1");
+            withCodeKind();
+            withAcceptanceCommand("mvn test");
+            java.util.concurrent.atomic.AtomicReference<String> advanced =
+                    new java.util.concurrent.atomic.AtomicReference<>();
+            when(sandboxStub.executeForTask(anyLong(), anyLong(), any(), anyString(), any()))
+                    .thenAnswer(invocation -> {
+                        advanced.set(advanceTaskBranch("advance.txt"));
+                        return new ExecuteResponse("BUILD SUCCESS", 0, false);
+                    });
+
+            GitBoundarySyncService.Result result = service.onSubTaskApproved(SUB_TASK_ID);
+
+            assertThat(result.outcome())
+                    .isEqualTo(GitBoundarySyncService.Outcome.DELIVERY_MISMATCH);
+            assertThat(result.published()).isFalse();
+            assertThat(remoteSha("helloai/t42"))
+                    .as("三 sha 不一致却发布了 —— 远端拿到的是没验过的那一版").isNull();
+            verify(subTaskCommandPort).markManualIntervention(eq(SUB_TASK_ID),
+                    eq(GitBoundarySyncService.REASON_DELIVERY_MISMATCH), any());
+            // 与「验了没过」分开：本档处置是查谁推进了分支，不是改代码
+            verify(subTaskCommandPort, never()).markManualIntervention(eq(SUB_TASK_ID),
+                    eq(GitBoundarySyncService.REASON_ACCEPTANCE_FAILED), any());
+            // 本档**不回退**：tip 前移可能来自别人的提交，HARD reset 会把它们一起丢掉
+            assertThat(localSha("helloai/t42"))
+                    .as("DELIVERY_MISMATCH 不该回退任务分支").isEqualTo(advanced.get());
+        }
+    }
+
+    @Nested
+    @DisplayName("GT-13④ 验收 / 发布失败回退")
+    class RollbackAfterFailure {
+
+        @Test
+        @DisplayName("★验收失败 ⇒ 分支回到 preMergeSha、工作树干净、rolledBackFrom 可查")
+        void acceptanceFailureRollsBack() throws Exception {
+            // 先让一个文档档子任务通过，造出「任务分支已有通过的提交」的基线
+            executorCommit("helloai/t42-s6-a1", "first.txt", "a\n");
+            withPayload("helloai/t42-s6-a1");
+            assertThat(service.onSubTaskApproved(SUB_TASK_ID).ok()).isTrue();
+            String preMerge = localSha("helloai/t42");
+            assertThat(preMerge).isNotNull();
+            // 平台工作区停在任务分支上（真机常态）⇒ 回退必须走 HARD reset
+            try (Git git = Git.open(repoDir.toFile())) {
+                git.checkout().setName("helloai/t42").call();
+            }
+
+            executorCommit("helloai/t42-s7-a1", "second.txt", "b\n");
+            withPayload("helloai/t42-s7-a1");
+            withCodeKind();
+            withAcceptanceCommand("mvn test");
+            withAcceptanceResult(1, "2 tests failed");
+
+            GitBoundarySyncService.Result result = service.onSubTaskApproved(SUB_TASK_ID);
+
+            assertThat(result.outcome())
+                    .isEqualTo(GitBoundarySyncService.Outcome.ACCEPTANCE_FAILED);
+            assertThat(localSha("helloai/t42"))
+                    .as("验收失败后任务分支必须回到本次合并前 tip（不是 baseSha）").isEqualTo(preMerge);
+            try (Git git = Git.open(repoDir.toFile())) {
+                assertThat(git.status().call().isClean())
+                        .as("只回退 ref 会留下脏工作树，HARD reset 必须生效").isTrue();
+            }
+            assertThat(Files.exists(repoDir.resolve("second.txt")))
+                    .as("回退后工作区不该残留合并进来的文件").isFalse();
+            verify(subTaskCommandPort).markManualIntervention(eq(SUB_TASK_ID),
+                    eq(GitBoundarySyncService.REASON_ACCEPTANCE_FAILED),
+                    org.mockito.ArgumentMatchers.argThat((Map<String, Object> detail) ->
+                            String.valueOf(detail.get("rolledBackFrom")).length() == 40
+                                    && preMerge.equals(detail.get("rollbackTo"))
+                                    && Boolean.TRUE.equals(detail.get("rollbackOk"))));
+        }
+
+    }
+
+    /** 在任务分支上提交一版（模拟外部动作把 tip 推前），返回新 tip。 */
+    private String advanceTaskBranch(String file) {
+        try (Git git = Git.open(repoDir.toFile())) {
+            git.checkout().setName("helloai/t42").call();
+            Files.writeString(repoDir.resolve(file), "advanced\n");
+            git.add().addFilepattern(".").call();
+            return git.commit().setMessage("manual advance").setAuthor("h", "h@local").call().getName();
+        } catch (Exception e) {
+            throw new IllegalStateException("构造「任务分支被推进」失败", e);
         }
     }
 }
