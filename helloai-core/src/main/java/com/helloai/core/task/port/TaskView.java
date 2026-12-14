@@ -1,5 +1,6 @@
 package com.helloai.core.task.port;
 
+import com.helloai.common.constant.DeliveryState;
 import com.helloai.common.constant.FinalReportStatus;
 import com.helloai.common.constant.TaskArchetype;
 import com.helloai.common.constant.TaskStatus;
@@ -42,7 +43,9 @@ public record TaskView(
         /** 派生层级（`ADR-008`）：根 0，全局 ≤2；派生入口按它判深度。 */
         Integer depth,
         /** 根链 id（根任务 = 自身 id）。 */
-        Long rootTaskId
+        Long rootTaskId,
+        /** 交付状态轴（`GT-15` / `B4-1`）：文档任务恒 NOT_REQUIRED。 */
+        DeliveryState deliveryState
 ) {
 
     /** 兼容构造：不含 planner 侧扩展字段（review 场景）。 */
@@ -50,7 +53,7 @@ public record TaskView(
                     FinalReportStatus finalReportStatus, Long finalReportAgentId,
                     OffsetDateTime finalReportTime, Map<String, Object> agentPolicy) {
         this(id, title, description, finalReport, finalReportStatus, finalReportAgentId,
-                finalReportTime, agentPolicy, null, null, null, null, null, null, null, null, null, null);
+                finalReportTime, agentPolicy, null, null, null, null, null, null, null, null, null, null, null);
     }
 
     /** 兼容构造：不含派生层级字段（存量调用方按 16 个字段构造）。 */
@@ -62,6 +65,18 @@ public record TaskView(
                     TaskArchetype taskArchetype) {
         this(id, title, description, finalReport, finalReportStatus, finalReportAgentId,
                 finalReportTime, agentPolicy, status, slaMinutes, priority, context, requiredSkills,
-                createTime, updateTime, taskArchetype, null, null);
+                createTime, updateTime, taskArchetype, null, null, null);
+    }
+
+    /** 兼容构造：不含交付状态字段（存量调用方按 18 个字段构造）。 */
+    public TaskView(Long id, String title, String description, String finalReport,
+                    FinalReportStatus finalReportStatus, Long finalReportAgentId,
+                    OffsetDateTime finalReportTime, Map<String, Object> agentPolicy,
+                    TaskStatus status, Integer slaMinutes, String priority, Map<String, Object> context,
+                    List<String> requiredSkills, OffsetDateTime createTime, OffsetDateTime updateTime,
+                    TaskArchetype taskArchetype, Integer depth, Long rootTaskId) {
+        this(id, title, description, finalReport, finalReportStatus, finalReportAgentId,
+                finalReportTime, agentPolicy, status, slaMinutes, priority, context, requiredSkills,
+                createTime, updateTime, taskArchetype, depth, rootTaskId, null);
     }
 }

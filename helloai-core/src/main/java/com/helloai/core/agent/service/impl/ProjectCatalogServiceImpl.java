@@ -87,6 +87,31 @@ public class ProjectCatalogServiceImpl implements ProjectCatalogService {
                 project.getName(), project.getRepoUrl(), project.getDefaultBranch());
     }
 
+    @Override
+    public WorkspaceDetails describeWorkspace(Long workspaceId) {
+        if (workspaceId == null) {
+            return new WorkspaceDetails(WorkspaceStatus.WORKSPACE_UNAVAILABLE,
+                    null, null, null, null, null);
+        }
+        Workspace workspace = workspaceMapper.selectById(workspaceId);
+        if (workspace == null) {
+            return new WorkspaceDetails(WorkspaceStatus.WORKSPACE_UNAVAILABLE,
+                    workspaceId, null, null, null, null);
+        }
+        Long projectId = workspace.getProjectId();
+        Project project = projectId == null ? null : projectMapper.selectById(projectId);
+        if (project == null) {
+            return new WorkspaceDetails(WorkspaceStatus.PROJECT_RETIRED,
+                    workspaceId, projectId, null, null, null);
+        }
+        String baseBranch = workspace.getBaseBranch();
+        if (baseBranch == null || baseBranch.isBlank()) {
+            baseBranch = project.getDefaultBranch();
+        }
+        return new WorkspaceDetails(WorkspaceStatus.USABLE, workspaceId, project.getId(),
+                project.getName(), project.getRepoUrl(), baseBranch);
+    }
+
     private Long resolveWorkspaceId(Project project) {
         List<Workspace> workspaces = workspaceMapper.selectLiveByProjectId(project.getId());
         if (workspaces == null || workspaces.isEmpty()) {

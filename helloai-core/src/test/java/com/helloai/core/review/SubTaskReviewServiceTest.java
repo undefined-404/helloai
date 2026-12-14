@@ -35,6 +35,7 @@ import com.helloai.core.task.service.AttachmentService;
 import com.helloai.core.task.port.SubTaskView;
 import com.helloai.core.task.port.UncertaintyView;
 import com.helloai.core.review.service.ReviewService;
+import com.helloai.core.task.service.DeliveryStateService;
 import com.helloai.core.task.service.SubTaskService;
 import com.helloai.core.task.service.TaskService;
 import com.helloai.core.task.service.TaskTimelineService;
@@ -214,7 +215,8 @@ class SubTaskReviewServiceTest {
                 new VerdictParser(new ObjectMapper()),
                 reviewerPicker, reviewProperties, agentQualityProfileService, executor, agentEventRecorder,
                 new RepeatedFailureGate(dispatchProperties),
-                gitBoundarySyncService, reviewVerificationService, reviewSpecGuard, taskService);
+                gitBoundarySyncService, reviewVerificationService, reviewSpecGuard, taskService,
+                mock(DeliveryStateService.class));
     }
 
     private SubTaskView reviewSubTask() {

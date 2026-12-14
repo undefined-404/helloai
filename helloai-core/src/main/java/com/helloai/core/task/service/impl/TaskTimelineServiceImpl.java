@@ -136,6 +136,19 @@ public class TaskTimelineServiceImpl extends ServiceImpl<TaskTimelineMapper, Tas
         return merge(coarse, trace);
     }
 
+    @Override
+    public TaskTimeline latestByTaskIdAndEventType(Long taskId, String eventType) {
+        if (taskId == null || eventType == null || eventType.isBlank()) {
+            return null;
+        }
+        return lambdaQuery()
+                .eq(TaskTimeline::getTaskId, taskId)
+                .eq(TaskTimeline::getEventType, eventType)
+                .orderByDesc(TaskTimeline::getId)
+                .last("LIMIT 1")
+                .one();
+    }
+
     /**
      * 合并 task_timeline 与 agent_event 时间线，按写入时序升序（createTime ASC，同刻按 id ASC）。
      */

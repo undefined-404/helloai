@@ -17,6 +17,7 @@ import com.helloai.core.task.port.ReviewPort;
 import com.helloai.core.task.score.ImplicitScoreCalculator;
 import com.helloai.core.task.service.AttachmentService;
 import com.helloai.core.task.service.SubTaskNotificationService;
+import com.helloai.core.task.service.DeliveryStateService;
 import com.helloai.core.task.service.TaskAgentMemberService;
 import com.helloai.core.task.service.TaskTimelineService;
 import org.junit.jupiter.api.BeforeEach;
@@ -69,6 +70,7 @@ class SubTaskStateMachineMemberRegistrationTest {
     @Mock private ApplicationEventPublisher applicationEventPublisher;
     @Mock private ObjectProvider<AgentExecutionRecordService> agentExecutionRecordServiceProvider;
     @Mock private TaskAgentMemberService taskAgentMemberService;
+    @Mock private DeliveryStateService deliveryStateService;
 
     private SubTaskStateMachineServiceImpl service;
 
@@ -80,7 +82,7 @@ class SubTaskStateMachineMemberRegistrationTest {
                 taskTimelineService, agentServiceProvider, attachmentServiceProvider,
                 agentEventRecorder, implicitScoreCalculator, rewardService, reviewPort,
                 applicationEventPublisher, agentExecutionRecordServiceProvider,
-                taskAgentMemberService);
+                taskAgentMemberService, deliveryStateService);
         when(subTaskMapper.updateById(any(SubTask.class))).thenReturn(1);
     }
 

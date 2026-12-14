@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.helloai.common.base.BizException;
 import com.helloai.common.constant.AgentRole;
+import com.helloai.common.constant.DeliveryState;
 import com.helloai.common.constant.FinalReportStatus;
 import com.helloai.common.constant.SubTaskStatus;
 import com.helloai.common.constant.TaskArchetype;
@@ -37,6 +38,7 @@ import com.helloai.core.task.mapper.TaskMapper;
 import com.helloai.core.task.mapper.TaskRunningSpecMapper;
 import com.helloai.core.task.mapper.TaskTimelineMapper;
 import com.helloai.core.task.workflow.mapper.WorkflowInstanceMapper;
+import com.helloai.core.agent.runtime.git.RepoDeclaration;
 import com.helloai.core.task.policy.TaskAgentPolicy;
 import com.helloai.core.task.policy.TeamPolicyExpander;
 import com.helloai.core.task.port.ReviewPort;
@@ -150,6 +152,7 @@ public class TaskServiceImpl extends ServiceImpl<TaskMapper, Task> implements Ta
         if (context != null && !context.isEmpty()) {
             task.setContext(new HashMap<>(context));
         }
+        task.setDeliveryState(initialDeliveryState(task.getContext()));
         // PA-1：创建即落归属（人侧消息钩子按 owner 投递，无主任务会被跳过）；无用户态（外部通道）保持 null
         task.setOwnerId(CurrentUser.userId());
         save(task);
@@ -579,7 +582,14 @@ public class TaskServiceImpl extends ServiceImpl<TaskMapper, Task> implements Ta
                 t.getFinalReportStatus(), t.getFinalReportAgentId(), t.getFinalReportTime(),
                 t.getAgentPolicy(), t.getStatus(), t.getSlaMinutes(), t.getPriority(), t.getContext(),
                 t.getRequiredSkills(), t.getCreateTime(), t.getUpdateTime(), t.getTaskArchetype(),
-                t.getDepth(), t.getRootTaskId());
+                t.getDepth(), t.getRootTaskId(), t.getDeliveryState());
+    }
+
+    /** 建档初始交付状态（`GT-15` / `B4-1`）：有仓库 ⇒ PREPARING，无仓库 ⇒ NOT_REQUIRED。 */
+    private static DeliveryState initialDeliveryState(Map<String, Object> context) {
+        Object repoUrl = context == null ? null : context.get(RepoDeclaration.KEY_REPO_URL);
+        return repoUrl instanceof String text && !text.isBlank()
+                ? DeliveryState.PREPARING : DeliveryState.NOT_REQUIRED;
     }
 
     // ── 写命令（RM5 批 5a）──
@@ -671,6 +681,7 @@ public class TaskServiceImpl extends ServiceImpl<TaskMapper, Task> implements Ta
         task.setOwnerId(draft.ownerId());
         // GT-14：会话已绑定 workspace 时，新任务直接继承，省去派发时二次建档
         task.setWorkspaceId(draft.workspaceId());
+        task.setDeliveryState(initialDeliveryState(task.getContext()));
         save(task);
         return getView(task.getId());
     }

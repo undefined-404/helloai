@@ -1,17 +1,29 @@
 package com.helloai.core.task.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.helloai.common.constant.DeliveryState;
 import com.helloai.core.task.entity.Task;
 import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 
 import java.time.OffsetDateTime;
 import java.util.List;
 
 @Mapper
 public interface TaskMapper extends BaseMapper<Task> {
+
+    /**
+     * 定点更新交付状态（`GT-15` / `B4-1`）。
+     *
+     * <p>不走 {@code updateById}：整实体回写依赖 {@code @Version} 且可能用陈旧快照覆盖
+     * 其它字段；交付状态迁移只需改这一列和 {@code update_time}，由
+     * {@code DeliveryStateService#moveTo} 在合法性校验 / 幂等判定后调用。</p>
+     */
+    @Update("UPDATE task SET delivery_state = #{state}, update_time = now() WHERE id = #{id} AND deleted = 0")
+    int updateDeliveryState(@Param("id") Long id, @Param("state") DeliveryState state);
 
     /** 物理删除任务主行（@TableLogic 会把普通 delete 改写为软删，仅供任务级联删除使用）。 */
     @Delete("DELETE FROM task WHERE id = #{taskId}")

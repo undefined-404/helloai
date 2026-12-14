@@ -13,6 +13,7 @@ import com.helloai.core.agent.domain.AgentTask;
 import com.helloai.core.agent.port.AgentProfileSnapshot;
 import com.helloai.core.agent.skill.AgentSkillSpecService;
 import com.helloai.core.agent.service.PlatformAgentExecutionService;
+import com.helloai.core.agent.service.ProjectCatalogService;
 import com.helloai.core.agent.service.AgentInboxService;
 import com.helloai.core.agent.service.AgentService;
 import com.helloai.core.agent.tool.ToolExecutionResult;
@@ -204,6 +205,9 @@ class RequirementClarifyServiceTest {
     @Mock
     private ConversationRoundLocker roundLocker;
 
+    @Mock
+    private ProjectCatalogService projectCatalogService;
+
     @BeforeEach
     void setUp() {
         chatAttachmentService = mock(ChatAttachmentService.class);
@@ -267,7 +271,8 @@ class RequirementClarifyServiceTest {
                 roundLocker, skillDirective);
         clarifyService = new RequirementClarifyServiceImpl(
                 conversationService, messageService, taskService, plannerAgentPicker,
-                orchestrator, streamService, finalizeService, commandSearch, chatAttachmentService);
+                orchestrator, streamService, finalizeService, commandSearch,
+                projectCatalogService, chatAttachmentService);
 
         // 会话 lambdaUpdate 链式 stub：默认全部成功；CAS 失败用例在测试内重钉 update() 返回 false。
         // eq/set 用 lenient：非 finalize 路径用例不触发链，避免 UnnecessaryStubbingException
@@ -1458,6 +1463,38 @@ class RequirementClarifyServiceTest {
         clarifyService.create("/task 帮我建一个博客系统", null, null);
 
         assertThat(captor.getValue().getTitle()).isEqualTo("帮我建一个博客系统");
+    }
+
+    @Test
+    @DisplayName("detail：绑定工作区的项目回显按 workspace.project_id 解析（不靠项目默认 workspace 反查）")
+    void detail_resolvesProjectByWorkspaceProjectId() {
+        RequirementConversation conversation = activeConversation();
+        conversation.setWorkspaceId(77L);
+        when(conversationService.getById(CONV_ID)).thenReturn(conversation);
+        when(messageService.listByConversation(CONV_ID)).thenReturn(List.of());
+        when(projectCatalogService.describeWorkspace(77L)).thenReturn(
+                new ProjectCatalogService.WorkspaceDetails(
+                        ProjectCatalogService.WorkspaceStatus.USABLE,
+                        77L, 11L, "Alpha", "https://github.com/acme/alpha", "develop"));
+
+        ClarifyConversationDetail view = clarifyService.detail(CONV_ID);
+
+        assertThat(view.getWorkspaceProjectId()).isEqualTo(11L);
+        assertThat(view.getWorkspaceProjectName()).isEqualTo("Alpha");
+    }
+
+    @Test
+    @DisplayName("detail：未绑定工作区不查询项目目录，回显字段为空")
+    void detail_unboundWorkspaceSkipsProjectLookup() {
+        RequirementConversation conversation = activeConversation();
+        when(conversationService.getById(CONV_ID)).thenReturn(conversation);
+        when(messageService.listByConversation(CONV_ID)).thenReturn(List.of());
+
+        ClarifyConversationDetail view = clarifyService.detail(CONV_ID);
+
+        assertThat(view.getWorkspaceProjectId()).isNull();
+        assertThat(view.getWorkspaceProjectName()).isNull();
+        verify(projectCatalogService, org.mockito.Mockito.never()).describeWorkspace(anyLong());
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -2786,7 +2823,7 @@ class RequirementClarifyServiceTest {
         ClarifyStreamServiceImpl spyStream = spy(streamService);
         new RequirementClarifyServiceImpl(conversationService, messageService, taskService,
                 plannerAgentPicker, orchestrator, spyStream, finalizeService, commandSearch,
-                chatAttachmentService)
+                projectCatalogService, chatAttachmentService)
                 .streamRound(CONV_ID, "你好", null, List.of(7L, 9L));
 
         verify(spyStream).streamRound(CONV_ID, "你好", null, List.of(7L, 9L));

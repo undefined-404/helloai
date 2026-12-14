@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.baomidou.mybatisplus.annotation.Version;
 import com.helloai.common.base.BaseEntity;
+import com.helloai.common.constant.DeliveryState;
 import com.helloai.common.constant.FinalReportStatus;
 import com.helloai.common.constant.TaskArchetype;
 import com.helloai.common.constant.TaskStatus;
@@ -122,6 +123,16 @@ public class Task extends BaseEntity {
 
     /** 归属用户 id（PA-1，V132）：建任务时继承澄清会话 owner，NULL 宽松并入。 */
     private Long ownerId;
+
+    /**
+     * 交付状态（`GT-15` / `B4-1`，V169）：与 {@code status} 正交的独立状态轴。
+     *
+     * <p>唯一状态迁移写点 {@code DeliveryStateService#moveTo}（定点 SQL 更新，不走整实体
+     * {@code updateById}）；建档时的初始值由创建入口直接赋值（无仓库 ⇒ NOT_REQUIRED，
+     * 有仓库 ⇒ PREPARING）。B4-1 中 HUMAN_ACCEPTED / DELIVERY_BLOCKED 为吸收态。</p>
+     */
+    @TableField("delivery_state")
+    private DeliveryState deliveryState;
 
     /**
      * 借用的项目工作区（`G-066` / `GT-14`，V167）：软引用，NULL = 存量任务（走 {@code task-{T}/repo} 旧路径）。

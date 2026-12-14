@@ -16,6 +16,7 @@ import com.helloai.core.agent.service.HeartbeatService;
 import com.helloai.core.agent.session.service.AgentSessionService;
 import com.helloai.core.task.entity.SubTask;
 import com.helloai.core.task.mapper.SubTaskMapper;
+import com.helloai.core.task.service.DeliveryStateService;
 import com.helloai.core.task.service.TaskAgentMemberService;
 import com.helloai.core.task.port.ReviewPort;
 import com.helloai.core.task.score.ImplicitScoreCalculator;
@@ -92,6 +93,7 @@ class SubTaskServiceQuotaTest {
     @Mock private SubTaskMapper subTaskMapper;
     // G-031：成员表实时入队（quota 用例只到 PENDING→ASSIGNED，会写一次）
     @Mock private TaskAgentMemberService taskAgentMemberService;
+    @Mock private DeliveryStateService deliveryStateService;
     // 执行会话服务（quota 用例不触达，仅防 NPE）
     @Mock private AgentSessionService agentSessionService;
 
@@ -114,7 +116,7 @@ class SubTaskServiceQuotaTest {
                 new WatchdogProperties(), taskTimelineService, agentServiceProvider,
                 attachmentServiceProvider, agentEventRecorder, implicitScoreCalculator,
                 rewardService, reviewPort, applicationEventPublisher,
-                agentExecutionRecordServiceProvider, taskAgentMemberService));
+                agentExecutionRecordServiceProvider, taskAgentMemberService, deliveryStateService));
         SubTaskLeaseService leaseService = mock(SubTaskLeaseService.class);
         subTaskService = new SubTaskServiceImpl(
                 subTaskMapper, queryService, stateMachineService, leaseService,

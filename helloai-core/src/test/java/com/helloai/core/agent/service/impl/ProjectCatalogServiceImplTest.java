@@ -165,6 +165,48 @@ class ProjectCatalogServiceImplTest {
         assertThat(service.isProjectSelectable(null)).isFalse();
     }
 
+    @Test
+    @DisplayName("describeWorkspace：USABLE 返回项目名/仓库/工作区基线分支")
+    void describeWorkspaceUsable() {
+        when(workspaceMapper.selectById(101L)).thenReturn(workspace(101L, 11L, "develop"));
+        when(projectMapper.selectById(11L)).thenReturn(project(11L, "Alpha", "https://github.com/acme/alpha"));
+
+        ProjectCatalogService.WorkspaceDetails details = service.describeWorkspace(101L);
+
+        assertThat(details.status()).isEqualTo(WorkspaceStatus.USABLE);
+        assertThat(details.workspaceId()).isEqualTo(101L);
+        assertThat(details.projectId()).isEqualTo(11L);
+        assertThat(details.projectName()).isEqualTo("Alpha");
+        assertThat(details.repoUrl()).isEqualTo("https://github.com/acme/alpha");
+        assertThat(details.baseBranch()).isEqualTo("develop");
+    }
+
+    @Test
+    @DisplayName("describeWorkspace：workspace.base_branch 空白回落项目默认分支")
+    void describeWorkspaceBlankBaseBranchFallsBackToProjectDefault() {
+        when(workspaceMapper.selectById(101L)).thenReturn(workspace(101L, 11L, " "));
+        when(projectMapper.selectById(11L)).thenReturn(project(11L, "Alpha", "https://github.com/acme/alpha"));
+
+        assertThat(service.describeWorkspace(101L).baseBranch()).isEqualTo("main");
+    }
+
+    @Test
+    @DisplayName("describeWorkspace：workspace 不存在 / project 已下架 / null id 分别返回对应状态")
+    void describeWorkspaceUnavailableStatuses() {
+        assertThat(service.describeWorkspace(null).status())
+                .isEqualTo(WorkspaceStatus.WORKSPACE_UNAVAILABLE);
+        when(workspaceMapper.selectById(999L)).thenReturn(null);
+        ProjectCatalogService.WorkspaceDetails missing = service.describeWorkspace(999L);
+        assertThat(missing.status()).isEqualTo(WorkspaceStatus.WORKSPACE_UNAVAILABLE);
+        assertThat(missing.projectName()).isNull();
+
+        when(workspaceMapper.selectById(101L)).thenReturn(workspace(101L, 11L, "main"));
+        when(projectMapper.selectById(11L)).thenReturn(null);
+        ProjectCatalogService.WorkspaceDetails retired = service.describeWorkspace(101L);
+        assertThat(retired.status()).isEqualTo(WorkspaceStatus.PROJECT_RETIRED);
+        assertThat(retired.workspaceId()).isEqualTo(101L);
+    }
+
     private static Project project(Long id, String name, String repoUrl) {
         Project p = new Project();
         p.setId(id);

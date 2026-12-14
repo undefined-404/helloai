@@ -198,6 +198,7 @@ public enum TimelineEventCode {
     FALLBACK_SKIP_POLICY_RESTRICTED("fallback_skip_policy_restricted", "回退目标不在白名单"),
     FALLBACK_SKIP_EXECUTION_DENSE("fallback_skip_execution_dense", "执行密集不可回退无能力Agent"),
     DISPATCH_SKIP_EXECUTION_DENSE("dispatch_skip_execution_dense", "执行密集不可分配无能力Agent"),
+    TASK_DELIVERY_STATE_CHANGED("task_delivery_state_changed", "交付状态变更", "任务交付状态轴（GT-15）发生迁移，payload 固定为 {from, to, reason}"),
     ;
 
     private final String code;

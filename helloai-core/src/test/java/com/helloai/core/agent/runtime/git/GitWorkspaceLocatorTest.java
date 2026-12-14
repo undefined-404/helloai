@@ -88,6 +88,16 @@ class GitWorkspaceLocatorTest {
         assertThat(locator.repoDir(7L)).isNull();
     }
 
+    @Test
+    @DisplayName("workspaceRepoPath：按绑定路径拼 workspace-{W}/repo（不判存在）；未配置根 / null id ⇒ null")
+    void workspaceRepoPathBuildsBoundPath() {
+        assertThat(locator.workspaceRepoPath(70L))
+                .isEqualTo(root.resolve("workspace-70").resolve("repo"));
+        assertThat(locator.workspaceRepoPath(null)).isNull();
+        sandboxProperties.setVolume(null);
+        assertThat(locator.workspaceRepoPath(70L)).isNull();
+    }
+
     private static final class StubPort implements TaskWorkspacePort {
 
         private final Map<Long, Long> bindings = new HashMap<>();

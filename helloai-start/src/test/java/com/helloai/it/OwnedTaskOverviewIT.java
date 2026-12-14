@@ -64,7 +64,7 @@ class OwnedTaskOverviewIT extends AbstractItTestBase {
 
         TaskOverview overview = subTaskQueryService.overviewForOwner(OWNER_ID);
 
-        assertEquals(1, overview.queuedTasks(), "应有 1 个 QUEUED 任务");
+        assertEquals(baseline.queuedTasks() + 1, overview.queuedTasks(), "应有 1 个 QUEUED 任务");
         assertEquals(baseline.pendingDispatch() + 1, overview.pendingDispatch(),
                 "QUEUED 任务的 2 个 PENDING 子任务应被排除，仅 IN_PROGRESS 任务的 1 个 PENDING 计入");
     }
@@ -79,7 +79,7 @@ class OwnedTaskOverviewIT extends AbstractItTestBase {
 
         TaskOverview overview = subTaskQueryService.overviewForOwner(OWNER_ID);
 
-        assertEquals(0, overview.queuedTasks(), "无 QUEUED 任务时 queuedTasks 应为 0");
+        assertEquals(baseline.queuedTasks(), overview.queuedTasks(), "无 QUEUED 任务时 queuedTasks 应为 0");
         assertEquals(baseline.pendingDispatch() + 1, overview.pendingDispatch(),
                 "非 QUEUED 任务的 PENDING 子任务仍应计入 pendingDispatch");
     }

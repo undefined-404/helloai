@@ -3,6 +3,7 @@ package com.helloai.core.review.service;
 import com.helloai.common.base.BizException;
 import com.helloai.common.constant.AgentAccessType;
 import com.helloai.common.constant.AgentEventType;
+import com.helloai.common.constant.DeliveryState;
 import com.helloai.common.constant.ReviewResult;
 import com.helloai.common.constant.SubTaskStatus;
 import com.helloai.core.agent.port.AgentProfileSnapshot;
@@ -12,7 +13,9 @@ import com.helloai.core.agent.service.AgentService;
 import com.helloai.core.agent.service.ExecutionCommandService;
 import com.helloai.core.agent.runtime.git.GitBoundarySyncService;
 import com.helloai.core.task.port.SubTaskView;
+import com.helloai.core.task.service.DeliveryStateService;
 import com.helloai.core.task.service.SubTaskService;
+import com.helloai.core.task.service.TaskService;
 import com.helloai.core.agent.service.RewardService;
 import com.helloai.core.task.service.TaskTimelineService;
 import com.helloai.core.review.dto.DefectDistribution;
@@ -41,6 +44,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -99,6 +103,10 @@ class ReviewServiceTest {
      */
     @Mock
     private GitBoundarySyncService gitBoundarySyncService;
+    @Mock
+    private TaskService taskService;
+    @Mock
+    private DeliveryStateService deliveryStateService;
 
     private ReviewService reviewService;
 
@@ -106,7 +114,8 @@ class ReviewServiceTest {
     void setUp() {
         reviewService = new ReviewServiceImpl(subTaskService, rewardService, agentService,
                 executionCommandService, taskTimelineService, agentEventRecorder,
-                qualityProfileUpdater, reviewRecheckLogMapper, gitBoundarySyncService);
+                qualityProfileUpdater, reviewRecheckLogMapper, gitBoundarySyncService,
+                taskService, deliveryStateService);
         // 默认「非 git 任务」：边界收口什么都不做（真实链路上 task 没声明仓库时就是这个形态）
         lenient().when(gitBoundarySyncService.onSubTaskApproved(any()))
                 .thenReturn(new GitBoundarySyncService.Result(
@@ -176,8 +185,37 @@ class ReviewServiceTest {
     }
 
     @Test
-    @DisplayName("§6.100: 人工驳回改派 API_KEY_LLM 执行者时补发执行命令（内循环闭合）")
-    void shouldSendExecutionCommandOnManualRejectToApiKeyAgent() {
+    @DisplayName("GT-15 D4: NOTHING_TO_SYNC（执行方未产出）⇒ 交付轴不写 DELIVERY_BLOCKED")
+    void nothingToSyncDoesNotBlockDelivery() {
+        when(subTaskService.getView(SUB_TASK_ID)).thenReturn(reviewSubTask(0, Map.of()));
+        when(gitBoundarySyncService.onSubTaskApproved(SUB_TASK_ID))
+                .thenReturn(new GitBoundarySyncService.Result(
+                        GitBoundarySyncService.Outcome.NOTHING_TO_SYNC, "执行方未提交任何内容", null, false));
+
+        reviewService.createReview(SUB_TASK_ID, REVIEWER_ID, ReviewResult.APPROVED,
+                4, null, "通过", null);
+
+        // 「没东西可交付」不是失败：写 BLOCKED 是吸收态，只能改库恢复
+        verify(deliveryStateService, never()).moveIfRequired(anyLong(), any(), anyString());
+    }
+
+    @Test
+    @DisplayName("GT-15 D4 对照: MERGE_FAILED（真失败）⇒ 仍写 DELIVERY_BLOCKED（门禁没有被放宽成永不阻塞）")
+    void mergeFailedStillBlocksDelivery() {
+        when(subTaskService.getView(SUB_TASK_ID)).thenReturn(reviewSubTask(0, Map.of()));
+        when(gitBoundarySyncService.onSubTaskApproved(SUB_TASK_ID))
+                .thenReturn(new GitBoundarySyncService.Result(
+                        GitBoundarySyncService.Outcome.MERGE_FAILED, "冲突", null, false));
+
+        reviewService.createReview(SUB_TASK_ID, REVIEWER_ID, ReviewResult.APPROVED,
+                4, null, "通过", null);
+
+        verify(deliveryStateService).moveIfRequired(TASK_ID, DeliveryState.DELIVERY_BLOCKED,
+                "MERGE_FAILED");
+    }
+
+    @Test
+    @DisplayName("§6.100: 人工驳回改派 API_KEY_LLM 执行者时补发执行命令（内循环闭合）")    void shouldSendExecutionCommandOnManualRejectToApiKeyAgent() {
         SubTaskView subTask = reviewSubTask(3, manualInterventionContext());
         when(subTaskService.getView(SUB_TASK_ID)).thenReturn(subTask);
         AgentProfileSnapshot reworkAgent = AgentProfileSnapshot.builder()

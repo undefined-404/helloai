@@ -19,6 +19,14 @@ public final class TaskContextKeys {
      */
     public static final String REVIEW_FOCUS = "reviewFocus";
 
+    /**
+     * 交付证据包（`GT-15` / `B4-1`）：跨 agent / task / review 域读写的固定键。
+     *
+     * <p>写入方 {@code GitBoundarySyncService}（agent 域，经任务锁内一次覆盖写）、
+     * 读取方 C-2 交付面板聚合端点（task 域）。</p>
+     */
+    public static final String GIT_DELIVERY = "gitDelivery";
+
     private TaskContextKeys() {
     }
 }

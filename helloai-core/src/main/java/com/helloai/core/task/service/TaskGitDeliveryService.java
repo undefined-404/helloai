@@ -1,0 +1,34 @@
+package com.helloai.core.task.service;
+
+import com.helloai.core.task.port.TaskGitDeliveryView;
+
+/**
+ * Git 交付面板聚合服务（`GT-15` / `B4-3` + `GT-16b`）：只读组装四区 + 人工验收写入口。
+ *
+ * <p>写入口只委托 {@link DeliveryStateService} 改 {@code delivery_state}，不改
+ * {@code task.status}、不触发 merge / publish。</p>
+ *
+ * <p><b>三个方法都必须先过归属校验</b>：仅任务 {@code owner_id} 本人或持
+ * {@code task:manage} 可调（{@code owner_id} 为空按「不归属任何人」处理，fail-close）。
+ * 读端点返回的 {@code files[].diff} 是完整源码；写端点进的是吸收态（`HUMAN_ACCEPTED` /
+ * `DELIVERY_BLOCKED`，只能改库恢复）。</p>
+ */
+public interface TaskGitDeliveryService {
+
+    /** 读取任务级 Git 交付面板数据；不存在抛 400，非本人且无 {@code task:manage} 抛 403。 */
+    TaskGitDeliveryView get(Long taskId);
+
+    /**
+     * 人工通过验收：{@code moveTo(HUMAN_ACCEPTED)}（已是目标态幂等返回）。
+     *
+     * <p>前置：归属 + 状态恰为 {@code READY_FOR_HUMAN} + 无未完成子任务，任一不符 400/403 且不落库。</p>
+     */
+    void accept(Long taskId);
+
+    /**
+     * 人工驳回：原因必填（空白 400 且不写库）→ {@code moveTo(DELIVERY_BLOCKED, "HUMAN_REJECTED")}。
+     *
+     * <p>前置与 {@link #accept(Long)} 相同：越权 / 越态都不会因「原因合法」而写入。</p>
+     */
+    void reject(Long taskId, String reason);
+}

@@ -1,6 +1,7 @@
 package com.helloai.core.review.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.helloai.core.review.dto.LatestReviewRow;
 import com.helloai.core.review.dto.QualityTrendPoint;
 import com.helloai.core.review.dto.ReviewerLeniency;
 import com.helloai.core.review.dto.ReworkRoundPoint;
@@ -22,6 +23,21 @@ public interface ReviewRecordMapper extends BaseMapper<ReviewRecord> {
     /** 物理删除某任务下全部审查记录（外键引用 sub_task.id，必须先于子任务删除，仅供任务级联删除使用）。 */
     @Delete("DELETE FROM review_record WHERE sub_task_id IN (SELECT id FROM sub_task WHERE task_id = #{taskId})")
     int physicalDeleteByTaskId(@Param("taskId") Long taskId);
+
+    /** 任务下最新一条有效审查记录（跨全部未删除子任务，按创建时间倒序）；无记录返回 null。 */
+    @Select("""
+            SELECT r.sub_task_id AS subTaskId,
+                   r.reviewer_agent_id AS reviewerAgentId,
+                   r.result AS result,
+                   r.comment AS comment,
+                   r.create_time AS at
+            FROM review_record r
+            JOIN sub_task s ON s.id = r.sub_task_id
+            WHERE r.deleted = 0 AND s.deleted = 0 AND s.task_id = #{taskId}
+            ORDER BY r.create_time DESC NULLS LAST, r.id DESC
+            LIMIT 1
+            """)
+    LatestReviewRow selectLatestByTaskId(@Param("taskId") Long taskId);
 
     /**
      * 质量趋势源（看板）：窗口内按天分组统计审查数/通过数/平均分。

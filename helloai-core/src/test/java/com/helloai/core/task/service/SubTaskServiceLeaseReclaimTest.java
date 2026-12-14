@@ -15,6 +15,7 @@ import com.helloai.core.agent.service.RewardService;
 import com.helloai.core.agent.session.service.AgentSessionService;
 import com.helloai.core.task.entity.SubTask;
 import com.helloai.core.task.mapper.SubTaskMapper;
+import com.helloai.core.task.service.DeliveryStateService;
 import com.helloai.core.task.service.TaskAgentMemberService;
 import com.helloai.core.task.port.ReviewPort;
 import com.helloai.core.task.score.ImplicitScoreCalculator;
@@ -80,6 +81,7 @@ class SubTaskServiceLeaseReclaimTest {
     @Mock private SubTaskMapper subTaskMapper;
     // G-031：成员表实时入队（回收不换人，用例不触达写入）
     @Mock private TaskAgentMemberService taskAgentMemberService;
+    @Mock private DeliveryStateService deliveryStateService;
     @Mock private AgentSessionService agentSessionService;
 
     private SubTaskServiceImpl subTaskService;
@@ -96,7 +98,7 @@ class SubTaskServiceLeaseReclaimTest {
                 taskTimelineService, agentServiceProvider, attachmentServiceProvider,
                 agentEventRecorder, implicitScoreCalculator, rewardService, reviewPort,
                 applicationEventPublisher, agentExecutionRecordServiceProvider,
-                taskAgentMemberService);
+                taskAgentMemberService, deliveryStateService);
         SubTaskLeaseService leaseService = new SubTaskLeaseServiceImpl(
                 subTaskMapper, taskTimelineService, agentSessionService, stateMachineService);
         subTaskService = new SubTaskServiceImpl(

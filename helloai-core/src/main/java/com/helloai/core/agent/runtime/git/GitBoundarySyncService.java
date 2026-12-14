@@ -5,14 +5,17 @@ import org.eclipse.jgit.transport.CredentialsProvider;
 import com.helloai.core.agent.port.GitTaskContextPort;
 import com.helloai.common.config.GitProperties;
 import com.helloai.common.constant.AcceptanceKind;
+import com.helloai.common.constant.DeliveryState;
 import com.helloai.common.constant.AgentRole;
 import com.helloai.common.constant.ManualInterventionReasons;
 import com.helloai.common.constant.SubTaskContextKeys;
+import com.helloai.common.constant.TaskContextKeys;
 import com.helloai.common.constant.TimelineEventCode;
 import com.helloai.common.util.AcceptanceCommand;
 import com.helloai.core.agent.port.SubTaskCommandPort;
 import com.helloai.core.agent.port.SubTaskQueryPort;
 import com.helloai.core.agent.port.SubTaskSnapshot;
+import com.helloai.core.agent.port.TaskDeliveryStatePort;
 import com.helloai.core.agent.port.TaskTimelinePort;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.api.ResetCommand.ResetType;
@@ -21,7 +24,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.nio.file.Path;
+import java.time.OffsetDateTime;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -103,6 +108,8 @@ public class GitBoundarySyncService {
     private final AcceptanceVerifier acceptanceVerifier;
     private final GitTaskContextPort gitTaskContextPort;
     private final GitCredentialBindingService gitCredentialBindingService;
+    /** `GT-15`：交付状态轴写口（经 agent.port 端口，避免 agent 反向依赖 task 域）。 */
+    private final TaskDeliveryStatePort taskDeliveryStatePort;
 
     /** 测试 / 无绑定场景的兼容构造。 */
     public GitBoundarySyncService(GitProperties gitProperties,
@@ -115,7 +122,7 @@ public class GitBoundarySyncService {
                                   TaskTimelinePort taskTimelinePort,
                                   AcceptanceVerifier acceptanceVerifier) {
         this(gitProperties, workspaceLocator, remoteGateway, mergeCoordinator, branchService,
-                subTaskQueryPort, subTaskCommandPort, taskTimelinePort, acceptanceVerifier, null, null);
+                subTaskQueryPort, subTaskCommandPort, taskTimelinePort, acceptanceVerifier, null, null, null);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -129,7 +136,8 @@ public class GitBoundarySyncService {
                                   TaskTimelinePort taskTimelinePort,
                                   AcceptanceVerifier acceptanceVerifier,
                                   GitTaskContextPort gitTaskContextPort,
-                                  GitCredentialBindingService gitCredentialBindingService) {
+                                  GitCredentialBindingService gitCredentialBindingService,
+                                  TaskDeliveryStatePort taskDeliveryStatePort) {
         this.gitProperties = gitProperties;
         this.workspaceLocator = workspaceLocator;
         this.remoteGateway = remoteGateway;
@@ -141,6 +149,7 @@ public class GitBoundarySyncService {
         this.acceptanceVerifier = acceptanceVerifier;
         this.gitTaskContextPort = gitTaskContextPort;
         this.gitCredentialBindingService = gitCredentialBindingService;
+        this.taskDeliveryStatePort = taskDeliveryStatePort;
     }
 
     /**
@@ -416,14 +425,31 @@ public class GitBoundarySyncService {
     /** 锁内段：合并 → 验收 → 三 sha → 发布（`GT-13④`）。失败按档回退 / 挂人工标记，不抛异常。 */
     private Result mergeVerifyPublish(Long subTaskId, Long taskId, SubTaskSnapshot subTask,
                                       GitDispatchPayload payload, Path repoDir, String taskBranch) {
+        moveDeliveryStateQuietly(taskId, DeliveryState.INTEGRATING, "git_merge_start");
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        evidence.put("repoUrl", payload.repoUrl());
+        evidence.put("baseSha", payload.baseSha());
+        evidence.put("candidateSha", null);
+        evidence.put("verifiedSha", null);
+        evidence.put("reviewedSha", null);
+        evidence.put("publishedSha", null);
+        evidence.put("acceptanceCommand", null);
+        evidence.put("exitCode", null);
+        evidence.put("env", null);
+        evidence.put("durationMs", null);
+        // 待 B4-2 / 审核运行表接入：当前无稳定来源，不编造、不用 agentId 顶替
+        evidence.put("reviewRunId", null);
+        evidence.put("publishedAt", null);
+        evidence.put("reason", null);
+
         GitMergeCoordinator.Result merged = mergeCoordinator.mergeExecutorIntoTask(
                 repoDir, payload.branchName(), taskBranch, taskId);
         if (!merged.ok()) {
             if (merged.status() == GitMergeCoordinator.Status.SOURCE_MISSING) {
                 // 执行方没提交任何东西：不是失败，但也确实没东西可同步。
                 // 单独一类，否则「没交代码」会被记成一次「合并出错」
-                return new Result(Outcome.NOTHING_TO_SYNC,
-                        "执行者分支不存在，无可合并（执行方未提交）: " + payload.branchName(), null, false);
+                return completeWithEvidence(taskId, evidence, new Result(Outcome.NOTHING_TO_SYNC,
+                        "执行者分支不存在，无可合并（执行方未提交）: " + payload.branchName(), null, false));
             }
             String message = "合并执行者分支到任务分支失败（status=" + merged.status() + "）: "
                     + merged.message() + "；★" + taskBranch + " 当前不含本子任务的提交";
@@ -432,8 +458,9 @@ public class GitBoundarySyncService {
                     "sourceBranch", payload.branchName(),
                     "taskBranch", taskBranch,
                     "mergeStatus", merged.status().name()));
-            return new Result(Outcome.MERGE_FAILED, message, null, false);
+            return completeWithEvidence(taskId, evidence, new Result(Outcome.MERGE_FAILED, message, null, false));
         }
+        evidence.put("reviewedSha", merged.sourceSha());
 
         // ★合并成功后才发布：顺序不可颠倒。先发布再合并的话，推上去的是「上一个子任务的产出」，
         //   而报告会说「已发布」——远端拿到的比它以为的旧一代。
@@ -448,8 +475,12 @@ public class GitBoundarySyncService {
         AcceptanceKind kind = resolveAcceptanceKind(context);
         // ★GT-13②：expectedSha = 本次合并后的任务分支 tip。验收结论把它作为 verifiedSha 带出，
         //   发布前再与「发布时的实际 tip」比对——验收之后分支若被推进，就拒绝发布。
+        moveDeliveryStateQuietly(taskId, DeliveryState.VERIFYING, "git_acceptance_verify");
         AcceptanceVerifier.Result acceptance = acceptanceVerifier.verify(
                 taskId, subTaskId, command, kind, merged.mergedSha());
+        evidence.put("verifiedSha", acceptance.verifiedSha());
+        evidence.put("acceptanceCommand", acceptance.command());
+        evidence.put("exitCode", acceptance.exitCode());
         recordAcceptance(taskId, subTaskId, acceptance, merged.mergedSha());
         PublishGate.Decision gate = PublishGate.judge(acceptance, kind,
                 command != null && command.effectiveVerifiesCode());
@@ -491,7 +522,7 @@ public class GitBoundarySyncService {
                     + "；★远端 " + taskBranch + " 不含本子任务的提交" + rollbackNote + "；" + next;
             detail.put("message", message);
             markManual(subTaskId, reason, detail);
-            return new Result(outcome, message, merged.mergedSha(), false);
+            return completeWithEvidence(taskId, evidence, new Result(outcome, message, merged.mergedSha(), false));
         }
 
         // ★GT-13②：三 sha 断言。用**发布时重新读取**的 tip 判等值，不看 mergedSha 缓存——
@@ -519,7 +550,7 @@ public class GitBoundarySyncService {
                     + "；需先查任务分支上多了谁的提交";
             detail.put("message", message);
             markManual(subTaskId, REASON_DELIVERY_MISMATCH, detail);
-            return new Result(Outcome.DELIVERY_MISMATCH, message, merged.mergedSha(), false);
+            return completeWithEvidence(taskId, evidence, new Result(Outcome.DELIVERY_MISMATCH, message, merged.mergedSha(), false));
         }
 
         GitRemoteGateway.PublishResult published =
@@ -536,7 +567,7 @@ public class GitBoundarySyncService {
                     + "；★远端 " + taskBranch + " 尚未包含本子任务的提交" + rollbackNote;
             detail.put("message", message);
             markManual(subTaskId, REASON_PUBLISH_FAILED, detail);
-            return new Result(Outcome.PUBLISH_FAILED, message, merged.mergedSha(), false);
+            return completeWithEvidence(taskId, evidence, new Result(Outcome.PUBLISH_FAILED, message, merged.mergedSha(), false));
         }
 
         recordTimeline(taskId, subTaskId, TimelineEventCode.GIT_BOUNDARY_SYNCED,
@@ -550,8 +581,51 @@ public class GitBoundarySyncService {
         String message = "合并 " + payload.branchName() + " → " + taskBranch
                 + "（" + merged.status() + "，" + merged.mergedSha() + "），发布 " + published.status();
         log.info("git 子任务边界收口完成: subTaskId={}, {}", subTaskId, message);
-        return new Result(alreadyMerged ? Outcome.ALREADY_SYNCED : Outcome.MERGED_AND_PUBLISHED,
-                message, merged.mergedSha(), true);
+        evidence.put("publishedSha", tipNow);
+        evidence.put("publishedAt", OffsetDateTime.now().toString());
+        return completeWithEvidence(taskId, evidence, new Result(
+                alreadyMerged ? Outcome.ALREADY_SYNCED : Outcome.MERGED_AND_PUBLISHED,
+                message, merged.mergedSha(), true));
+    }
+
+    /** 交付状态推进：best-effort，失败只告警，不影响 git 结论输出。 */
+    private void moveDeliveryStateQuietly(Long taskId, DeliveryState target, String reason) {
+        if (taskDeliveryStatePort == null || taskId == null) {
+            return;
+        }
+        try {
+            taskDeliveryStatePort.moveIfRequired(taskId, target, reason);
+        } catch (Exception e) {
+            log.warn("推进交付状态失败（不阻断 git 收口）: taskId={}, target={}, reason={}, err={}",
+                    taskId, target, reason, e.getMessage());
+        }
+    }
+
+    /**
+     * 收口证据包：在任务锁内一次覆盖写 `task.context.gitDelivery`，并返回原始结论。
+     *
+     * <p>失败时 `reason` 取 outcome 名，成功发布时为 null；写入用独立事务 `REQUIRES_NEW`，
+     * 避免与业务失败一起回滚。</p>
+     */
+    private Result completeWithEvidence(Long taskId, Map<String, Object> evidence, Result result) {
+        if (evidence != null && result != null) {
+            evidence.put("reason", result.published() ? null : result.outcome().name());
+            writeDeliveryEvidence(taskId, evidence);
+        }
+        return result;
+    }
+
+    /** 覆盖写 `task.context.gitDelivery`（固定键完整，缺失项显式写 null）。 */
+    private void writeDeliveryEvidence(Long taskId, Map<String, Object> evidence) {
+        if (gitTaskContextPort == null || taskId == null || evidence == null) {
+            return;
+        }
+        try {
+            gitTaskContextPort.patchContextInNewTx(taskId,
+                    Map.of(TaskContextKeys.GIT_DELIVERY, new LinkedHashMap<>(evidence)));
+        } catch (Exception e) {
+            log.warn("写入交付证据包失败（不阻断 git 收口）: taskId={}, err={}", taskId, e.getMessage());
+        }
     }
 
     /**

@@ -351,6 +351,13 @@ public interface RequirementClarifyService {
         /** 会话关联任务是否仍存在（仅 detail 计算填充）；前端据此判断 FINALIZED 会话能否重新生成。 */
         private Boolean taskExists;
 
+        /**
+         * 会话绑定工作区所属项目 id / 名称（仅 detail 按 {@code workspace.project_id} 解析填充）。
+         * 工作台顶栏据此回显项目名，不再用「项目默认 workspace」反查（同项目多工作区/非默认分支会漏配）。
+         */
+        private Long workspaceProjectId;
+        private String workspaceProjectName;
+
         public ClarifyConversationDetail(RequirementConversation conversation,
                                          List<RequirementMessage> messages) {
             this.conversation = conversation;

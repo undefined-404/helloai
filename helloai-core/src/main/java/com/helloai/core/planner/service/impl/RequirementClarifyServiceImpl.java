@@ -1,6 +1,7 @@
 package com.helloai.core.planner.service.impl;
 
 import com.helloai.common.base.BizException;
+import com.helloai.core.agent.service.ProjectCatalogService;
 import com.helloai.core.planner.entity.RequirementConversation;
 import com.helloai.core.planner.picker.PlannerAgentPicker;
 import com.helloai.core.planner.service.ChatAttachmentService;
@@ -88,6 +89,8 @@ public class RequirementClarifyServiceImpl implements RequirementClarifyService 
     private final ClarifyStreamService streamService;
     private final ClarifyFinalizeService finalizeService;
     private final ClarifyCommandSearchService commandSearch;
+    /** GT-14 收尾：detail 按 workspace.project_id 回显项目（不再靠项目默认 workspace 反查）。 */
+    private final ProjectCatalogService projectCatalogService;
     /**
      * 会话附件（`G-041`）：会话删除时硬删附件行 + 回收对象。
      *
@@ -404,6 +407,14 @@ public class RequirementClarifyServiceImpl implements RequirementClarifyService 
                 : conversation.getTaskId();
         view.setTaskExists(producedTaskId != null
                 && taskService.getView(producedTaskId) != null);
+        if (conversation.getWorkspaceId() != null) {
+            ProjectCatalogService.WorkspaceDetails wsDetails =
+                    projectCatalogService.describeWorkspace(conversation.getWorkspaceId());
+            if (wsDetails != null) {
+                view.setWorkspaceProjectId(wsDetails.projectId());
+                view.setWorkspaceProjectName(wsDetails.projectName());
+            }
+        }
         return view;
     }
 }

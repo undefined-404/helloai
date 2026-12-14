@@ -1,0 +1,207 @@
+package com.helloai.core.task.service;
+
+import com.helloai.common.base.BizException;
+import com.helloai.common.constant.AgentRole;
+import com.helloai.common.constant.DeliveryState;
+import com.helloai.common.constant.TimelineEventCode;
+import com.helloai.core.task.entity.Task;
+import com.helloai.core.task.mapper.TaskMapper;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * `GT-15` / `B4-1`：交付状态唯一写入服务——合法矩阵、非法拒绝、幂等、时间线 payload。
+ */
+@ExtendWith(MockitoExtension.class)
+@DisplayName("DeliveryStateService —— GT-15 交付状态唯一写点")
+class DeliveryStateServiceTest {
+
+    private static final Long TASK_ID = 100L;
+
+    @Mock
+    private TaskMapper taskMapper;
+    @Mock
+    private TaskTimelineService taskTimelineService;
+
+    private DeliveryStateService service;
+
+    @BeforeEach
+    void setUp() {
+        service = new DeliveryStateService(taskMapper, taskTimelineService);
+    }
+
+    static Stream<Arguments> legalTransitions() {
+        return Stream.of(
+                Arguments.of(DeliveryState.NOT_REQUIRED, DeliveryState.PREPARING),
+                Arguments.of(DeliveryState.PREPARING, DeliveryState.EXECUTING),
+                Arguments.of(DeliveryState.EXECUTING, DeliveryState.REVIEWING),
+                Arguments.of(DeliveryState.REVIEWING, DeliveryState.INTEGRATING),
+                Arguments.of(DeliveryState.INTEGRATING, DeliveryState.VERIFYING),
+                Arguments.of(DeliveryState.VERIFYING, DeliveryState.READY_FOR_HUMAN),
+                Arguments.of(DeliveryState.READY_FOR_HUMAN, DeliveryState.HUMAN_ACCEPTED),
+                Arguments.of(DeliveryState.READY_FOR_HUMAN, DeliveryState.REVIEWING),
+                Arguments.of(DeliveryState.READY_FOR_HUMAN, DeliveryState.INTEGRATING),
+                Arguments.of(DeliveryState.READY_FOR_HUMAN, DeliveryState.VERIFYING),
+                Arguments.of(DeliveryState.NOT_REQUIRED, DeliveryState.DELIVERY_BLOCKED),
+                Arguments.of(DeliveryState.PREPARING, DeliveryState.DELIVERY_BLOCKED),
+                Arguments.of(DeliveryState.EXECUTING, DeliveryState.DELIVERY_BLOCKED),
+                Arguments.of(DeliveryState.REVIEWING, DeliveryState.DELIVERY_BLOCKED),
+                Arguments.of(DeliveryState.INTEGRATING, DeliveryState.DELIVERY_BLOCKED),
+                Arguments.of(DeliveryState.VERIFYING, DeliveryState.DELIVERY_BLOCKED),
+                Arguments.of(DeliveryState.READY_FOR_HUMAN, DeliveryState.DELIVERY_BLOCKED));
+    }
+
+    @ParameterizedTest(name = "{0} -> {1}")
+    @MethodSource("legalTransitions")
+    @DisplayName("合法迁移：定点写库一次 + 时间线一条，payload 固定 {from,to,reason}")
+    void legalTransition_writesOnceAndRecordsTimeline(DeliveryState from, DeliveryState to) {
+        when(taskMapper.selectById(TASK_ID)).thenReturn(task(from));
+        when(taskMapper.updateDeliveryState(TASK_ID, to)).thenReturn(1);
+
+        boolean moved = service.moveTo(TASK_ID, to, "test_reason");
+
+        assertThat(moved).isTrue();
+        verify(taskMapper).updateDeliveryState(TASK_ID, to);
+        ArgumentCaptor<Map<String, Object>> payload = mapCaptor();
+        verify(taskTimelineService).recordEvent(eq(TASK_ID), isNull(),
+                eq(TimelineEventCode.TASK_DELIVERY_STATE_CHANGED.code()), eq(AgentRole.SYSTEM),
+                isNull(), payload.capture());
+        assertThat(payload.getValue()).containsOnlyKeys("from", "to", "reason");
+        assertThat(payload.getValue())
+                .containsEntry("from", from.name())
+                .containsEntry("to", to.name())
+                .containsEntry("reason", "test_reason");
+    }
+
+    @Test
+    @DisplayName("幂等：已是目标态直接返回 false，不写库、不刷 update_time、不落时间线")
+    void idempotent_sameState_noWriteNoTimeline() {
+        when(taskMapper.selectById(TASK_ID)).thenReturn(task(DeliveryState.REVIEWING));
+
+        boolean moved = service.moveTo(TASK_ID, DeliveryState.REVIEWING, "repeat");
+
+        assertThat(moved).isFalse();
+        verify(taskMapper, never()).updateDeliveryState(anyLong(), any());
+        verify(taskTimelineService, never()).recordEvent(anyLong(), any(), anyString(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("吸收态 HUMAN_ACCEPTED：任何迁移都拒绝，不写库")
+    void absorbingHumanAccepted_rejects() {
+        when(taskMapper.selectById(TASK_ID)).thenReturn(task(DeliveryState.HUMAN_ACCEPTED));
+
+        assertThatThrownBy(() -> service.moveTo(TASK_ID, DeliveryState.DELIVERY_BLOCKED, "x"))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("非法交付状态迁移");
+        verify(taskMapper, never()).updateDeliveryState(anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("B4-1 吸收态 DELIVERY_BLOCKED：DELIVERY_BLOCKED -> EXECUTING 视为非法迁移")
+    void blockedToExecuting_rejected() {
+        when(taskMapper.selectById(TASK_ID)).thenReturn(task(DeliveryState.DELIVERY_BLOCKED));
+
+        assertThatThrownBy(() -> service.moveTo(TASK_ID, DeliveryState.EXECUTING, "rework"))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("非法交付状态迁移");
+        verify(taskMapper, never()).updateDeliveryState(anyLong(), any());
+        verify(taskTimelineService, never()).recordEvent(anyLong(), any(), anyString(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("非法跳步：PREPARING -> INTEGRATING 拒绝且不落时间线")
+    void illegalSkip_rejected() {
+        when(taskMapper.selectById(TASK_ID)).thenReturn(task(DeliveryState.PREPARING));
+
+        assertThatThrownBy(() -> service.moveTo(TASK_ID, DeliveryState.INTEGRATING, "skip"))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("非法交付状态迁移");
+        verify(taskMapper, never()).updateDeliveryState(anyLong(), any());
+        verify(taskTimelineService, never()).recordEvent(anyLong(), any(), anyString(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("写库未命中（任务已删）：抛 400，不落时间线")
+    void updateMiss_throwsWithoutTimeline() {
+        when(taskMapper.selectById(TASK_ID)).thenReturn(task(DeliveryState.EXECUTING));
+        when(taskMapper.updateDeliveryState(TASK_ID, DeliveryState.REVIEWING)).thenReturn(0);
+
+        assertThatThrownBy(() -> service.moveTo(TASK_ID, DeliveryState.REVIEWING, "review"))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("写入未命中");
+        verify(taskTimelineService, never()).recordEvent(anyLong(), any(), anyString(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("moveIfRequired：无 repoUrl 的文档任务静默跳过，不写库")
+    void moveIfRequired_documentTask_skipped() {
+        Task doc = task(DeliveryState.NOT_REQUIRED);
+        doc.setContext(Map.of("title", "doc"));
+        when(taskMapper.selectById(TASK_ID)).thenReturn(doc);
+
+        boolean moved = service.moveIfRequired(TASK_ID, DeliveryState.PREPARING, "workspace_binding");
+
+        assertThat(moved).isFalse();
+        verify(taskMapper, never()).updateDeliveryState(anyLong(), any());
+        verify(taskTimelineService, never()).recordEvent(anyLong(), any(), anyString(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("moveIfRequired：声明 repoUrl 的存量任务虽为 NOT_REQUIRED 占位也会推进")
+    void moveIfRequired_repoTask_advancesFromPlaceholder() {
+        Task repo = task(DeliveryState.NOT_REQUIRED);
+        repo.setContext(Map.of("repoUrl", "https://gitee.com/acme/repo"));
+        when(taskMapper.selectById(TASK_ID)).thenReturn(repo);
+        when(taskMapper.updateDeliveryState(TASK_ID, DeliveryState.PREPARING)).thenReturn(1);
+
+        boolean moved = service.moveIfRequired(TASK_ID, DeliveryState.PREPARING, "workspace_binding");
+
+        assertThat(moved).isTrue();
+        verify(taskMapper).updateDeliveryState(TASK_ID, DeliveryState.PREPARING);
+    }
+
+    @Test
+    @DisplayName("moveTo：任务不存在 => 400")
+    void moveTo_missingTask_throws() {
+        when(taskMapper.selectById(TASK_ID)).thenReturn(null);
+
+        assertThatThrownBy(() -> service.moveTo(TASK_ID, DeliveryState.PREPARING, "x"))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("任务不存在");
+    }
+
+    private static Task task(DeliveryState state) {
+        Task task = new Task();
+        task.setId(TASK_ID);
+        task.setDeliveryState(state);
+        return task;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static ArgumentCaptor<Map<String, Object>> mapCaptor() {
+        return (ArgumentCaptor) ArgumentCaptor.forClass(Map.class);
+    }
+}

@@ -2,9 +2,11 @@ package com.helloai.core.review.adapter;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.helloai.common.constant.ReviewResult;
+import com.helloai.core.review.dto.LatestReviewRow;
 import com.helloai.core.review.entity.ReviewRecord;
 import com.helloai.core.review.mapper.ReviewRecordMapper;
 import com.helloai.core.review.mapper.ReviewRecheckLogMapper;
+import com.helloai.core.task.port.LatestReview;
 import com.helloai.core.task.port.ReviewFact;
 import com.helloai.core.task.port.ReviewPort;
 import com.helloai.core.task.port.ReviewSummary;
@@ -64,6 +66,30 @@ public class ReviewPortAdapter implements ReviewPort {
         }
         ReviewRecord latest = reviews.get(reviews.size() - 1);
         return new ReviewSummary(latest.getResult(), latest.getScore(), latest.getComment());
+    }
+
+    @Override
+    public LatestReview latestReviewByTaskId(Long taskId) {
+        if (taskId == null) {
+            return null;
+        }
+        LatestReviewRow row = reviewRecordMapper.selectLatestByTaskId(taskId);
+        if (row == null) {
+            return null;
+        }
+        ReviewResult result = parseResult(row.result());
+        return new LatestReview(row.subTaskId(), row.reviewerAgentId(), result, row.comment(), row.at());
+    }
+
+    private static ReviewResult parseResult(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return ReviewResult.valueOf(raw.trim());
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     @Override

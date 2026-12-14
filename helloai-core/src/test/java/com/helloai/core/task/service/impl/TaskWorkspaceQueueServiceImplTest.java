@@ -12,11 +12,13 @@ import com.helloai.core.shared.event.WorkspaceQueueResumeEvent;
 import com.helloai.core.task.entity.Task;
 import com.helloai.core.task.mapper.TaskMapper;
 import com.helloai.core.task.port.SubTaskView;
+import com.helloai.core.task.service.DeliveryStateService;
 import com.helloai.core.task.service.SubTaskDispatchService;
 import com.helloai.core.task.service.SubTaskService;
 import com.helloai.core.task.service.TaskService;
 import com.helloai.core.task.service.TaskTimelineService;
 import com.helloai.core.task.service.TaskWorkspaceQueueService;
+import com.helloai.core.shared.util.UserContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -74,6 +76,8 @@ class TaskWorkspaceQueueServiceImplTest {
     private WorkspaceProvisioner workspaceProvisioner;
     @Mock
     private ApplicationEventPublisher eventPublisher;
+    @Mock
+    private DeliveryStateService deliveryStateService;
 
     private TaskWorkspaceQueueServiceImpl service;
 
@@ -81,7 +85,8 @@ class TaskWorkspaceQueueServiceImplTest {
     void setUp() {
         service = new TaskWorkspaceQueueServiceImpl(taskMapper, taskService, taskTimelineService,
                 subTaskService, subTaskDispatchService, workspaceLeaseService, workspaceProvisioner,
-                new WorkspaceLeaseProperties(), noopTransactionManager(), eventPublisher);
+                new WorkspaceLeaseProperties(), noopTransactionManager(), eventPublisher,
+                deliveryStateService);
     }
 
     @Test
@@ -302,11 +307,13 @@ class TaskWorkspaceQueueServiceImplTest {
     }
 
     @Test
-    @DisplayName("releaseManually：释放后只发布接续事件，不同步派发子任务")
+    @DisplayName("releaseManually：本人释放后只发布接续事件，不同步派发子任务")
     void releaseManually_publishesResumeEvent_noSyncDispatch() {
         WorkspaceLease lease = lease(1L, WS);
         lease.setId(11L);
-        when(taskMapper.selectById(1L)).thenReturn(task(1L, TaskStatus.IN_PROGRESS, WS));
+        Task owned = task(1L, TaskStatus.IN_PROGRESS, WS);
+        owned.setOwnerId(7L);
+        when(taskMapper.selectById(1L)).thenReturn(owned);
         when(workspaceLeaseService.findActiveByTask(1L)).thenReturn(lease);
         when(workspaceLeaseService.release(11L, "手动释放")).thenReturn(true);
         when(workspaceLeaseService.findActiveByWorkspace(WS)).thenReturn(null);
@@ -314,7 +321,14 @@ class TaskWorkspaceQueueServiceImplTest {
         when(workspaceLeaseService.acquire(WS, 2L)).thenReturn(true);
         when(taskService.casStatus(2L, TaskStatus.QUEUED, TaskStatus.IN_PROGRESS)).thenReturn(true);
 
-        service.releaseManually(1L, " 手动释放 ");
+        UserContext.set(7L);
+        try {
+            service.releaseManually(1L, " 手动释放 ");
+        } finally {
+            UserContext.clear();
+        }
+
+        verify(workspaceLeaseService).release(11L, "手动释放");
 
         ArgumentCaptor<WorkspaceQueueResumeEvent> captor =
                 ArgumentCaptor.forClass(WorkspaceQueueResumeEvent.class);
@@ -323,6 +337,25 @@ class TaskWorkspaceQueueServiceImplTest {
         assertThat(captor.getValue().getWorkspaceId()).isEqualTo(WS);
         assertThat(captor.getValue().getTrigger()).isEqualTo("manual_release");
         verify(subTaskDispatchService, never()).dispatchPendingSubTaskAuto(anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("releaseManually：非本人且无 task:manage 权限 => 403 拒绝，零写入")
+    void releaseManually_nonOwner_forbiddenNoWrite() {
+        Task owned = task(1L, TaskStatus.IN_PROGRESS, WS);
+        owned.setOwnerId(8L);
+        when(taskMapper.selectById(1L)).thenReturn(owned);
+        UserContext.set(7L);
+        try {
+            assertThatThrownBy(() -> service.releaseManually(1L, "越权释放"))
+                    .isInstanceOf(BizException.class)
+                    .satisfies(e -> assertThat(((BizException) e).getCode()).isEqualTo(403));
+        } finally {
+            UserContext.clear();
+        }
+        verify(workspaceLeaseService, never()).findActiveByTask(anyLong());
+        verify(workspaceLeaseService, never()).release(anyLong(), anyString());
+        verify(taskTimelineService, never()).recordEvent(anyLong(), any(), anyString(), any(), any(), anyMap());
     }
 
     @Test

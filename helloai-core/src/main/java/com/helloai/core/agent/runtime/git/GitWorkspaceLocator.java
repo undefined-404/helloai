@@ -159,6 +159,20 @@ public class GitWorkspaceLocator {
         return volume == null ? null : volume.getWorkspaceRoot();
     }
 
+    /**
+     * 指定 workspace 的云端仓库目录（按绑定路径拼法，不判存在）；未配置工作区根 ⇒ {@code null}。
+     */
+    public Path workspaceRepoPath(Long workspaceId) {
+        if (workspaceId == null) {
+            return null;
+        }
+        String root = workspaceRoot();
+        if (root == null || root.isBlank()) {
+            return null;
+        }
+        return Path.of(WorkspaceLayout.repoDir(root, WorkspaceRef.workspace(workspaceId, null)));
+    }
+
     private Long workspaceIdOf(Long taskId) {
         if (taskWorkspacePort == null) {
             return null;

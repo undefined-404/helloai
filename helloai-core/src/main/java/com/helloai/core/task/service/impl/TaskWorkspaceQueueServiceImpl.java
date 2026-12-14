@@ -3,6 +3,7 @@ package com.helloai.core.task.service.impl;
 import com.helloai.common.base.BizException;
 import com.helloai.common.config.WorkspaceLeaseProperties;
 import com.helloai.common.constant.AgentRole;
+import com.helloai.common.constant.DeliveryState;
 import com.helloai.common.constant.SubTaskStatus;
 import com.helloai.common.constant.TaskStatus;
 import com.helloai.common.constant.TimelineEventCode;
@@ -11,9 +12,11 @@ import com.helloai.core.agent.runtime.workspace.WorkspaceLease;
 import com.helloai.core.agent.runtime.workspace.WorkspaceLeaseService;
 import com.helloai.core.agent.runtime.workspace.WorkspaceProvisioner;
 import com.helloai.core.shared.event.WorkspaceQueueResumeEvent;
+import com.helloai.core.shared.util.CurrentUser;
 import com.helloai.core.task.entity.Task;
 import com.helloai.core.task.mapper.TaskMapper;
 import com.helloai.core.task.port.SubTaskView;
+import com.helloai.core.task.service.DeliveryStateService;
 import com.helloai.core.task.service.SubTaskDispatchService;
 import com.helloai.core.task.service.SubTaskService;
 import com.helloai.core.task.service.TaskService;
@@ -62,6 +65,7 @@ public class TaskWorkspaceQueueServiceImpl implements TaskWorkspaceQueueService 
     private final WorkspaceLeaseProperties leaseProperties;
     private final PlatformTransactionManager transactionManager;
     private final ApplicationEventPublisher eventPublisher;
+    private final DeliveryStateService deliveryStateService;
 
     /**
      * 「租约 + 任务状态 + 时间线」段的事务边界（P1-2）。
@@ -130,6 +134,8 @@ public class TaskWorkspaceQueueServiceImpl implements TaskWorkspaceQueueService 
                 taskTimelineService.recordEvent(taskId, null,
                         TimelineEventCode.TASK_WORKSPACE_QUEUED.code(), AgentRole.SYSTEM, null,
                         Map.of("workspaceId", current.getWorkspaceId(), "trigger", trigger));
+            } else {
+                moveDeliveryStateQuietly(taskId, DeliveryState.EXECUTING, "workspace_lease_acquired");
             }
             return held;
         });
@@ -174,6 +180,9 @@ public class TaskWorkspaceQueueServiceImpl implements TaskWorkspaceQueueService 
             Task task = taskId == null ? null : taskMapper.selectById(taskId);
             if (task == null) {
                 throw new BizException(400, "任务不存在: " + taskId);
+            }
+            if (!canReleaseTask(task)) {
+                throw new BizException(403, "无权释放该任务的工作区租约: taskId=" + taskId);
             }
             WorkspaceLease lease = workspaceLeaseService.findActiveByTask(taskId);
             if (lease == null) {
@@ -316,6 +325,7 @@ public class TaskWorkspaceQueueServiceImpl implements TaskWorkspaceQueueService 
         taskTimelineService.recordEvent(next.getId(), null,
                 TimelineEventCode.TASK_WORKSPACE_RESUMED.code(), AgentRole.SYSTEM, null,
                 Map.of("workspaceId", workspaceId, "trigger", trigger));
+        moveDeliveryStateQuietly(next.getId(), DeliveryState.EXECUTING, "queue_resumed");
         log.info("排队任务接续执行: taskId={}, workspaceId={}, trigger={}",
                 next.getId(), workspaceId, trigger);
         return next.getId();
@@ -344,6 +354,7 @@ public class TaskWorkspaceQueueServiceImpl implements TaskWorkspaceQueueService 
      * 拿不到 workspaceId ⇒ 按非项目任务放行。</p>
      */
     private Long ensureWorkspaceBinding(Task task) {
+        moveDeliveryStateQuietly(task.getId(), DeliveryState.PREPARING, "workspace_binding");
         Map<String, Object> context = task.getContext();
         if (context == null || !Boolean.TRUE.equals(context.get(RepoDeclaration.KEY_WORKSPACE_AUTO))) {
             return null;
@@ -379,6 +390,32 @@ public class TaskWorkspaceQueueServiceImpl implements TaskWorkspaceQueueService 
                     ? task.getStatus().name().toLowerCase() : "deleted";
         } catch (Exception e) {
             return "unknown";
+        }
+    }
+
+    /** 交付状态推进（best-effort）：失败只告警，不阻断队列状态迁移。 */
+    private void moveDeliveryStateQuietly(Long taskId, DeliveryState target, String reason) {
+        if (deliveryStateService == null || taskId == null) {
+            return;
+        }
+        try {
+            deliveryStateService.moveIfRequired(taskId, target, reason);
+        } catch (Exception e) {
+            log.warn("推进交付状态失败（不阻断工作区队列）: taskId={}, target={}, reason={}, err={}",
+                    taskId, target, reason, e.getMessage());
+        }
+    }
+
+    /** 人工释放归属校验（`GT-14` C-4）：任务 owner 本人或持 `task:manage` 权限。 */
+    private static boolean canReleaseTask(Task task) {
+        Long current = CurrentUser.userId();
+        if (current != null && task.getOwnerId() != null && current.equals(task.getOwnerId())) {
+            return true;
+        }
+        try {
+            return cn.dev33.satoken.stp.StpUtil.hasPermission("task:manage");
+        } catch (Exception e) {
+            return false;
         }
     }
 

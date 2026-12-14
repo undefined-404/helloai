@@ -16,6 +16,12 @@ public interface ProjectCatalogService {
     /** 三条校验后两条的事实核查：workspace 行 deleted=0 且其 project 行 deleted=0。 */
     WorkspaceBindingCheck checkWorkspaceBinding(Long workspaceId);
 
+    /**
+     * 交付面板用的工作区详情：在 {@link #checkWorkspaceBinding} 基础上补出工作区自身基线分支
+     * （{@code workspace.base_branch}，空白回落项目默认分支）。
+     */
+    WorkspaceDetails describeWorkspace(Long workspaceId);
+
     /** 任务创建守卫：workspace 缺失 / 已删 / 所属项目已下架均视为不可用（fail-close）。 */
     default boolean isWorkspaceUsable(Long workspaceId) {
         return workspaceId != null && checkWorkspaceBinding(workspaceId).status() == WorkspaceStatus.USABLE;
@@ -48,5 +54,9 @@ public interface ProjectCatalogService {
 
     record WorkspaceBindingCheck(WorkspaceStatus status, Long workspaceId, Long projectId,
                                  String projectName, String repoUrl, String defaultBranch) {
+    }
+
+    record WorkspaceDetails(WorkspaceStatus status, Long workspaceId, Long projectId,
+                            String projectName, String repoUrl, String baseBranch) {
     }
 }

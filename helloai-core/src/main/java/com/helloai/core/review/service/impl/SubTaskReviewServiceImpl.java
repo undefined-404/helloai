@@ -5,6 +5,7 @@ import com.helloai.common.config.ReviewProperties;
 import com.helloai.common.constant.AgentAccessType;
 import com.helloai.common.constant.AgentEventType;
 import com.helloai.common.constant.AgentRole;
+import com.helloai.common.constant.DeliveryState;
 import com.helloai.common.constant.ReviewResult;
 import com.helloai.common.constant.SubTaskContextKeys;
 import com.helloai.common.constant.SubTaskStatus;
@@ -42,6 +43,7 @@ import com.helloai.core.review.quality.RepeatedFailureGate;
 import com.helloai.core.review.service.ReviewService;
 import com.helloai.core.review.service.ReviewVerificationService;
 import com.helloai.common.constant.ManualInterventionReasons;
+import com.helloai.core.task.service.DeliveryStateService;
 import com.helloai.core.task.service.SubTaskDispatchService;
 import com.helloai.core.task.service.SubTaskService;
 import com.helloai.core.task.service.TaskService;
@@ -193,6 +195,9 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
      */
     private final TaskService taskService;
 
+    /** 交付状态轴写口（`GT-15`）：审核通过后按 git 收口结果推进交付状态。 */
+    private final DeliveryStateService deliveryStateService;
+
     /**
      * 显式全参构造器（绕开 Lombok {@code @RequiredArgsConstructor} 在
      * IDE 增量编译里漏抓新增 final 字段的坑：显式列为 Spring DI 唯一依据）。
@@ -219,7 +224,8 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
                                 GitBoundarySyncService gitBoundarySyncService,
                                 ReviewVerificationService reviewVerificationService,
                                 ReviewSpecGuard reviewSpecGuard,
-                                TaskService taskService) {
+                                TaskService taskService,
+                                DeliveryStateService deliveryStateService) {
         this.subTaskService = subTaskService;
         this.agentService = agentService;
         this.reviewExecutionEngine = reviewExecutionEngine;
@@ -242,6 +248,7 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
         this.reviewVerificationService = reviewVerificationService;
         this.reviewSpecGuard = reviewSpecGuard;
         this.taskService = taskService;
+        this.deliveryStateService = deliveryStateService;
     }
 
     /** AFTER_COMMIT 异步监听：结果回报事务提交后触发自动核验。 */
@@ -744,10 +751,49 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
                 log.warn("git 边界收口未完成（审核结论不变，已挂人工标记）: subTaskId={}, outcome={}, msg={}",
                         subTask.id(), result.outcome(), result.message());
             }
+            syncDeliveryStateAfterGit(subTask, result);
         } catch (Exception e) {
             // 兜底：git 链路任何未预期异常都不许冒泡到审核链路（否则「审核通过」会变成一次失败）
             log.warn("git 边界收口异常（审核结论不变）: subTaskId={}, reviewerAgentId={}, err={}",
                     subTask.id(), reviewerAgentId, e.toString());
+            moveDeliveryBlockedQuietly(subTask == null ? null : subTask.taskId(), "GIT_BOUNDARY_EXCEPTION");
+        }
+    }
+
+    /** 按 git 边界结论推进任务交付状态（`GT-15`）：发布成功 → READY_FOR_HUMAN；失败 → DELIVERY_BLOCKED。 */
+    private void syncDeliveryStateAfterGit(SubTaskView subTask, GitBoundarySyncService.Result result) {
+        if (subTask == null || subTask.taskId() == null || result == null) {
+            return;
+        }
+        try {
+            if (result.published()) {
+                deliveryStateService.moveIfRequired(subTask.taskId(), DeliveryState.READY_FOR_HUMAN,
+                        "git_published");
+            } else if (!result.ok()) {
+                // ★判据用 Result#ok() 而非 `outcome != NOT_GIT_TASK`：后者把两种「无需人工处置」
+                //   的结论也记成交付受阻 —— NOTHING_TO_SYNC（执行方没交代码）与「工作区前进」路径
+                //   的 ALREADY_SYNCED（该路径 published=false）。写进 DELIVERY_BLOCKED 是吸收态，
+                //   只能改库恢复，且面板会把「没东西可交付」显示成「交付失败」。
+                deliveryStateService.moveIfRequired(subTask.taskId(), DeliveryState.DELIVERY_BLOCKED,
+                        result.outcome().name());
+            }
+            // else：无交付内容（NOT_GIT_TASK / NOTHING_TO_SYNC / 工作区前进的 ALREADY_SYNCED）
+            // ⇒ 状态轴停在原位，既不伪造「待人工验收」，也不误标「受阻」。
+        } catch (Exception e) {
+            log.warn("推进交付状态失败（不阻断审核结论）: taskId={}, subTaskId={}, outcome={}, err={}",
+                    subTask.taskId(), subTask.id(), result.outcome(), e.getMessage());
+        }
+    }
+
+    /** 异常兜底：best-effort 写 DELIVERY_BLOCKED。 */
+    private void moveDeliveryBlockedQuietly(Long taskId, String reason) {
+        if (taskId == null) {
+            return;
+        }
+        try {
+            deliveryStateService.moveIfRequired(taskId, DeliveryState.DELIVERY_BLOCKED, reason);
+        } catch (Exception e) {
+            log.warn("兜底推进交付状态失败: taskId={}, reason={}, err={}", taskId, reason, e.getMessage());
         }
     }
 

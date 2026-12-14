@@ -3,7 +3,9 @@ package com.helloai.core.review.adapter;
 import com.helloai.common.constant.ReviewResult;
 import com.helloai.core.review.entity.ReviewRecord;
 import com.helloai.core.review.mapper.ReviewRecordMapper;
+import com.helloai.core.review.dto.LatestReviewRow;
 import com.helloai.core.review.mapper.ReviewRecheckLogMapper;
+import com.helloai.core.task.port.LatestReview;
 import com.helloai.core.task.port.ReviewFact;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -94,6 +96,39 @@ class ReviewPortAdapterTest {
         when(reviewRecordMapper.selectList(any())).thenReturn(List.of(record(ReviewResult.INCONCLUSIVE, 4)));
 
         assertThat(adapter.listReviewFactsBySubTaskId(1L)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("latestReviewByTaskId：映射子任务/审核者/结论/评论/时间；无记录返回 null")
+    void latestReviewMapsRow() {
+        when(reviewRecordMapper.selectLatestByTaskId(9L)).thenReturn(new LatestReviewRow(
+                300L, 41L, "APPROVED", "ok", java.time.OffsetDateTime.parse("2026-12-14T10:00:00Z")));
+
+        LatestReview latest = adapter.latestReviewByTaskId(9L);
+
+        assertThat(latest).isNotNull();
+        assertThat(latest.subTaskId()).isEqualTo(300L);
+        assertThat(latest.reviewerAgentId()).isEqualTo(41L);
+        assertThat(latest.result()).isEqualTo(ReviewResult.APPROVED);
+        assertThat(latest.comment()).isEqualTo("ok");
+        assertThat(latest.at()).isEqualTo(java.time.OffsetDateTime.parse("2026-12-14T10:00:00Z"));
+
+        when(reviewRecordMapper.selectLatestByTaskId(10L)).thenReturn(null);
+        assertThat(adapter.latestReviewByTaskId(10L)).isNull();
+    }
+
+    @Test
+    @DisplayName("latestReviewByTaskId：空 taskId 短路不触达 Mapper；非法 result 归一为 null")
+    void latestReviewHandlesNullAndInvalidResult() {
+        assertThat(adapter.latestReviewByTaskId(null)).isNull();
+        verifyNoInteractions(reviewRecordMapper);
+
+        when(reviewRecordMapper.selectLatestByTaskId(11L))
+                .thenReturn(new LatestReviewRow(301L, null, "WHATEVER", null, null));
+        LatestReview latest = adapter.latestReviewByTaskId(11L);
+
+        assertThat(latest.result()).isNull();
+        assertThat(latest.reviewerAgentId()).isNull();
     }
 
     private static ReviewRecord record(ReviewResult result, int score) {

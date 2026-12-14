@@ -24,6 +24,9 @@ public interface ReviewPort {
     /** 最新一轮审查摘要（结论/评分/评语）；无记录返回 null。 */
     ReviewSummary latestReviewSummary(Long subTaskId);
 
+    /** 任务下最新一条审查记录（跨全部子任务，按创建时间倒序）；无记录返回 null。 */
+    LatestReview latestReviewByTaskId(Long taskId);
+
     /** 按审查者统计审查记录数。 */
     long countByReviewerAgentId(Long reviewerAgentId);
 

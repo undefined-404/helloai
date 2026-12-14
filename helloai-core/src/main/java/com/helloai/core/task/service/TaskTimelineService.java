@@ -69,4 +69,12 @@ public interface TaskTimelineService extends IService<TaskTimeline> {
      * @return 时间线条目列表（按时间升序）；不存在子任务时返回空集合
      */
     List<TaskTimeline> listBySubTaskId(Long subTaskId);
+
+    /**
+     * 按任务与事件类型取最近一条时间线记录（按主键倒序）；无记录返回 {@code null}。
+     *
+     * @param taskId    任务 ID（为空返回 {@code null}）
+     * @param eventType 事件类型（为空返回 {@code null}）
+     */
+    TaskTimeline latestByTaskIdAndEventType(Long taskId, String eventType);
 }
