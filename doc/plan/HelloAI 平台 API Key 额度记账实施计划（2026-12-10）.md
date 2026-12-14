@@ -41,7 +41,7 @@
 | 逐项事实源 | 本文件 §3 各 `### AC-x` 标题下的 `**状态**` / `**剩余动作**` 行 |
 | 差距项 | `G-062`（平台 API Key 额度记账） |
 | 与相邻号段分工 | `LP-x`（`G-061`，Provider 模型标准化）同批推进但**迁移分号**：本计划 `AC-3` 迁移号取届时系统实际最大号+1、`LP-3` = V166，互不占用；本计划只消费 `llm_provider_model.input_price/output_price`，不改其登记流程 |
-| 迁移号让位与改置（2026-12-13 让位 / 2026-12-14 改置） | 原定 `V167` 归 `GT-14`（项目级工作区三表，下一批先落），本计划 `AC-3` 曾改 `V168`；**2026-12-14 GT-14 复核后占连续号 `V167`+`V168`（V168 = task_status 收口），原拟给本计划的 `V168` 释放**。依据＝`db/migration/` 实测、`validate-on-migrate: false` 且无 `out-of-order` ⇒ 未落小号会被**静默忽略**。故本计划**迁移号不写死**，落地时取 `db/migration/` 当时最大号+1（即 `≥V169`），并同步核对全仓无占号 |
+| 迁移号让位与改置（2026-12-13 让位 / 2026-12-14 改置） | 原定 `V167` 归 `GT-14`（项目级工作区三表，下一批先落），本计划 `AC-3` 曾改 `V168`；**2026-12-14 GT-14 复核后占连续号 `V167`+`V168`（V168 = task_status 收口），原拟给本计划的 `V168` 释放**。依据＝`db/migration/` 实测、`validate-on-migrate: false` 且无 `out-of-order` ⇒ 未落小号会被**静默忽略**。故本计划**迁移号不写死、也不预留**（原写「即 `≥V169`」，2026-12-14 用户裁定「按实际号取、`V169` 让出」后作废），落地时取 `db/migration/` 当时最大号+1，并同步核对全仓无占号 |
 | 全仓撞号核查 | 2026-12-10 建号时核 `doc/**` 无第二处 `AC-` 号段 |
 
 ---
@@ -83,7 +83,7 @@
 
 > **状态**：待开始 ｜ **剩余动作**：迁移 + 实体字段（号取届时系统实际最大号+1，**不写死**）
 
-- **做什么**（D6+D8）：`helloai-start/.../db/migration/V{n}__cost_accounting.sql`（`n` = `db/migration/` 当时最大版本 +1，2026-12-14 时即 `V169` 起，落地时以实测为准），**同批两处 schema 并入一号**（对齐 V153「同批次并入当前未发布 V 号」铁律，与 token 列 V166 分属两批）：
+- **做什么**（D6+D8）：`helloai-start/.../db/migration/V{n}__cost_accounting.sql`（`n` = `db/migration/` 当时最大版本 +1，落地时以实测为准；2026-12-14 实测最大 `V168` ⇒ 下一号 `V169`，**不预留**），**同批两处 schema 并入一号**（对齐 V153「同批次并入当前未发布 V 号」铁律，与 token 列 V166 分属两批）：
   1. `llm_provider_model` 增 `input_price NUMERIC(14,6) NULL`、`output_price NUMERIC(14,6) NULL`（每百万 token 元，D6）；
   2. `agent_execution_record` 增 `model VARCHAR(128) NULL`、`provider VARCHAR(64) NULL`、`credential_id BIGINT NULL`、`cost NUMERIC(16,6) NULL`（D8）。
   - 全部 `NULL` 可回滚 DROP；历史行四列 NULL，不追溯。

@@ -29,7 +29,7 @@
 | `CredentialVaultService.getActivePlatformApiKey` 返回 `CredentialVault` 实体（**含 id**）；`getActivePlatformApiKeySecret` 的快照**丢 id** | `CredentialVaultService.java:33/48` | 采 credentialId 需走**实体路径**，不能走只读快照路径 |
 | `llm_provider_model` 无单价列；能力/上限列模型标准化在 `V166` 加 | `LlmProviderModel.java:23-55`；`design/HelloAI LLM Provider 模型标准化设计（2026-12-10）.md` §1.3 | D6 在本设计的迁移加 `input_price/output_price`；与 V166 解耦（见 §1.4 迁移批次口径） |
 | 模型名在执行事实源上**无字符串可用**；装配层有 `Agent` 实体 + 解析出的 `ChatModel` | `AgentContext.java:77`（`ChatModel chatModel`，非 name String）；`Agent.java:62`（`modelType` 为 `provider:model` 复合，如 `moonshot:kimi-k3`）；`AgentChatModelResolver.resolve:39-52`（provider 解析 + apiKey 解析后 buildChatModel） | 记模型名需在**装配层/close 层解析 `agent.modelType` 的 `:model` 段**或回落 `llm_provider_model.modelName`；执行层（`RuntimeTurnExecutor`）只有 `ctx`，模型名需穿进记账户 |
-| 最高迁移 V165；本批后续号 V166 起 | `helloai-start/.../db/migration/`（`V165__assistant_conversation_search_index.sql`） | 额度记账迁移号**取届时系统实际最大号+1**（原拟 `V168`：`V167` 归 `GT-14`、2026-12-13 定号；**2026-12-14 GT-14 复核占 `V167`+`V168` 连续号，`V168` 释放给额度记账的号作废，改用 `≥V169`，本设计不写死**；与模型标准化 token 列 V166 分属两批，见 §1.4） |
+| 最高迁移 V165；本批后续号 V166 起 | `helloai-start/.../db/migration/`（`V165__assistant_conversation_search_index.sql`） | 额度记账迁移号**取届时系统实际最大号+1**（原拟 `V168`：`V167` 归 `GT-14`、2026-12-13 定号；**2026-12-14 GT-14 复核占 `V167`+`V168` 连续号，`V168` 释放给额度记账的号作废；同日用户裁定「按实际号取、不预留」，原 `≥V169` 表述作废**；与模型标准化 token 列 V166 分属两批，见 §1.4） |
 | 「迁移号按变更批次分配、并入当前未发布 V 号、禁『改字段就开新号』」铁律 | `V153__execution_progress_and_attachment_scan.sql`（同批次两处 schema 并入一 V 的先例） | §1.4 明确本批合并口径，与 V153 对齐 |
 
 ### 0.3 约束与既定口径（D5~D8）
@@ -63,7 +63,7 @@
 
 ### 1.1 记账户载体：`agent_execution_record` 加四列（D5+D8）
 
-迁移 `V{n}`（`n` = 届时 `db/migration/` 最大号+1；原拟 `V168`，2026-12-14 让给 `GT-14` 收口，现取 `≥V169`）给 `agent_execution_record` 加四列（命名对齐「xxx_id / xxx_time」规范）：
+迁移 `V{n}`（`n` = 届时 `db/migration/` 最大号+1；原拟 `V168`，2026-12-14 让给 `GT-14` 收口；`≥V169` 的预留同日作废，取号一律按落地时实测）给 `agent_execution_record` 加四列（命名对齐「xxx_id / xxx_time」规范）：
 
 | 列 | 类型 | 说明 |
 |---|---|---|
@@ -98,7 +98,7 @@ cost = (inputTokens + cacheWriteTokens) / 1_000_000 × input_price
 ### 1.4 迁移批次口径（对齐铁律，与 V153 先例一致）
 
 - **模型标准化**（token 上限 `context_window_tokens/max_output_tokens`）→ **V166**（该功能自己的迁移，§`model 标准化设计` §1.3）。
-- **额度记账**（`input_price/output_price` + `agent_execution_record` 四列）→ **迁移号取届时系统实际最大号+1**（原拟 `V168`，2026-12-14 释放给 `GT-14` task_status 收口，改置 `≥V169`；落地时以 `db/migration/` 实测最大号为准），同批两处 schema **并入一个迁移**（对齐 `V153__...`「同批次并入当前未发布 V 号」前例），**不开两个号**。
+- **额度记账**（`input_price/output_price` + `agent_execution_record` 四列）→ **迁移号取届时系统实际最大号+1**（原拟 `V168`，2026-12-14 释放给 `GT-14` task_status 收口；`≥V169` 预留同日作废；落地时以 `db/migration/` 实测最大号为准），同批两处 schema **并入一个迁移**（对齐 `V153__...`「同批次并入当前未发布 V 号」前例），**不开两个号**。
 - 模型标准化/额度记账分属两批 ⇒ V166 与额度记账号两号；同批内不再拆号。这在每个迁移头注释写明批次归属。**`V167`+`V168` 归 `GT-14`**（`V167` = `project` / `workspace` / `workspace_lease` 三表；`V168` = task_status 收口，2026-12-14 复核改置）：Flyway `out-of-order` 默认 `false` 且本仓 `validate-on-migrate: false`，若先落更大号再补小号会被静默忽略——故额度记账号必须取当时最大号+1，绝不写死。
 
 ### 1.5 展示（复用 `G-026` 入口，形态另议）
