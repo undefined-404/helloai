@@ -1630,6 +1630,11 @@ UnexpectedRollbackException: Transaction rolled back because it has been marked 
 1. 调用点若在**同类内部**（`private` 方法），`@Transactional` **不生效**（Spring AOP 代理边界）
    ⇒ 抽成独立 Bean（范例：`SubmissionActivityRecorder`），**不要**用 self-injection。
 2. 该 Bean 的 Javadoc 必须写明「为何不直接改被调用服务的传播行为」（CODE_STYLE §2.3）。
+3. **已登记例外（`B4-2` / `B-3`，2026-12-15）：跨实例协调状态**——`GitTaskLockService` 的任务锁租约行
+   （`git_task_lock`）的 acquire / renew / release 使用 `REQUIRES_NEW`。锁行是跨实例协调状态而非业务数据：
+   外层事务未提交时其他实例必须立刻看见取得 / 续期 / 释放；若并入外层事务，同一连接上的行列锁会阻塞
+   他实例抢锁直到外层提交（自锁），且续期在另一连接命中 0 行会被误判为被抢占。除「旁路数据」与本条
+   同类协调状态外不得扩大适用范围。
 
 ***
 
@@ -2039,6 +2044,7 @@ ShedLock（除非属于明确豁免任务）
 ```text
 NotificationEventHub    # 站内消息 SSE 心跳（25s；连接表在进程内，按实例广播，跨副本重复执行无副作用）
 WorkbenchEventHub       # 工作台 SSE 心跳（25s；同上，先于 notification 存在，同类豁免）
+GitTaskLockService#renewHeldLocks   # 任务交付锁租约续期（60s；B4-2/B-3，heldTasks 为进程内集合，每实例只续自己持有的租约；ShedLock 单实例执行会让其他实例断租）
 ```
 
 除上列外新增 `@Scheduled` 必须进 `helloai-job` 并带 `@SchedulerLock`；如确需新豁免，在本清单登记理由。
