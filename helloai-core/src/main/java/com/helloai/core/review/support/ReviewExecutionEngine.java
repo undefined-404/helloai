@@ -9,6 +9,7 @@ import com.helloai.core.agent.domain.AgentResult;
 import com.helloai.core.agent.domain.AgentTask;
 import com.helloai.core.agent.port.AgentProfileSnapshot;
 import com.helloai.core.agent.port.MediaRef;
+import com.helloai.core.agent.runtime.git.DeliveryShaGate;
 import com.helloai.core.agent.runtime.git.GitDispatchPayload;
 import com.helloai.core.agent.service.ConversationService;
 import com.helloai.core.agent.service.PlatformAgentExecutionService;
@@ -154,6 +155,18 @@ public class ReviewExecutionEngine {
      * @return 结构化判定 + 静态校验 findings；LLM 调用失败/超时、或不可解析且即时重试仍失败时 verdict 为 null
      */
     public ExecutionOutcome execute(SubTaskView subTask, AgentProfileSnapshot reviewer, ReviewChannel channel) {
+        // B4-2：git 子任务无候选 / 候选验收未绑定同一候选 sha ⇒ fail-close，不进入审核判定
+        if (hasGitDispatch(subTask)) {
+            Map<String, Object> delivery = deliveryEvidence(subTask);
+            String candidateSha = valueOf(delivery == null ? null : delivery.get("candidateSha"));
+            String verifiedSha = valueOf(delivery == null ? null : delivery.get("verifiedSha"));
+            String acceptanceStatus = valueOf(delivery == null ? null : delivery.get("acceptanceStatus"));
+            if (!DeliveryShaGate.candidateReady(candidateSha, verifiedSha, acceptanceStatus)) {
+                log.warn("git 子任务缺少候选绑定（candidateSha={} verifiedSha={} acceptanceStatus={}），按 fail-close 不执行审核: subTaskId={}",
+                        candidateSha, verifiedSha, acceptanceStatus, subTask.id());
+                return ExecutionOutcome.empty();
+            }
+        }
         // `VU-2`：能力判定 → 证据装配（含媒体引用与说明，一次算完）→ 执行。
         // 判定必须用 reviewer 实际绑定的模型（`AgentProfileSnapshot.modelType`），
         // 而不是「核验场景该用什么模型」——两者在本项目会因 provider 回落而分叉（不变量 I-2）。
@@ -226,6 +239,7 @@ public class ReviewExecutionEngine {
     /** 证据视图（装配结果已就绪）：避免同一份证据在一条链上被装配两次（判据 32）。 */
     private ReviewEvidenceView buildEvidenceView(SubTaskView subTask,
                                                  ReviewEvidenceAssembler.EvidenceContent content) {
+        Map<String, Object> delivery = deliveryEvidence(subTask);
         return new ReviewEvidenceView(
                 reviewEvidenceAssembler.extractExecutionOutput(subTask),
                 reviewEvidenceAssembler.buildAttachmentList(subTask),
@@ -237,7 +251,47 @@ public class ReviewExecutionEngine {
                 content.mediaVisibility(),
                 // `GT-6`②：前端交付物「无测试基建」是**平台事实**，由平台推、不由模型猜
                 // （与 verificationSignal / selfReviewSignal 同一条路）
-                ReviewTestDimensionSignal.render(subTask));
+                ReviewTestDimensionSignal.render(subTask),
+                valueOf(delivery == null ? null : delivery.get("candidateSha")),
+                valueOf(delivery == null ? null : delivery.get("baseSha")),
+                valueOf(delivery == null ? null : delivery.get("candidateDiff")),
+                valueOf(delivery == null ? null : delivery.get("candidateWorkDir")));
+    }
+
+    private static boolean hasGitDispatch(SubTaskView subTask) {
+        if (subTask == null || subTask.context() == null) {
+            return false;
+        }
+        GitDispatchPayload payload = GitDispatchPayload.from(subTask.context().get(GitDispatchPayload.KEY));
+        return payload != null && payload.branchName() != null && !payload.branchName().isBlank();
+    }
+
+    private Map<String, Object> deliveryEvidence(SubTaskView subTask) {
+        if (subTask == null || subTask.taskId() == null || taskService == null) {
+            return null;
+        }
+        try {
+            TaskView task = taskService.getView(subTask.taskId());
+            if (task == null || task.context() == null) {
+                return null;
+            }
+            Object raw = task.context().get(TaskContextKeys.GIT_DELIVERY);
+            if (!(raw instanceof Map<?, ?> map)) {
+                return null;
+            }
+            Map<String, Object> copy = new HashMap<>();
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                copy.put(String.valueOf(entry.getKey()), entry.getValue());
+            }
+            return copy;
+        } catch (Exception e) {
+            log.debug("读取 task.context.gitDelivery 失败: taskId={}, err={}", subTask.taskId(), e.getMessage());
+            return null;
+        }
+    }
+
+    private static String valueOf(Object value) {
+        return value == null ? "" : String.valueOf(value);
     }
 
     private ExecutionOutcome execute(SubTaskView subTask, AgentProfileSnapshot reviewer,
@@ -595,6 +649,14 @@ public class ReviewExecutionEngine {
                 .replace("{{EXECUTION_OUTPUT}}", evidence.executionOutput())
                 .replace("{{CODE_COMMITS}}", renderCodeCommits(subTask))
                 .replace("{{EXECUTOR_WORK_DIR}}", renderExecutorWorkDir(subTask))
+                .replace("{{CANDIDATE_SHA}}", evidence.candidateSha().isBlank()
+                        ? "（无候选提交）" : evidence.candidateSha())
+                .replace("{{BASE_SHA}}", evidence.baseSha().isBlank()
+                        ? "（无基线）" : evidence.baseSha())
+                .replace("{{CANDIDATE_DIFF}}", evidence.candidateDiff().isBlank()
+                        ? "（无候选 diff）" : evidence.candidateDiff())
+                .replace("{{CANDIDATE_WORK_DIR}}", evidence.candidateWorkDir().isBlank()
+                        ? "（无候选工作目录）" : evidence.candidateWorkDir())
                 .replace("{{ATTACHMENT_LIST}}", evidence.attachmentList())
                 .replace("{{ATTACHMENT_CONTENT}}", evidence.attachmentContent())
                 .replace("{{MECHANICAL_CHECK}}", blankToPlaceholder(evidence.mechanicalCheck(),
@@ -622,9 +684,10 @@ public class ReviewExecutionEngine {
         GitDispatchPayload payload = GitDispatchPayload.from(subTask.context() == null
                 ? null : subTask.context().get(GitDispatchPayload.KEY));
         if (payload == null || payload.workDir() == null || payload.workDir().isBlank()) {
-            return "（本子任务未声明 gitDispatch.workDir；按 `/workspace/repo` 只读挂载核对）";
+            return "（本子任务未声明 gitDispatch.workDir；审核请以候选目录 {{CANDIDATE_WORK_DIR}} 为准）";
         }
-        return "`" + payload.workDir() + "`（执行者 clone；外部 agent 分支已取回到此目录）";
+        return "`" + payload.workDir() + "`（仅是执行者 clone，用于区分执行现场；审核与验收对象是候选目录 "
+                + "{{CANDIDATE_WORK_DIR}}，勿以执行者 clone 为准）";
     }
 
     /**

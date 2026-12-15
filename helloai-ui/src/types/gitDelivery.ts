@@ -150,6 +150,8 @@ export interface GitDeliveryActions {
   canApprove: boolean
   canReject: boolean
   canRerun: boolean
+  /** 任务已终态（DONE / CANCELLED）：面板只读，前端隐藏修改类按钮 */
+  taskTerminal: boolean
   /** 全部不可操作时的原因，直接展示给用户 */
   blockedReason: string | null
 }

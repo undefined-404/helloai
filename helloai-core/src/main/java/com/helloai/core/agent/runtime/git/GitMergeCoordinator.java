@@ -12,6 +12,7 @@ import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.lib.RepositoryState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -55,6 +56,8 @@ public class GitMergeCoordinator {
     private static final int FETCH_TIMEOUT_SECONDS = 30;
 
     private final GitProperties gitProperties;
+    /** B4-2 / B-3：DB 租约层；测试兼容构造可为 null（仅本机锁）。 */
+    private final GitTaskLockService taskLockService;
 
     /**
      * 每个任务一把锁（<b>进程内</b>，跨进程无效）。
@@ -62,12 +65,18 @@ public class GitMergeCoordinator {
      * <p><b>为什么按 taskId 而不是全局一把</b>：不同任务的合并互不影响，全局锁会把并行度压成 1。
      * <b>为什么不做成 {@code static}</b>：本 Bean 是单例，实例字段即等价于全局；
      * 写成 static 会让测试之间互相干扰（上一个用例的锁遗留）。
-     * 多实例部署时这层锁失效——届时需要分布式锁，属已知边界（与 `GT-8` 的 V1 假设一致）。</p>
+     * 多实例部署时由 {@link GitTaskLockService} 的 DB 租约补上（只在本机最外层持有锁时抢）。</p>
      */
     private final ConcurrentHashMap<Long, ReentrantLock> taskLocks = new ConcurrentHashMap<>();
 
     public GitMergeCoordinator(GitProperties gitProperties) {
+        this(gitProperties, null);
+    }
+
+    @Autowired
+    public GitMergeCoordinator(GitProperties gitProperties, GitTaskLockService taskLockService) {
         this.gitProperties = gitProperties;
+        this.taskLockService = taskLockService;
     }
 
     /** 合并结论。 */
@@ -208,10 +217,23 @@ public class GitMergeCoordinator {
     public <T> T withTaskLock(long taskId, java.util.function.Supplier<T> action) {
         ReentrantLock lock = taskLocks.computeIfAbsent(taskId, k -> new ReentrantLock());
         lock.lock();
+        boolean dbAcquired = false;
         try {
+            // 本地重入：只有最外层（holdCount==1）抢 DB 租约；内层复用同一把本机锁
+            if (taskLockService != null && lock.getHoldCount() == 1) {
+                taskLockService.acquireOrThrow(taskId);
+                dbAcquired = true;
+            }
             return action.get();
         } finally {
-            lock.unlock();
+            try {
+                // 仍只在最外层释放 DB 租约（先在本地 unlock 前判断 holdCount==1）
+                if (dbAcquired && lock.getHoldCount() == 1) {
+                    taskLockService.release(taskId);
+                }
+            } finally {
+                lock.unlock();
+            }
         }
     }
 

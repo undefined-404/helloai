@@ -4,6 +4,7 @@ import com.helloai.common.base.BizException;
 import com.helloai.common.constant.AgentRole;
 import com.helloai.common.constant.DeliveryState;
 import com.helloai.common.constant.TimelineEventCode;
+import com.helloai.core.shared.event.TaskDeliveryReadyForHumanEvent;
 import com.helloai.core.task.entity.Task;
 import com.helloai.core.task.mapper.TaskMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -16,6 +17,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 
 import java.util.List;
 import java.util.Map;
@@ -45,21 +47,26 @@ class DeliveryStateServiceTest {
     private TaskMapper taskMapper;
     @Mock
     private TaskTimelineService taskTimelineService;
+    @Mock
+    private ApplicationEventPublisher eventPublisher;
 
     private DeliveryStateService service;
 
     @BeforeEach
     void setUp() {
-        service = new DeliveryStateService(taskMapper, taskTimelineService);
+        service = new DeliveryStateService(taskMapper, taskTimelineService, eventPublisher);
     }
 
     static Stream<Arguments> legalTransitions() {
         return Stream.of(
                 Arguments.of(DeliveryState.NOT_REQUIRED, DeliveryState.PREPARING),
                 Arguments.of(DeliveryState.PREPARING, DeliveryState.EXECUTING),
-                Arguments.of(DeliveryState.EXECUTING, DeliveryState.REVIEWING),
-                Arguments.of(DeliveryState.REVIEWING, DeliveryState.INTEGRATING),
+                Arguments.of(DeliveryState.EXECUTING, DeliveryState.INTEGRATING),
                 Arguments.of(DeliveryState.INTEGRATING, DeliveryState.VERIFYING),
+                Arguments.of(DeliveryState.VERIFYING, DeliveryState.REVIEWING),
+                Arguments.of(DeliveryState.REVIEWING, DeliveryState.READY_FOR_HUMAN),
+                // 两条旧序兼容边（上线前在途）
+                Arguments.of(DeliveryState.REVIEWING, DeliveryState.INTEGRATING),
                 Arguments.of(DeliveryState.VERIFYING, DeliveryState.READY_FOR_HUMAN),
                 Arguments.of(DeliveryState.READY_FOR_HUMAN, DeliveryState.HUMAN_ACCEPTED),
                 Arguments.of(DeliveryState.READY_FOR_HUMAN, DeliveryState.REVIEWING),
@@ -144,9 +151,21 @@ class DeliveryStateServiceTest {
     }
 
     @Test
+    @DisplayName("B-1 新序：EXECUTING -> REVIEWING 已删除，拒绝且不落时间线")
+    void executingToReviewing_rejected() {
+        when(taskMapper.selectById(TASK_ID)).thenReturn(task(DeliveryState.EXECUTING));
+
+        assertThatThrownBy(() -> service.moveTo(TASK_ID, DeliveryState.REVIEWING, "old_order"))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("非法交付状态迁移");
+        verify(taskMapper, never()).updateDeliveryState(anyLong(), any());
+        verify(taskTimelineService, never()).recordEvent(anyLong(), any(), anyString(), any(), any(), any());
+    }
+
+    @Test
     @DisplayName("写库未命中（任务已删）：抛 400，不落时间线")
     void updateMiss_throwsWithoutTimeline() {
-        when(taskMapper.selectById(TASK_ID)).thenReturn(task(DeliveryState.EXECUTING));
+        when(taskMapper.selectById(TASK_ID)).thenReturn(task(DeliveryState.VERIFYING));
         when(taskMapper.updateDeliveryState(TASK_ID, DeliveryState.REVIEWING)).thenReturn(0);
 
         assertThatThrownBy(() -> service.moveTo(TASK_ID, DeliveryState.REVIEWING, "review"))
@@ -181,6 +200,31 @@ class DeliveryStateServiceTest {
 
         assertThat(moved).isTrue();
         verify(taskMapper).updateDeliveryState(TASK_ID, DeliveryState.PREPARING);
+    }
+
+    @Test
+    @DisplayName("迁移到 READY_FOR_HUMAN => 发布待签收事件（交给收尾判据重放）")
+    void moveToReadyForHuman_publishesEvent() {
+        when(taskMapper.selectById(TASK_ID)).thenReturn(task(DeliveryState.REVIEWING));
+        when(taskMapper.updateDeliveryState(TASK_ID, DeliveryState.READY_FOR_HUMAN)).thenReturn(1);
+
+        service.moveTo(TASK_ID, DeliveryState.READY_FOR_HUMAN, "git_published");
+
+        ArgumentCaptor<Object> event = ArgumentCaptor.forClass(Object.class);
+        verify(eventPublisher).publishEvent(event.capture());
+        assertThat(event.getValue()).isInstanceOf(TaskDeliveryReadyForHumanEvent.class);
+        assertThat(((TaskDeliveryReadyForHumanEvent) event.getValue()).getTaskId()).isEqualTo(TASK_ID);
+    }
+
+    @Test
+    @DisplayName("非 READY_FOR_HUMAN 迁移不发布待签收事件")
+    void otherTransition_doesNotPublishReadyEvent() {
+        when(taskMapper.selectById(TASK_ID)).thenReturn(task(DeliveryState.READY_FOR_HUMAN));
+        when(taskMapper.updateDeliveryState(TASK_ID, DeliveryState.HUMAN_ACCEPTED)).thenReturn(1);
+
+        service.moveTo(TASK_ID, DeliveryState.HUMAN_ACCEPTED, "HUMAN_ACCEPTED");
+
+        verify(eventPublisher, never()).publishEvent(any(Object.class));
     }
 
     @Test

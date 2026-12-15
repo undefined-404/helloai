@@ -36,6 +36,15 @@ public interface TaskWorkspaceQueueService {
     void onTaskTerminal(Long taskId);
 
     /**
+     * 交付待人工签收（全部子任务终态、{@code delivery_state = READY_FOR_HUMAN}）：交出执行权
+     * 并接续同 workspace 的排队任务。任务本身保持 {@code IN_PROGRESS} 等人工通过验收后才收尾。
+     *
+     * <p>与 {@link #onTaskTerminal(Long)} 同一释放实现，仅释放原因与时间线 reason 不同；
+     * 幂等（租约已不在册时只做接续尝试）。</p>
+     */
+    void onAwaitingHumanAcceptance(Long taskId);
+
+    /**
      * 人工强制释放（`D2` 唯一让位口）：{@code release_reason} 必填。
      *
      * @param reason 释放原因（空白即拒绝）

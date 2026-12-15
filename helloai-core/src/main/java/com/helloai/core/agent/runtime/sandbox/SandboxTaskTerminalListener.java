@@ -1,5 +1,6 @@
 package com.helloai.core.agent.runtime.sandbox;
 
+import com.helloai.core.shared.event.TaskAwaitingHumanAcceptanceEvent;
 import com.helloai.core.shared.event.TaskTerminalStateEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -57,6 +58,24 @@ public class SandboxTaskTerminalListener {
         } catch (Exception e) {
             log.warn("任务终态回收复用沙箱失败（不阻断，空闲 TTL 兜底）: taskId={}, trigger={}, cause={}",
                     event.getTaskId(), event.getTrigger(), e.getMessage());
+        }
+    }
+
+    /**
+     * 已交付待人工签收 ⇒ 全部子任务已终态，回收该任务复用沙箱（幂等，与终态回收同一按任务释放实现）。
+     */
+    @Async("appEventExecutor")
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    public void onAwaitingHumanAcceptance(TaskAwaitingHumanAcceptanceEvent event) {
+        if (event == null || event.getTaskId() == null) {
+            return;
+        }
+        try {
+            sandboxExecutionService.releaseByTask(event.getTaskId());
+            log.info("交付待签收回收复用沙箱: taskId={}", event.getTaskId());
+        } catch (Exception e) {
+            log.warn("交付待签收回收复用沙箱失败（不阻断，空闲 TTL 兜底）: taskId={}, cause={}",
+                    event.getTaskId(), e.getMessage());
         }
     }
 }

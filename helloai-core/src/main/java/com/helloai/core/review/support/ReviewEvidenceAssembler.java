@@ -252,7 +252,9 @@ public class ReviewEvidenceAssembler {
                 // `VU-2` 之前冻结的历史快照无此键 ⇒ text(null) = ""，复判 prompt 与旧行为一致
                 text(frozen.get("mediaVisibility")),
                 // `GT-6`② 之前冻结的历史快照同样无此键 ⇒ 空串，复判按「无该事实段」处理
-                text(frozen.get("testDimensionSignal")));
+                text(frozen.get("testDimensionSignal")),
+                text(frozen.get("candidateSha")), text(frozen.get("baseSha")),
+                text(frozen.get("candidateDiff")), text(frozen.get("candidateWorkDir")));
     }
 
     private Map<String, Object> freezeEvidence(SubTaskView subTask, ReviewEvidenceView evidence) {
@@ -281,6 +283,10 @@ public class ReviewEvidenceAssembler {
         // `GT-6`②：测试维度事实随证据冻结——同 `mediaVisibility` 的理由，
         // 复判重放的是「原判看到的措辞」；现算会因交付物文本被改写而说法不一
         frozen.put("testDimensionSignal", evidence.testDimensionSignal());
+        frozen.put("candidateSha", evidence.candidateSha());
+        frozen.put("baseSha", evidence.baseSha());
+        frozen.put("candidateDiff", evidence.candidateDiff());
+        frozen.put("candidateWorkDir", evidence.candidateWorkDir());
         frozen.put("chars", chars);
         return frozen;
     }

@@ -12,6 +12,8 @@ import com.helloai.core.agent.quality.QualityProfileUpdater;
 import com.helloai.core.agent.service.AgentService;
 import com.helloai.core.agent.service.ExecutionCommandService;
 import com.helloai.core.agent.runtime.git.GitBoundarySyncService;
+import com.helloai.core.agent.runtime.git.GitMergeCoordinator;
+import com.helloai.core.agent.runtime.git.GitTaskLockService;
 import com.helloai.core.task.port.SubTaskView;
 import com.helloai.core.task.service.DeliveryStateService;
 import com.helloai.core.task.service.SubTaskService;
@@ -24,6 +26,7 @@ import com.helloai.core.review.dto.RecheckStats;
 import com.helloai.core.review.dto.ReviewerLeniency;
 import com.helloai.core.review.dto.ReworkRoundPoint;
 import com.helloai.core.review.mapper.ReviewRecordMapper;
+import com.helloai.core.review.entity.ReviewRecord;
 import com.helloai.core.review.mapper.ReviewRecheckLogMapper;
 import com.helloai.core.review.service.impl.ReviewServiceImpl;
 import org.junit.jupiter.api.BeforeEach;
@@ -33,12 +36,17 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.SimpleTransactionStatus;
+import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -46,6 +54,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -107,6 +116,10 @@ class ReviewServiceTest {
     private TaskService taskService;
     @Mock
     private DeliveryStateService deliveryStateService;
+    @Mock
+    private GitMergeCoordinator mergeCoordinator;
+    @Mock
+    private PlatformTransactionManager transactionManager;
 
     private ReviewService reviewService;
 
@@ -115,7 +128,19 @@ class ReviewServiceTest {
         reviewService = new ReviewServiceImpl(subTaskService, rewardService, agentService,
                 executionCommandService, taskTimelineService, agentEventRecorder,
                 qualityProfileUpdater, reviewRecheckLogMapper, gitBoundarySyncService,
-                taskService, deliveryStateService);
+                taskService, deliveryStateService, mergeCoordinator, transactionManager);
+        // 单测不启 Spring：直接注入直通事务模板（生产由 @PostConstruct 用事务管理器构建）
+        ReflectionTestUtils.setField(reviewService, "createReviewTx", new TransactionTemplate() {
+            @Override
+            public <T> T execute(TransactionCallback<T> action) {
+                return action.doInTransaction(new SimpleTransactionStatus());
+            }
+        });
+        // 任务锁默认直通执行（锁语义在 GitTaskLockServiceTest / GitBoundarySyncServiceTest 测）
+        lenient().when(mergeCoordinator.withTaskLock(anyLong(), any())).thenAnswer(inv -> {
+            Supplier<?> action = inv.getArgument(1);
+            return action.get();
+        });
         // 默认「非 git 任务」：边界收口什么都不做（真实链路上 task 没声明仓库时就是这个形态）
         lenient().when(gitBoundarySyncService.onSubTaskApproved(any()))
                 .thenReturn(new GitBoundarySyncService.Result(
@@ -194,6 +219,8 @@ class ReviewServiceTest {
 
         reviewService.createReview(SUB_TASK_ID, REVIEWER_ID, ReviewResult.APPROVED,
                 4, null, "通过", null);
+        // B4-2/S2：git 收口在审核事务提交后由非事务入口执行
+        reviewService.finalizeApprovedManualReview(SUB_TASK_ID);
 
         // 「没东西可交付」不是失败：写 BLOCKED 是吸收态，只能改库恢复
         verify(deliveryStateService, never()).moveIfRequired(anyLong(), any(), anyString());
@@ -209,9 +236,284 @@ class ReviewServiceTest {
 
         reviewService.createReview(SUB_TASK_ID, REVIEWER_ID, ReviewResult.APPROVED,
                 4, null, "通过", null);
+        reviewService.finalizeApprovedManualReview(SUB_TASK_ID);
 
         verify(deliveryStateService).moveIfRequired(TASK_ID, DeliveryState.DELIVERY_BLOCKED,
                 "MERGE_FAILED");
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    //  B4-2：人工审核路径同样走候选集成（不得无候选直接通过 / 发布）
+    // ══════════════════════════════════════════════════════════════
+
+    private SubTaskView gitReviewSubTask() {
+        Map<String, Object> ctx = new HashMap<>();
+        ctx.put("gitDispatch", Map.of(
+                "repoUrl", "https://gitee.com/acme/repo.git",
+                "baseSha", "base-sha",
+                "branchName", "helloai/t10-s1-a1",
+                "startFrom", "fresh"));
+        return reviewSubTask(0, ctx);
+    }
+
+    @Test
+    @DisplayName("★B4-2/S2: 人工通过前由非事务入口补候选集成 + 验收；通过后才进事务 complete + promote")
+    void manualApproveGitTaskPreparesCandidateBeforeApproving() {
+        when(subTaskService.getView(SUB_TASK_ID)).thenReturn(gitReviewSubTask());
+        when(gitBoundarySyncService.hasPreparedCandidate(SUB_TASK_ID)).thenReturn(false, true);
+        when(gitBoundarySyncService.prepareAndVerifyForReview(SUB_TASK_ID))
+                .thenReturn(new GitBoundarySyncService.Result(
+                        GitBoundarySyncService.Outcome.CANDIDATE_READY, "候选已就绪", "cand-sha", false));
+
+        reviewService.prepareCandidateForManualApproval(SUB_TASK_ID);
+        reviewService.createReview(SUB_TASK_ID, REVIEWER_ID, ReviewResult.APPROVED,
+                4, null, "人工通过", null);
+        // S2 残留：审核事务内不得触发 git 收口；事务提交后才由非事务入口执行
+        verify(gitBoundarySyncService, never()).onSubTaskApproved(SUB_TASK_ID);
+        reviewService.finalizeApprovedManualReview(SUB_TASK_ID);
+
+        verify(gitBoundarySyncService).prepareAndVerifyForReview(SUB_TASK_ID);
+        verify(gitBoundarySyncService).recordReviewedSha(TASK_ID, SUB_TASK_ID, "cand-sha");
+        verify(subTaskService).complete(SUB_TASK_ID);
+        verify(gitBoundarySyncService).onSubTaskApproved(SUB_TASK_ID);
+    }
+
+    @Test
+    @DisplayName("★S2: 非事务候选准备与通过后收口方法均不带 @Transactional")
+    void manualCandidatePrepareIsNonTransactional() throws Exception {
+        assertThat(ReviewServiceImpl.class
+                .getMethod("prepareCandidateForManualApproval", Long.class)
+                .getAnnotation(org.springframework.transaction.annotation.Transactional.class))
+                .isNull();
+        assertThat(ReviewServiceImpl.class
+                .getMethod("finalizeApprovedManualReview", Long.class)
+                .getAnnotation(org.springframework.transaction.annotation.Transactional.class))
+                .isNull();
+        assertThat(ReviewServiceImpl.class
+                .getMethod("validateManualReviewRequest", Long.class, ReviewResult.class,
+                        int.class, String.class)
+                .getAnnotation(org.springframework.transaction.annotation.Transactional.class))
+                .isNull();
+    }
+
+    @Test
+    @DisplayName("★S2 残留: createReview(APPROVED) 内不调用 onSubTaskApproved，仅 finalize 触发收口")
+    void createReviewApprovedDoesNotFinalizeGitInTransaction() {
+        when(subTaskService.getView(SUB_TASK_ID)).thenReturn(reviewSubTask(0, Map.of()));
+
+        reviewService.createReview(SUB_TASK_ID, REVIEWER_ID, ReviewResult.APPROVED,
+                4, null, "通过", null);
+
+        verify(gitBoundarySyncService, never()).onSubTaskApproved(anyLong());
+        verify(deliveryStateService, never()).moveIfRequired(anyLong(), any(), anyString());
+
+        reviewService.finalizeApprovedManualReview(SUB_TASK_ID);
+
+        verify(gitBoundarySyncService).onSubTaskApproved(SUB_TASK_ID);
+    }
+
+    @Test
+    @DisplayName("★S3/D4: 人工通过时候选准备返回 NOTHING_TO_SYNC ⇒ 拒绝但不写 DELIVERY_BLOCKED")
+    void manualApproveNothingToSyncDoesNotBlockDelivery() {
+        when(subTaskService.getView(SUB_TASK_ID)).thenReturn(gitReviewSubTask());
+        when(gitBoundarySyncService.hasPreparedCandidate(SUB_TASK_ID)).thenReturn(false);
+        when(gitBoundarySyncService.prepareAndVerifyForReview(SUB_TASK_ID))
+                .thenReturn(new GitBoundarySyncService.Result(
+                        GitBoundarySyncService.Outcome.NOTHING_TO_SYNC, "执行方未提交任何内容", null, false));
+
+        assertThatThrownBy(() -> reviewService.prepareCandidateForManualApproval(SUB_TASK_ID))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("NOTHING_TO_SYNC");
+
+        verify(deliveryStateService, never()).moveIfRequired(anyLong(), any(), anyString());
+        verify(gitBoundarySyncService, never()).recordReviewedSha(anyLong(), anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("★残留②: 廉价校验先于候选准备——非法评分/非 REVIEW 状态直接拒绝且不触发候选准备")
+    void validateManualReviewRequestRejectsInvalidWithoutSideEffects() {
+        assertThatThrownBy(() -> reviewService.validateManualReviewRequest(
+                SUB_TASK_ID, ReviewResult.APPROVED, 9, null))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("评分必须 1-5");
+
+        when(subTaskService.getView(SUB_TASK_ID))
+                .thenReturn(new SubTaskView(SUB_TASK_ID, TASK_ID, SubTaskStatus.DONE,
+                        EXECUTOR_ID, 0, null, null, null, null, null, Map.of(), List.of()));
+        assertThatThrownBy(() -> reviewService.validateManualReviewRequest(
+                SUB_TASK_ID, ReviewResult.APPROVED, 4, null))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("REVIEW/DEAD_LETTER");
+
+        verify(gitBoundarySyncService, never()).prepareAndVerifyForReview(anyLong());
+        verify(gitBoundarySyncService, never()).recordReviewedSha(anyLong(), anyLong(), any());
+        verify(deliveryStateService, never()).moveIfRequired(anyLong(), any(), anyString());
+    }
+
+    @Test
+    @DisplayName("★B4-2/S2: 候选验收未通过 ⇒ 非事务准备入口抛 BizException 且不写审查记录")
+    void manualApproveGitTaskBlocksWhenCandidateNotReady() {
+        when(subTaskService.getView(SUB_TASK_ID)).thenReturn(gitReviewSubTask());
+        when(gitBoundarySyncService.hasPreparedCandidate(SUB_TASK_ID)).thenReturn(false);
+        when(gitBoundarySyncService.prepareAndVerifyForReview(SUB_TASK_ID))
+                .thenReturn(new GitBoundarySyncService.Result(
+                        GitBoundarySyncService.Outcome.ACCEPTANCE_FAILED, "验收命令退出码 1", null, false));
+
+        assertThatThrownBy(() -> reviewService.prepareCandidateForManualApproval(SUB_TASK_ID))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("候选集成或候选验收未通过")
+                .hasMessageContaining("ACCEPTANCE_FAILED");
+
+        verify(deliveryStateService).moveIfRequired(TASK_ID, DeliveryState.DELIVERY_BLOCKED,
+                "CANDIDATE_NOT_READY");
+        verify(gitBoundarySyncService, never()).recordReviewedSha(anyLong(), anyLong(), any());
+        verify(subTaskService, never()).complete(anyLong());
+        verify(gitBoundarySyncService, never()).onSubTaskApproved(anyLong());
+        verify(reviewRecordMapper, never()).insert(any(com.helloai.core.review.entity.ReviewRecord.class));
+    }
+
+    @Test
+    @DisplayName("★S2: 事务内只读防御：未先走非事务候选准备就 createReview(APPROVED) ⇒ 拒绝且不落记录")
+    void manualApproveWithoutPreparedCandidateFailsClosed() {
+        when(subTaskService.getView(SUB_TASK_ID)).thenReturn(gitReviewSubTask());
+        when(gitBoundarySyncService.hasPreparedCandidate(SUB_TASK_ID)).thenReturn(false);
+
+        assertThatThrownBy(() -> reviewService.createReview(SUB_TASK_ID, REVIEWER_ID,
+                ReviewResult.APPROVED, 4, null, "人工通过", null))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("候选集成尚未就绪");
+
+        verify(gitBoundarySyncService, never()).prepareAndVerifyForReview(anyLong());
+        verify(gitBoundarySyncService, never()).onSubTaskApproved(anyLong());
+        verify(subTaskService, never()).complete(anyLong());
+        verify(reviewRecordMapper, never()).insert(any(com.helloai.core.review.entity.ReviewRecord.class));
+        verify(deliveryStateService, never()).moveIfRequired(anyLong(), any(), anyString());
+    }
+
+    @Test
+    @DisplayName("★S4: 人工通过时已有就绪候选 ⇒ 不回补候选，仅补记 reviewedSha 后 complete + promote")
+    void manualApproveSkipsPrepareWhenCandidateAlreadyPrepared() {
+        when(subTaskService.getView(SUB_TASK_ID)).thenReturn(gitReviewSubTask());
+        when(gitBoundarySyncService.hasPreparedCandidate(SUB_TASK_ID)).thenReturn(true);
+        when(gitBoundarySyncService.candidateSnapshot(TASK_ID))
+                .thenReturn(new GitBoundarySyncService.CandidateSnapshot(
+                        String.valueOf(SUB_TASK_ID), "base-sha", "cand-sha", "cand-sha",
+                        null, null, "helloai/t10-s1-a1", "/workspace/integration/repo",
+                        "diff", "PASSED", null));
+
+        reviewService.prepareCandidateForManualApproval(SUB_TASK_ID);
+        reviewService.createReview(SUB_TASK_ID, REVIEWER_ID, ReviewResult.APPROVED,
+                4, null, "人工通过", null);
+        verify(gitBoundarySyncService, never()).onSubTaskApproved(SUB_TASK_ID);
+        reviewService.finalizeApprovedManualReview(SUB_TASK_ID);
+
+        verify(gitBoundarySyncService, never()).prepareAndVerifyForReview(anyLong());
+        verify(gitBoundarySyncService).recordReviewedSha(TASK_ID, SUB_TASK_ID, "cand-sha");
+        verify(subTaskService).complete(SUB_TASK_ID);
+        verify(gitBoundarySyncService).onSubTaskApproved(SUB_TASK_ID);
+    }
+
+    @Test
+    @DisplayName("★B4-2 并发闭环: approveManualReview 在任务锁内串行完成 校验→候选准备→提交→git 收口")
+    void approveManualReviewRunsWholeChainUnderTaskLock() {
+        when(subTaskService.getView(SUB_TASK_ID)).thenReturn(gitReviewSubTask());
+        when(gitBoundarySyncService.hasPreparedCandidate(SUB_TASK_ID)).thenReturn(false, true);
+        when(gitBoundarySyncService.prepareAndVerifyForReview(SUB_TASK_ID))
+                .thenReturn(new GitBoundarySyncService.Result(
+                        GitBoundarySyncService.Outcome.CANDIDATE_READY, "候选已就绪", "cand-sha", false));
+
+        ReviewRecord record = reviewService.approveManualReview(SUB_TASK_ID, REVIEWER_ID,
+                4, null, "人工通过", null);
+
+        assertThat(record).isNotNull();
+        verify(mergeCoordinator).withTaskLock(eq(TASK_ID), any());
+        verify(gitBoundarySyncService).prepareAndVerifyForReview(SUB_TASK_ID);
+        verify(gitBoundarySyncService).recordReviewedSha(TASK_ID, SUB_TASK_ID, "cand-sha");
+        verify(subTaskService).complete(SUB_TASK_ID);
+        verify(gitBoundarySyncService).onSubTaskApproved(SUB_TASK_ID);
+    }
+
+    @Test
+    @DisplayName("★B4-2 并发闭环: 拿锁后复查——后到者看到子任务已 DONE 直接拒绝，零副作用")
+    void approveManualReviewRejectsLateComerAfterLock() {
+        when(subTaskService.getView(SUB_TASK_ID))
+                .thenReturn(gitReviewSubTask())
+                .thenReturn(new SubTaskView(SUB_TASK_ID, TASK_ID, SubTaskStatus.DONE,
+                        EXECUTOR_ID, 0, null, null, null, null, null, Map.of(), List.of()));
+
+        assertThatThrownBy(() -> reviewService.approveManualReview(SUB_TASK_ID, REVIEWER_ID,
+                4, null, "人工通过", null))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("REVIEW/DEAD_LETTER");
+
+        verify(mergeCoordinator).withTaskLock(eq(TASK_ID), any());
+        verify(gitBoundarySyncService, never()).prepareAndVerifyForReview(anyLong());
+        verify(gitBoundarySyncService, never()).recordReviewedSha(anyLong(), anyLong(), any());
+        verify(subTaskService, never()).complete(anyLong());
+        verify(gitBoundarySyncService, never()).onSubTaskApproved(anyLong());
+        verify(reviewRecordMapper, never()).insert(any(com.helloai.core.review.entity.ReviewRecord.class));
+    }
+
+    @Test
+    @DisplayName("★B4-2 并发闭环: 审核落库事务提交之后才执行 git 收口（不把 onSubTaskApproved 塞进事务）")
+    void approveManualReviewFinalizesGitAfterCreateReviewTransaction() {
+        List<String> order = new ArrayList<>();
+        ReflectionTestUtils.setField(reviewService, "createReviewTx", new TransactionTemplate() {
+            @Override
+            public <T> T execute(TransactionCallback<T> action) {
+                order.add("createReviewTx");
+                return action.doInTransaction(new SimpleTransactionStatus());
+            }
+        });
+        when(subTaskService.getView(SUB_TASK_ID)).thenReturn(gitReviewSubTask());
+        when(gitBoundarySyncService.hasPreparedCandidate(SUB_TASK_ID)).thenReturn(true);
+        when(gitBoundarySyncService.candidateSnapshot(TASK_ID))
+                .thenReturn(new GitBoundarySyncService.CandidateSnapshot(
+                        String.valueOf(SUB_TASK_ID), "base-sha", "cand-sha", "cand-sha",
+                        null, null, "helloai/t10-s1-a1", "/workspace/integration/repo",
+                        "diff", "PASSED", null));
+        when(gitBoundarySyncService.onSubTaskApproved(SUB_TASK_ID)).thenAnswer(inv -> {
+            order.add("onSubTaskApproved");
+            return new GitBoundarySyncService.Result(
+                    GitBoundarySyncService.Outcome.NOT_GIT_TASK, "测试默认：非 git 任务", null, false);
+        });
+
+        reviewService.approveManualReview(SUB_TASK_ID, REVIEWER_ID, 4, null, "人工通过", null);
+
+        assertThat(order).containsExactly("createReviewTx", "onSubTaskApproved");
+        verify(gitBoundarySyncService, never()).prepareAndVerifyForReview(anyLong());
+        verify(subTaskService).complete(SUB_TASK_ID);
+    }
+
+    @Test
+    @DisplayName("★B4-2 并发闭环: 任务锁超时 fail-close → BizException(TASK_LOCK_TIMEOUT)，不准备不落库不发布")
+    void approveManualReviewLockTimeoutFailsClosed() {
+        when(subTaskService.getView(SUB_TASK_ID)).thenReturn(gitReviewSubTask());
+        doThrow(new GitTaskLockService.TaskLockTimeoutException(TASK_ID, "wait timeout"))
+                .when(mergeCoordinator).withTaskLock(anyLong(), any());
+
+        assertThatThrownBy(() -> reviewService.approveManualReview(SUB_TASK_ID, REVIEWER_ID,
+                4, null, "人工通过", null))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining(GitTaskLockService.REASON_TASK_LOCK_TIMEOUT);
+
+        verify(gitBoundarySyncService, never()).prepareAndVerifyForReview(anyLong());
+        verify(subTaskService, never()).complete(anyLong());
+        verify(gitBoundarySyncService, never()).onSubTaskApproved(anyLong());
+        verify(reviewRecordMapper, never()).insert(any(com.helloai.core.review.entity.ReviewRecord.class));
+    }
+
+    @Test
+    @DisplayName("B4-2: 人工驳回 git 子任务 ⇒ 清理候选集成目录")
+    void manualRejectCleansCandidate() {
+        when(subTaskService.getView(SUB_TASK_ID)).thenReturn(gitReviewSubTask());
+
+        reviewService.createReview(SUB_TASK_ID, REVIEWER_ID, ReviewResult.REJECTED,
+                1, "产出不达标", "人工驳回", null);
+
+        verify(gitBoundarySyncService).cleanupCandidate(SUB_TASK_ID);
+        verify(subTaskService).reworkFresh(SUB_TASK_ID, null);
+        verify(gitBoundarySyncService, never()).prepareAndVerifyForReview(anyLong());
     }
 
     @Test

@@ -6,6 +6,7 @@ import com.helloai.common.constant.AgentAccessType;
 import com.helloai.common.constant.AgentRole;
 import com.helloai.common.constant.AgentStatus;
 import com.helloai.common.constant.SubTaskStatus;
+import com.helloai.common.constant.TaskContextKeys;
 import com.helloai.common.constant.TimelineEventCode;
 import com.helloai.core.agent.domain.AgentResult;
 import com.helloai.core.agent.domain.AgentTask;
@@ -17,6 +18,7 @@ import com.helloai.core.review.service.SubTaskReviewService;
 import com.helloai.core.task.entity.TaskTimeline;
 import com.helloai.core.task.port.ConstraintRefView;
 import com.helloai.core.task.port.SubTaskView;
+import com.helloai.core.task.port.TaskView;
 import com.helloai.core.task.service.SubTaskService;
 import com.helloai.core.task.service.TaskService;
 import com.helloai.core.task.service.TaskTimelineService;
@@ -784,6 +786,122 @@ class ReviewExecutionEngineTest {
                 subTask(), reviewer(), ReviewChannel.SINGLE, frozen);
 
         verify(evidenceMaterializer, never()).materialize(anyLong(), anyLong());
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    //  B4-2：审核对象绑定候选（candidateSha / base..candidate diff / 候选目录）
+    // ══════════════════════════════════════════════════════════════
+
+    private SubTaskView gitSubTask() {
+        Map<String, Object> ctx = Map.of("gitDispatch", Map.of(
+                "repoUrl", "https://gitee.com/acme/repo.git",
+                "baseSha", "base-0001",
+                "branchName", "helloai/t100-s200-a1",
+                "startFrom", "fresh",
+                "workDir", "/workspace/exec/s200/repo"));
+        return new SubTaskView(SUB_TASK_ID, TASK_ID, SubTaskStatus.REVIEW, null, 0,
+                "改代码", "实现接口", "代码", ACCEPTANCE, null, ctx, List.of());
+    }
+
+    private void stubTaskDelivery(Map<String, Object> delivery) {
+        when(taskService.getView(TASK_ID)).thenReturn(new TaskView(
+                TASK_ID, "t", "d", null, null, null, null, null,
+                null, null, null, Map.of(TaskContextKeys.GIT_DELIVERY, delivery),
+                null, null, null, null, null, null));
+    }
+
+    @Test
+    @DisplayName("★B4-2: git 子任务候选绑定注入核验 Prompt（候选 sha / 基线 / diff / 候选目录）")
+    void shouldInjectCandidateBindingIntoReviewPrompt() {
+        stubTaskDelivery(Map.of(
+                "candidateSha", "cand1234567890",
+                "verifiedSha", "cand1234567890",
+                "baseSha", "base9876543210",
+                "candidateDiff", "diff --git a/Foo.java b/Foo.java\n+int x = 1;",
+                "candidateWorkDir", "/workspace/integration/repo"));
+        when(platformAgentExecutionService.executeSync(anyLong(), any())).thenReturn(
+                AgentResult.success(
+                        "{\"pass\": true, \"score\": 4, \"analysis\": \"逐条对照已完成\"}",
+                        "STOP", "executor", 10));
+
+        ReviewExecutionEngine.ExecutionOutcome outcome =
+                newEngine(quietProperties()).execute(gitSubTask(), reviewer());
+
+        assertThat(outcome.verdict()).isNotNull();
+        assertThat(outcome.verdict().getPass()).isTrue();
+        String prompt = capturedPrompt();
+        assertThat(prompt)
+                .contains("cand1234567890")
+                .contains("base9876543210")
+                .contains("+int x = 1;")
+                .contains("/workspace/integration/repo")
+                .doesNotContain("{{CANDIDATE_SHA}}")
+                .doesNotContain("{{BASE_SHA}}")
+                .doesNotContain("{{CANDIDATE_DIFF}}")
+                .doesNotContain("{{CANDIDATE_WORK_DIR}}");
+    }
+
+    @Test
+    @DisplayName("★B4-2 fail-close: git 子任务无候选（无 gitDelivery）⇒ 不调用 LLM、返回空 outcome")
+    void shouldFailCloseGitTaskWithoutCandidate() {
+        ReviewExecutionEngine.ExecutionOutcome outcome =
+                newEngine(quietProperties()).execute(gitSubTask(), reviewer());
+
+        assertThat(outcome.verdict()).isNull();
+        assertThat(outcome.inconclusive()).isFalse();
+        verify(platformAgentExecutionService, never()).executeSync(anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("★B4-2 fail-close: candidateSha 与 verifiedSha 不一致 ⇒ 不进入审核判定")
+    void shouldFailCloseWhenCandidateShaDiffersFromVerifiedSha() {
+        stubTaskDelivery(Map.of(
+                "candidateSha", "cand-a",
+                "verifiedSha", "cand-b",
+                "baseSha", "base-0001",
+                "candidateWorkDir", "/workspace/integration/repo"));
+
+        ReviewExecutionEngine.ExecutionOutcome outcome =
+                newEngine(quietProperties()).execute(gitSubTask(), reviewer());
+
+        assertThat(outcome.verdict()).isNull();
+        verify(platformAgentExecutionService, never()).executeSync(anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("★B4-2 fail-close: verifiedSha 缺失（仅有 candidateSha）⇒ 不进入审核判定")
+    void shouldFailCloseWhenVerifiedShaMissing() {
+        stubTaskDelivery(Map.of(
+                "candidateSha", "cand-a",
+                "baseSha", "base-0001",
+                "candidateWorkDir", "/workspace/integration/repo"));
+
+        ReviewExecutionEngine.ExecutionOutcome outcome =
+                newEngine(quietProperties()).execute(gitSubTask(), reviewer());
+
+        assertThat(outcome.verdict()).isNull();
+        verify(platformAgentExecutionService, never()).executeSync(anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("★S1: 文档档 acceptanceStatus=NOT_APPLICABLE 且 verifiedSha 缺失（仅 candidateSha）⇒ 正常进入审核")
+    void shouldAllowDocKindCandidateWithoutVerifiedSha() {
+        stubTaskDelivery(Map.of(
+                "candidateSha", "cand-a",
+                "acceptanceStatus", "NOT_APPLICABLE",
+                "baseSha", "base-0001",
+                "candidateWorkDir", "/workspace/integration/repo"));
+        when(platformAgentExecutionService.executeSync(anyLong(), any()))
+                .thenReturn(AgentResult.success(
+                        "{\"pass\": true, \"score\": 4, \"analysis\": \"逐条对照已完成\"}",
+                        "STOP", "executor", 10));
+
+        ReviewExecutionEngine.ExecutionOutcome outcome =
+                newEngine(quietProperties()).execute(gitSubTask(), reviewer());
+
+        assertThat(outcome.verdict()).isNotNull();
+        assertThat(outcome.verdict().getPass()).isTrue();
+        verify(platformAgentExecutionService, times(1)).executeSync(anyLong(), any());
     }
 
     private String capturedPrompt() {

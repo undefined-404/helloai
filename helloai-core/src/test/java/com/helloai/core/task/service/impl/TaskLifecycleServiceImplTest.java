@@ -2,11 +2,13 @@ package com.helloai.core.task.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.helloai.common.config.AgentDispatchProperties;
+import com.helloai.common.constant.DeliveryState;
 import com.helloai.common.constant.ManualInterventionReasons;
 import com.helloai.common.constant.SubTaskStatus;
 import com.helloai.common.constant.TaskStatus;
 import com.helloai.common.constant.TimelineEventCode;
 import com.helloai.core.shared.event.TaskAutoCompletedEvent;
+import com.helloai.core.shared.event.TaskAwaitingHumanAcceptanceEvent;
 import com.helloai.core.shared.event.TaskTerminalStateEvent;
 import com.helloai.core.task.entity.SubTask;
 import com.helloai.core.task.entity.Task;
@@ -33,6 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -184,6 +187,55 @@ class TaskLifecycleServiceImplTest {
 
         assertThat(service.tryCloseTask(9L)).isFalse();
         verify(applicationEventPublisher, never()).publishEvent(any());
+    }
+
+    @Test
+    @DisplayName("READY_FOR_HUMAN（已交付待签收）⇒ 不收尾 DONE，只交出执行资源（发布待签收事件）")
+    void shouldNotCloseWhenDeliveryAwaitingHumanAcceptance() {
+        Task row = task(9L, TaskStatus.IN_PROGRESS);
+        row.setDeliveryState(DeliveryState.READY_FOR_HUMAN);
+        when(taskMapper.selectById(9L)).thenReturn(row);
+        when(subTaskService.list(any(Wrapper.class))).thenReturn(List.of(
+                subTask(1L, 9L, SubTaskStatus.DONE)));
+
+        assertThat(service.tryCloseTask(9L)).isFalse();
+
+        verify(applicationEventPublisher).publishEvent(any(TaskAwaitingHumanAcceptanceEvent.class));
+        verify(applicationEventPublisher, never()).publishEvent(any(TaskAutoCompletedEvent.class));
+        verify(taskMapper, never()).update(any(), any(Wrapper.class));
+        verify(taskTimelineService, never()).recordEvent(anyLong(), any(), anyString(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("交付已人工签收（HUMAN_ACCEPTED）⇒ 正常收尾 DONE")
+    void shouldCloseWhenDeliveryHumanAccepted() {
+        Task row = task(9L, TaskStatus.IN_PROGRESS);
+        row.setDeliveryState(DeliveryState.HUMAN_ACCEPTED);
+        when(taskMapper.selectById(9L)).thenReturn(row);
+        when(subTaskService.list(any(Wrapper.class))).thenReturn(List.of(
+                subTask(1L, 9L, SubTaskStatus.DONE)));
+        when(taskMapper.update(any(), any(Wrapper.class))).thenReturn(1);
+
+        assertThat(service.tryCloseTask(9L)).isTrue();
+        verify(applicationEventPublisher).publishEvent(any(TaskAutoCompletedEvent.class));
+        verify(applicationEventPublisher, never()).publishEvent(any(TaskAwaitingHumanAcceptanceEvent.class));
+    }
+
+    @Test
+    @DisplayName("交付未收口（DELIVERY_BLOCKED / 中途态）⇒ 不收尾 DONE，也不交出资源")
+    void shouldNotCloseWhenDeliveryNotSettled() {
+        for (DeliveryState state : List.of(DeliveryState.DELIVERY_BLOCKED,
+                DeliveryState.REVIEWING, DeliveryState.EXECUTING)) {
+            Task row = task(9L, TaskStatus.IN_PROGRESS);
+            row.setDeliveryState(state);
+            when(taskMapper.selectById(9L)).thenReturn(row);
+            when(subTaskService.list(any(Wrapper.class))).thenReturn(List.of(
+                    subTask(1L, 9L, SubTaskStatus.DONE)));
+
+            assertThat(service.tryCloseTask(9L)).isFalse();
+        }
+        verify(applicationEventPublisher, never()).publishEvent(any());
+        verify(taskMapper, never()).update(any(), any(Wrapper.class));
     }
 
     // ══════════════════════════════════════════════════════════════

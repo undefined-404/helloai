@@ -162,6 +162,16 @@ class SubTaskStateMachineMemberRegistrationTest {
         verifyNoInteractions(taskAgentMemberService);
     }
 
+    @Test
+    @DisplayName("★B-1: 进入 REVIEW 不再写 delivery_state（REVIEWING 改由候选验收收口写）")
+    void enteringReviewShouldNotWriteDeliveryState() {
+        when(subTaskMapper.selectById(SUB_TASK_ID)).thenReturn(subTask(SubTaskStatus.IN_PROGRESS));
+
+        service.changeStatus(SUB_TASK_ID, SubTaskStatus.REVIEW, null);
+
+        verifyNoInteractions(deliveryStateService);
+    }
+
     private static SubTask subTask(SubTaskStatus status) {
         SubTask subTask = new SubTask();
         subTask.setId(SUB_TASK_ID);

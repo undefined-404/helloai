@@ -6,10 +6,12 @@ import com.helloai.common.constant.DeliveryState;
 import com.helloai.common.constant.TaskContextKeys;
 import com.helloai.common.constant.TimelineEventCode;
 import com.helloai.core.agent.runtime.git.RepoDeclaration;
+import com.helloai.core.shared.event.TaskDeliveryReadyForHumanEvent;
 import com.helloai.core.task.entity.Task;
 import com.helloai.core.task.mapper.TaskMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 
 import java.util.EnumMap;
@@ -21,20 +23,21 @@ import java.util.Set;
 /**
  * 任务交付状态唯一写入服务（`GT-15` / `B4-1`）。
  *
- * <p><b>过渡期实序</b>：{@code PREPARING → EXECUTING → REVIEWING → INTEGRATING →
- * VERIFYING → READY_FOR_HUMAN → HUMAN_ACCEPTED}。现有链路是「先审后合、合完再验」，
- * 与设计图「先验后合」的长期顺序不同；本批不伪造中间状态，顺序回归留待 `B4-2`。</p>
+ * <p><b>正式顺序（`B-1` 选 A，2026-12-15 裁定）</b>：{@code PREPARING → EXECUTING →
+ * INTEGRATING → VERIFYING → REVIEWING → READY_FOR_HUMAN → HUMAN_ACCEPTED}。候选集成在
+ * 审核开始前完成合并与验收，审核通过后只做四值闸门 → 快进任务分支 → 发布。</p>
  *
  * <p><b>与排队正交</b>：排队仍由 {@code task.status = QUEUED} 表达，本状态轴不重复表达排队；
  * {@code DeliveryState.NOT_REQUIRED} 只表示「建档时 context 无 repoUrl（文档 / 无仓库类）」，
  * 存量迁移后该值也可能是占位，不代表历史任务一定无需交付。</p>
  *
- * <p><b>合法迁移</b>：单向推进 + 任意非吸收态 → {@code DELIVERY_BLOCKED} +
+ * <p><b>合法迁移</b>：新序单向推进 + 任意非吸收态 → {@code DELIVERY_BLOCKED} +
  * {@code READY_FOR_HUMAN → HUMAN_ACCEPTED}；{@code HUMAN_ACCEPTED} 与 B4-1 中的
  * {@code DELIVERY_BLOCKED} 为吸收态（{@code DELIVERY_BLOCKED → EXECUTING} 非法）。
- * 多子任务场景下一个子任务达到 {@code READY_FOR_HUMAN} 后，下一子任务重新进入
- * {@code REVIEWING / INTEGRATING / VERIFYING} 的复核环也是合法推进；否则第二个子任务会把
- * 状态轴永久停在旧阶段且无法再更新。</p>
+ * 已删除 {@code EXECUTING → REVIEWING}（新流程 REVIEWING 在候选验收收口、审核开始前写）。
+ * 多子任务场景下保留 {@code READY_FOR_HUMAN} 的三条回环边（{@code → REVIEWING / INTEGRATING /
+ * VERIFYING}）；另保留两条旧序兼容边（{@code REVIEWING → INTEGRATING} 与
+ * {@code VERIFYING → READY_FOR_HUMAN}），仅用于上线前已进入旧序的在途任务走完。</p>
  *
  * <p><b>写入纪律</b>：所有状态迁移走 {@link #moveTo(Long, DeliveryState, String)}：从库读取现状
  * 校验矩阵、幂等（已是目标态不改 {@code update_time}）、定点 SQL 只改
@@ -54,18 +57,24 @@ public class DeliveryStateService {
 
     private final TaskMapper taskMapper;
     private final TaskTimelineService taskTimelineService;
+    private final ApplicationEventPublisher eventPublisher;
 
     private static Map<DeliveryState, Set<DeliveryState>> buildAllowed() {
         Map<DeliveryState, Set<DeliveryState>> map = new EnumMap<>(DeliveryState.class);
         map.put(DeliveryState.NOT_REQUIRED, EnumSet.of(DeliveryState.PREPARING));
         map.put(DeliveryState.PREPARING, EnumSet.of(DeliveryState.EXECUTING));
-        map.put(DeliveryState.EXECUTING, EnumSet.of(DeliveryState.REVIEWING));
-        map.put(DeliveryState.REVIEWING, EnumSet.of(DeliveryState.INTEGRATING));
+        map.put(DeliveryState.EXECUTING, EnumSet.of(DeliveryState.INTEGRATING));
         map.put(DeliveryState.INTEGRATING, EnumSet.of(DeliveryState.VERIFYING));
-        map.put(DeliveryState.VERIFYING, EnumSet.of(DeliveryState.READY_FOR_HUMAN));
+        map.put(DeliveryState.VERIFYING, EnumSet.of(DeliveryState.REVIEWING,
+                // 兼容边：旧序（先审后合）在途任务验收后直达 READY_FOR_HUMAN；不得扩大为常规路径
+                DeliveryState.READY_FOR_HUMAN));
+        map.put(DeliveryState.REVIEWING, EnumSet.of(
+                DeliveryState.READY_FOR_HUMAN,
+                // 兼容边：旧序（先审后合）在途任务 REVIEWING 后进入 INTEGRATING；不得扩大为常规路径
+                DeliveryState.INTEGRATING));
         map.put(DeliveryState.READY_FOR_HUMAN, EnumSet.of(
                 DeliveryState.HUMAN_ACCEPTED,
-                // 多子任务：下一个子任务开始新的一轮审核/集成/验收
+                // 多子任务：下一个子任务开始新的一轮集成/验收/审核
                 DeliveryState.REVIEWING,
                 DeliveryState.INTEGRATING,
                 DeliveryState.VERIFYING));
@@ -157,6 +166,10 @@ public class DeliveryStateService {
         taskTimelineService.recordEvent(task.getId(), null,
                 TimelineEventCode.TASK_DELIVERY_STATE_CHANGED.code(), AgentRole.SYSTEM, null, payload);
         log.info("任务交付状态迁移: taskId={}, {} -> {}, reason={}", task.getId(), from, target, reason);
+        if (target == DeliveryState.READY_FOR_HUMAN && eventPublisher != null) {
+            // 交付待签收：通知收尾判据重算（全部子任务已终态 ⇒ 交出执行资源；未终态 ⇒ 忽略）
+            eventPublisher.publishEvent(new TaskDeliveryReadyForHumanEvent(task.getId()));
+        }
         return true;
     }
 }

@@ -36,6 +36,46 @@ public interface ReviewService extends IService<ReviewRecord> {
                               String issues, String comment, Long reworkAgentId);
 
     /**
+     * 人工通过整条链路（并发安全入口，非事务）：在任务级交付锁内串行执行
+     * 复核校验 → 候选准备（含 reviewedSha）→ 审核落库事务（提交）→ git 收口（四值闸门 → FF → 发布 → 交付状态推进）。
+     *
+     * <p><b>为什么整条链路要进任务锁</b>：校验、候选准备、审核事务、发布分散在多个事务里，
+     * 并发/重复提交时后到者可能在先到者提交前通过校验，随后重做候选准备（清空证据）并把
+     * 已通过的审核打成 {@code DELIVERY_BLOCKED}。入锁后拿锁复查状态：先到者完成后后到者
+     * 看到子任务已非 {@code REVIEW/DEAD_LETTER} 直接拒绝（零副作用）；拿锁超时同样 fail-close。</p>
+     */
+    ReviewRecord approveManualReview(Long subTaskId, Long reviewerAgentId,
+                                     int score, String issues, String comment, Long reworkAgentId);
+
+    /**
+     * 人工审查请求的廉价校验（无副作用）：结论白名单、驳回必填 {@code issues}、
+     * 评分范围、子任务存在且处于 {@code REVIEW/DEAD_LETTER}。
+     *
+     * <p>供调用方在候选准备（克隆/合并/验收）之前先做校验，避免非法请求先产生副作用。</p>
+     */
+    void validateManualReviewRequest(Long subTaskId, ReviewResult result, int score, String issues);
+
+    /**
+     * 人工通过前的候选闸门（非事务公开入口，必须在 {@link #createReview} 之前调用）：
+     * git 子任务若尚无就绪候选，补做候选集成 + 候选验收，并记录审核对象 reviewedSha。
+     * 失败时落 DELIVERY_BLOCKED 并抛 {@link com.helloai.common.base.BizException}
+     * （{@code NOTHING_TO_SYNC} 除外：执行方未交代码不记受阻）。
+     */
+    void prepareCandidateForManualApproval(Long subTaskId);
+
+    /**
+     * 人工通过后的 git 边界收口（非事务公开入口，必须在 {@link #createReview} 事务提交之后调用）：
+     * 候选四值闸门 → FF → 发布 → 发布事实写回 → 交付状态推进。
+     *
+     * <p><b>为什么必须移出 {@link #createReview} 事务</b>：收口链路里的
+     * {@code promoteLocked} 会在事务内 {@code UPDATE task}（交付状态）持行锁，而
+     * {@code GitBoundarySyncService} 写证据/发布事实走 {@code REQUIRES_NEW}
+     * （{@code patchContextInNewTx} / {@code updateContextInNewTx}）又要更新同一 task 行，
+     * 同线程自己等自己（PG 默认 {@code lock_timeout=0} 会一直挂起）。</p>
+     */
+    void finalizeApprovedManualReview(Long subTaskId);
+
+    /**
      * 查询指定子任务的全部审查记录，按轮次升序。
      *
      * @param subTaskId 子任务 ID

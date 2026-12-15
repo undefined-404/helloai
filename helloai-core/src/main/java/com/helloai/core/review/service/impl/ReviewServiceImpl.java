@@ -17,6 +17,8 @@ import com.helloai.core.agent.quality.DefectLabelParser;
 import com.helloai.core.agent.quality.QualityProfileUpdater;
 import com.helloai.core.agent.runtime.git.GitBoundarySyncService;
 import com.helloai.core.agent.runtime.git.GitDispatchPayload;
+import com.helloai.core.agent.runtime.git.GitMergeCoordinator;
+import com.helloai.core.agent.runtime.git.GitTaskLockService;
 import com.helloai.core.agent.service.AgentService;
 import com.helloai.core.agent.service.ExecutionCommandService;
 import com.helloai.core.review.dto.DefectDistribution;
@@ -35,10 +37,13 @@ import com.helloai.core.task.service.DeliveryStateService;
 import com.helloai.core.task.service.SubTaskService;
 import com.helloai.core.task.service.TaskService;
 import com.helloai.core.task.service.TaskTimelineService;
+import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.OffsetDateTime;
 import java.util.HashMap;
@@ -72,6 +77,17 @@ public class ReviewServiceImpl extends ServiceImpl<ReviewRecordMapper, ReviewRec
     /** `GT-2` / `GT-15`：人工路径发布事实与交付状态写回通道。 */
     private final TaskService taskService;
     private final DeliveryStateService deliveryStateService;
+    /** `GT-15 / B4-2`：人工通过整条链路（校验 → 候选准备 → 审核事务 → git 收口）的任务级锁（可重入）。 */
+    private final GitMergeCoordinator mergeCoordinator;
+    /** 人工通过链路内「审核落库」事务的事务管理器（构建独立 TransactionTemplate，见 {@link #initCreateReviewTx}）。 */
+    private final PlatformTransactionManager transactionManager;
+
+    private TransactionTemplate createReviewTx;
+
+    @PostConstruct
+    void initCreateReviewTx() {
+        this.createReviewTx = new TransactionTemplate(transactionManager);
+    }
 
     private static final Map<Integer, Integer> SCORE_RULES = Map.of(
             5, 5,   // 超出预期
@@ -82,11 +98,51 @@ public class ReviewServiceImpl extends ServiceImpl<ReviewRecordMapper, ReviewRec
     );
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
-    public ReviewRecord createReview(Long subTaskId, Long reviewerAgentId,
-                                     ReviewResult result, int score,
-                                     String issues, String comment, Long reworkAgentId) {
+    public void validateManualReviewRequest(Long subTaskId, ReviewResult result, int score, String issues) {
+        validateManualReviewRequestAndGet(subTaskId, result, score, issues);
+    }
 
+    @Override
+    public ReviewRecord approveManualReview(Long subTaskId, Long reviewerAgentId,
+                                            int score, String issues, String comment, Long reworkAgentId) {
+        if (subTaskId == null) {
+            throw new BizException("子任务 ID 不能为空");
+        }
+        // 先做无副作用廉价校验，非法请求不抢锁
+        SubTaskView visible = validateManualReviewRequestAndGet(
+                subTaskId, ReviewResult.APPROVED, score, issues);
+        Long taskId = visible.taskId();
+        if (taskId == null) {
+            return approveManualReviewLocked(subTaskId, reviewerAgentId, score, issues, comment, reworkAgentId);
+        }
+        try {
+            // ★B4-2 并发闭环：校验 → 候选准备 → 审核事务（提交后释放行锁）→ git 收口整条链入任务锁；
+            //   同线程嵌套的候选准备 / onSubTaskApproved 走 ReentrantLock 重入，不重复抢 DB 租约。
+            return mergeCoordinator.withTaskLock(taskId, () ->
+                    approveManualReviewLocked(subTaskId, reviewerAgentId, score, issues, comment, reworkAgentId));
+        } catch (GitTaskLockService.TaskLockTimeoutException e) {
+            throw new BizException("任务交付锁获取超时（" + e.reason() + "），人工审核未执行: taskId=" + taskId);
+        }
+    }
+
+    /**
+     * 任务锁内的人工通过链路：拿锁后复查子任务状态（并发后到者见到 DONE 直接拒绝，零副作用），
+     * 再准备候选、经独立事务提交审核落库、最后在事务外做 git 收口。
+     */
+    private ReviewRecord approveManualReviewLocked(Long subTaskId, Long reviewerAgentId,
+                                                   int score, String issues, String comment, Long reworkAgentId) {
+        SubTaskView subTask = validateManualReviewRequestAndGet(
+                subTaskId, ReviewResult.APPROVED, score, issues);
+        prepareCandidateForManualApproval(subTaskId);
+        ReviewRecord record = createReviewTx.execute(status -> doCreateReview(
+                subTask, reviewerAgentId, ReviewResult.APPROVED, score, issues, comment, reworkAgentId));
+        finalizeApprovedManualReview(subTaskId);
+        return record;
+    }
+
+    /** 人工审查请求的廉价校验（无副作用），返回子任务视图供事务内方法复用。 */
+    private SubTaskView validateManualReviewRequestAndGet(Long subTaskId, ReviewResult result,
+                                                          int score, String issues) {
         if (result == null
                 || (result != ReviewResult.APPROVED && result != ReviewResult.REJECTED)) {
             // `RV-2`：INCONCLUSIVE 只能由自动核验产生；人工入口只允许通过/驳回，
@@ -111,8 +167,33 @@ public class ReviewServiceImpl extends ServiceImpl<ReviewRecordMapper, ReviewRec
                 && subTask.status() != SubTaskStatus.DEAD_LETTER) {
             throw new BizException("子任务状态为 " + subTask.status() + "，只有 REVIEW/DEAD_LETTER 状态才能审查");
         }
+        return subTask;
+    }
 
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public ReviewRecord createReview(Long subTaskId, Long reviewerAgentId,
+                                     ReviewResult result, int score,
+                                     String issues, String comment, Long reworkAgentId) {
+        SubTaskView subTask = validateManualReviewRequestAndGet(subTaskId, result, score, issues);
+        return doCreateReview(subTask, reviewerAgentId, result, score, issues, comment, reworkAgentId);
+    }
+
+    /**
+     * 审核落库与流转本体。调用方必须已在事务内（{@link #createReview} 的 {@code @Transactional}
+     * 或 {@link #approveManualReviewLocked} 的 {@link #createReviewTx}）。
+     */
+    private ReviewRecord doCreateReview(SubTaskView subTask, Long reviewerAgentId,
+                                        ReviewResult result, int score,
+                                        String issues, String comment, Long reworkAgentId) {
+        Long subTaskId = subTask.id();
         Long executorAgentId = subTask.assignedAgentId();
+
+        if (result == ReviewResult.APPROVED) {
+            // B4-2：候选准备是长耗时/非幂等外部操作，必须在事务外由 prepareCandidateForManualApproval
+            // 完成；事务内只做只读防御检查，禁止无候选直接 FF/发布。
+            requirePreparedCandidateForManualApproval(subTask);
+        }
 
         long round = count(new LambdaQueryWrapper<ReviewRecord>()
                 .eq(ReviewRecord::getSubTaskId, subTaskId)) + 1;
@@ -138,7 +219,9 @@ public class ReviewServiceImpl extends ServiceImpl<ReviewRecordMapper, ReviewRec
             // ★GT-8 + GT-12B 闸门的人工分支：与 SubTaskReviewServiceImpl 的自动通过分支是
             // 同一个闸门、同一个出口。两条路径都要接——只接自动那条，人工验收通过的产出
             // 永远不会合进任务分支、也永远不发布，而「审核通过」看起来完全正常。
-            syncGitBoundary(subTask);
+            // ★B4-2/S2：git 收口（onSubTaskApproved：四值闸门/FF/发布/交付状态）必须在
+            //   本事务提交、task 行锁释放之后由调用方执行 finalizeApprovedManualReview；
+            //   留在事务内会与证据/发布事实的 REQUIRES_NEW 写回争同一 task 行 → 自锁。
             // 可观测：人工验收通过落 timeline（OPS 泳道），与自动核验 sub_task_auto_review_passed 对称；
             // 修复前人工审查路径无任何 timeline 事件，死信回收后时间线断层（LOG-20260903-005）
             recordManualReviewEvent(subTask, reviewerAgentId, result, score, issues, comment, reworkAgentId, round);
@@ -157,6 +240,12 @@ public class ReviewServiceImpl extends ServiceImpl<ReviewRecordMapper, ReviewRec
             // §6.57 人工驳回 = 用户拍板开启新一轮：reworkFresh 重置返工计数并清除人工介入标记，
             // 避免改派后的新执行者提交时仍命中 skip_max_rework 跳过自动核验、无节点流转
             subTaskService.reworkFresh(subTaskId, reworkAgentId);
+            try {
+                gitBoundarySyncService.cleanupCandidate(subTaskId);
+            } catch (Exception e) {
+                log.warn("人工驳回后清理候选集成目录失败（不阻断驳回）: subTaskId={}, err={}",
+                        subTaskId, e.getMessage());
+            }
             // §6.100 人工驳回改派内循环闭合：对 API_KEY_LLM 执行者补发执行命令。
             // 执行链完全由 execution_record 驱动，改派不补命令则子任务永久停留 REWORK 卡死
             // （与 SubTaskReviewServiceImpl.rejectAndRework 自动驳回补发范式对齐）。
@@ -191,6 +280,101 @@ public class ReviewServiceImpl extends ServiceImpl<ReviewRecordMapper, ReviewRec
         log.info("审查完成: subTaskId={}, result={}, score={}, round={}",
                 subTaskId, result.name(), score, round);
         return record;
+    }
+
+    /**
+     * 人工通过前的候选闸门（非事务公开入口）：git 子任务若尚无「候选 + 候选验收通过」，
+     * 必须先补做候选集成 + 候选验收；失败时写 DELIVERY_BLOCKED 并拒绝通过，绝不放行。
+     */
+    @Override
+    public void prepareCandidateForManualApproval(Long subTaskId) {
+        if (subTaskId == null) {
+            throw new BizException("子任务 ID 不能为空");
+        }
+        SubTaskView subTask = subTaskService.getView(subTaskId);
+        if (subTask == null) {
+            throw new BizException("子任务不存在: " + subTaskId);
+        }
+        if (subTask.id() == null || subTask.context() == null) {
+            return;
+        }
+        GitDispatchPayload payload = GitDispatchPayload.from(
+                subTask.context().get(GitDispatchPayload.KEY));
+        if (payload == null || payload.branchName() == null || payload.branchName().isBlank()) {
+            return;
+        }
+        if (gitBoundarySyncService.hasPreparedCandidate(subTask.id())) {
+            recordReviewedShaFromSnapshot(subTask);
+            return;
+        }
+        GitBoundarySyncService.Result result =
+                gitBoundarySyncService.prepareAndVerifyForReview(subTask.id());
+        if (result != null && result.outcome() == GitBoundarySyncService.Outcome.CANDIDATE_READY) {
+            String candidateSha = result.headSha();
+            if (candidateSha == null || candidateSha.isBlank()) {
+                candidateSha = currentCandidateSha(subTask);
+            }
+            gitBoundarySyncService.recordReviewedSha(subTask.taskId(), subTask.id(), candidateSha);
+            return;
+        }
+        String outcome = result == null ? "NO_RESULT" : result.outcome().name();
+        String message = result == null ? "候选集成/验收未返回结论" : result.message();
+        // 与 S3/D4 口径对齐：NOTHING_TO_SYNC（执行方未交代码）不是交付失败，
+        // 不得写吸收态 DELIVERY_BLOCKED；仍拒绝人工通过（无候选可发布）。
+        if (result == null || result.outcome() != GitBoundarySyncService.Outcome.NOTHING_TO_SYNC) {
+            moveDeliveryBlockedQuietly(subTask.taskId(), "CANDIDATE_NOT_READY");
+        }
+        throw new BizException("候选集成或候选验收未通过，不能通过审核（" + outcome + "）：" + message);
+    }
+
+    /**
+     * 人工通过后的 git 边界收口（非事务公开入口，调用时机 = {@link #createReview} 事务提交之后）。
+     *
+     * <p>把 {@code onSubTaskApproved}（四值闸门 → FF → 发布 → 发布事实写回 → 交付状态推进）
+     * 从审核事务中移出：收口链路既有 {@code UPDATE task}（交付状态），又有
+     * {@code REQUIRES_NEW} 写回 task 上下文（证据包 / gitPublished），同一事务内会自锁。</p>
+     */
+    @Override
+    public void finalizeApprovedManualReview(Long subTaskId) {
+        if (subTaskId == null) {
+            return;
+        }
+        SubTaskView subTask = subTaskService.getView(subTaskId);
+        if (subTask == null) {
+            log.warn("人工通过后 git 收口跳过：子任务不存在 subTaskId={}", subTaskId);
+            return;
+        }
+        syncGitBoundary(subTask);
+    }
+
+    private void recordReviewedShaFromSnapshot(SubTaskView subTask) {
+        String candidateSha = currentCandidateSha(subTask);
+        gitBoundarySyncService.recordReviewedSha(subTask.taskId(), subTask.id(), candidateSha);
+    }
+
+    private String currentCandidateSha(SubTaskView subTask) {
+        GitBoundarySyncService.CandidateSnapshot snapshot =
+                gitBoundarySyncService.candidateSnapshot(subTask.taskId());
+        if (snapshot == null
+                || !String.valueOf(subTask.id()).equals(snapshot.subTaskId())) {
+            return null;
+        }
+        return snapshot.candidateSha();
+    }
+
+    /** 事务内只读防御检查：候选必须已由非事务入口准备就绪。 */
+    private void requirePreparedCandidateForManualApproval(SubTaskView subTask) {
+        if (subTask == null || subTask.id() == null || subTask.context() == null) {
+            return;
+        }
+        GitDispatchPayload payload = GitDispatchPayload.from(
+                subTask.context().get(GitDispatchPayload.KEY));
+        if (payload == null || payload.branchName() == null || payload.branchName().isBlank()) {
+            return;
+        }
+        if (!gitBoundarySyncService.hasPreparedCandidate(subTask.id())) {
+            throw new BizException("候选集成尚未就绪，不能通过审核（请先完成候选准备）");
+        }
     }
 
     /**

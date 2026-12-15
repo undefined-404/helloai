@@ -4,11 +4,13 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.helloai.common.config.AgentDispatchProperties;
 import com.helloai.common.constant.AgentRole;
+import com.helloai.common.constant.DeliveryState;
 import com.helloai.common.constant.ManualInterventionReasons;
 import com.helloai.common.constant.SubTaskStatus;
 import com.helloai.common.constant.TaskStatus;
 import com.helloai.common.constant.TimelineEventCode;
 import com.helloai.core.shared.event.TaskAutoCompletedEvent;
+import com.helloai.core.shared.event.TaskAwaitingHumanAcceptanceEvent;
 import com.helloai.core.shared.event.TaskTerminalStateEvent;
 import com.helloai.core.task.entity.SubTask;
 import com.helloai.core.task.entity.Task;
@@ -80,6 +82,22 @@ public class TaskLifecycleServiceImpl implements TaskLifecycleService {
         String unsettled = findUnsettledGitDelivery(all);
         if (unsettled != null) {
             log.debug("任务暂不收尾：存在未收口的 git 交付，等人工处置: taskId={}, marker={}", taskId, unsettled);
+            return false;
+        }
+        // 交付签收前置（2026-12-15 裁定）：任务 DONE 必须意味着「交付已签收或无需交付」。
+        // 唯一写 HUMAN_ACCEPTED 的人工验收端点只允许在任务未收尾时调用，若此处先放行 DONE，
+        // 面板就会同时呈现「已完成 + 可通过/驳回验收」，且驳回只能把交付置受阻、任务仍 DONE。
+        DeliveryState delivery = task.getDeliveryState();
+        if (delivery == DeliveryState.READY_FOR_HUMAN) {
+            // 已交付、等人工签收：任务保持 IN_PROGRESS（不生成整合报告），但执行权已交出 ⇒
+            // 释放工作区租约与复用沙箱，避免同工作区串行队列被人为等待阻塞。
+            applicationEventPublisher.publishEvent(new TaskAwaitingHumanAcceptanceEvent(taskId));
+            log.debug("任务待人工签收：不收尾，交出执行资源: taskId={}", taskId);
+            return false;
+        }
+        if (delivery != null && delivery != DeliveryState.NOT_REQUIRED
+                && delivery != DeliveryState.HUMAN_ACCEPTED) {
+            log.debug("任务暂不收尾：交付状态未签收/受阻: taskId={}, delivery={}", taskId, delivery);
             return false;
         }
         // 幂等 CAS：仅当当前状态仍非 DONE 时推进，避免并发重复收尾

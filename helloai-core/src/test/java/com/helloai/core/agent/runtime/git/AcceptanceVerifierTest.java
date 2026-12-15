@@ -58,6 +58,11 @@ class AcceptanceVerifierTest {
         return verifier().verify(TASK_ID, SUB_TASK_ID, command, kind, EXPECTED_SHA);
     }
 
+    private AcceptanceVerifier.Result verifyCandidate(AcceptanceCommand command) {
+        return verifier().verifyForCandidate(
+                TASK_ID, SUB_TASK_ID, command, AcceptanceKind.AUTOMATED, EXPECTED_SHA);
+    }
+
     @Nested
     @DisplayName("verifiesCode：取回外部执行者分支的判据")
     class VerifiesCode {
@@ -366,6 +371,112 @@ class AcceptanceVerifierTest {
             AcceptanceVerifier.Result r = verify(cmd());
             assertThat(r.status()).isEqualTo(AcceptanceVerifier.Status.ENVIRONMENT_UNAVAILABLE);
             assertThat(r.message()).contains("sdk down");
+        }
+    }
+
+    // ---------------------------------------------------------------- 候选验收工作区（B4-2）
+
+    @Nested
+    @DisplayName("候选验收工作区（verifyForCandidate）")
+    class CandidateWorkspace {
+
+        private static final String CANDIDATE_ROOT = AcceptanceVerifier.CANDIDATE_WORK_DIR;
+
+        @Test
+        @DisplayName("★缺省 cwd（/workspace/repo）映射到候选根 /workspace/integration/repo，verifiedSha 原样回传")
+        void defaultCwdMapsToCandidateRoot() {
+            sandbox.response = new ExecuteResponse("ok", 0, false);
+            AcceptanceVerifier.Result r = verifyCandidate(cmd());
+
+            assertThat(r.status()).isEqualTo(AcceptanceVerifier.Status.PASSED);
+            assertThat(r.verifiedSha()).isEqualTo(EXPECTED_SHA);
+            assertThat(sandbox.lastCommand.get())
+                    .contains("cd '" + CANDIDATE_ROOT + "'")
+                    .doesNotContain("cd '/workspace/repo'");
+        }
+
+        @Test
+        @DisplayName("平台仓子路径 /workspace/repo/sub 映射到候选根同相对路径")
+        void platformRepoSubdirMapsUnderCandidateRoot() {
+            sandbox.response = new ExecuteResponse("ok", 0, false);
+            verifyCandidate(new AcceptanceCommand("mvn test", "/workspace/repo/web", null, null, null));
+            assertThat(sandbox.lastCommand.get()).contains("cd '" + CANDIDATE_ROOT + "/web'");
+        }
+
+        @Test
+        @DisplayName("执行方 clone 路径 /workspace/exec/s22/repo 及其子目录映射到候选根")
+        void executorClonePathsMapUnderCandidateRoot() {
+            sandbox.response = new ExecuteResponse("ok", 0, false);
+            verifyCandidate(new AcceptanceCommand("mvn test", "/workspace/exec/s22/repo/web",
+                    null, null, null));
+            assertThat(sandbox.lastCommand.get()).contains("cd '" + CANDIDATE_ROOT + "/web'");
+
+            verifyCandidate(new AcceptanceCommand("mvn test", "/workspace/exec/s22/repo",
+                    null, null, null));
+            assertThat(sandbox.lastCommand.get()).contains("cd '" + CANDIDATE_ROOT + "'");
+        }
+
+        @Test
+        @DisplayName("/workspace、候选根自身与 /workspace 下其它路径都收敛到候选根，不落到宿主绝对路径")
+        void workspaceAndCandidateRootStayInCandidateArea() {
+            sandbox.response = new ExecuteResponse("ok", 0, false);
+            verifyCandidate(new AcceptanceCommand("ls", "/workspace", null, null, null));
+            assertThat(sandbox.lastCommand.get()).contains("cd '" + CANDIDATE_ROOT + "'");
+            verifyCandidate(new AcceptanceCommand("ls", CANDIDATE_ROOT, null, null, null));
+            assertThat(sandbox.lastCommand.get()).contains("cd '" + CANDIDATE_ROOT + "'");
+            verifyCandidate(new AcceptanceCommand("ls", CANDIDATE_ROOT + "/pkg", null, null, null));
+            assertThat(sandbox.lastCommand.get()).contains("cd '" + CANDIDATE_ROOT + "/pkg'");
+            verifyCandidate(new AcceptanceCommand("ls", "/workspace/other", null, null, null));
+            assertThat(sandbox.lastCommand.get()).contains("cd '" + CANDIDATE_ROOT + "/other'");
+        }
+
+        @Test
+        @DisplayName("纯函数映射：缺省/空白 cwd 取 /workspace/repo 并归并到候选根")
+        void pureMappingDefaultsAndBounds() {
+            assertThat(AcceptanceVerifier.mapCandidateWorkDir(null, CANDIDATE_ROOT))
+                    .isEqualTo(CANDIDATE_ROOT);
+            assertThat(AcceptanceVerifier.mapCandidateWorkDir("   ", CANDIDATE_ROOT))
+                    .isEqualTo(CANDIDATE_ROOT);
+            assertThat(AcceptanceVerifier.mapCandidateWorkDir("/workspace/repo/src", CANDIDATE_ROOT))
+                    .isEqualTo(CANDIDATE_ROOT + "/src");
+            assertThat(AcceptanceVerifier.mapCandidateWorkDir("/workspace/repo/./a/../b", CANDIDATE_ROOT))
+                    .isEqualTo(CANDIDATE_ROOT + "/b");
+            assertThat(AcceptanceVerifier.mapCandidateWorkDir("/tmp/outside", CANDIDATE_ROOT))
+                    .isNull();
+            assertThat(AcceptanceVerifier.mapCandidateWorkDir("relative/path", CANDIDATE_ROOT))
+                    .isNull();
+            assertThat(AcceptanceVerifier.mapCandidateWorkDir("/workspace/../etc", CANDIDATE_ROOT))
+                    .isNull();
+            assertThat(AcceptanceVerifier.mapCandidateWorkDir("/workspace/repo/../../etc", CANDIDATE_ROOT))
+                    .isNull();
+            assertThat(AcceptanceVerifier.mapCandidateWorkDir("/workspace/repo", " "))
+                    .isNull();
+        }
+
+        @Test
+        @DisplayName("★越界 cwd（/workspace 外或含 .. 逃逸）⇒ ENVIRONMENT_UNAVAILABLE fail-close，不调沙箱")
+        void outOfBoundsCwdFailsClosed() {
+            for (String cwd : new String[]{"/tmp/elsewhere", "/workspace/../etc", "relative"}) {
+                sandbox.calls.set(0);
+                AcceptanceVerifier.Result r = verifyCandidate(
+                        new AcceptanceCommand("mvn test", cwd, null, null, null));
+                assertThat(r.status()).as(cwd).isEqualTo(AcceptanceVerifier.Status.ENVIRONMENT_UNAVAILABLE);
+                assertThat(r.codeFailure()).isFalse();
+                assertThat(r.message()).contains("越界");
+                assertThat(sandbox.calls.get()).as(cwd).isZero();
+            }
+        }
+
+        @Test
+        @DisplayName("★候选验收 cwd 缺失（125）仍是环境不可用，不与代码失败同形")
+        void cwdMissingInCandidateStaysEnvironment() {
+            sandbox.response = new ExecuteResponse("", AcceptanceVerifier.EXIT_CODE_CWD_MISSING, false);
+            AcceptanceVerifier.Result r = verifyCandidate(cmd());
+
+            assertThat(r.status()).isEqualTo(AcceptanceVerifier.Status.ENVIRONMENT_UNAVAILABLE);
+            assertThat(r.codeFailure()).isFalse();
+            assertThat(r.exitCode()).isEqualTo(AcceptanceVerifier.EXIT_CODE_CWD_MISSING);
+            assertThat(r.message()).contains(CANDIDATE_ROOT);
         }
     }
 

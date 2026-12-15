@@ -2,6 +2,7 @@ package com.helloai.core.task.service.impl;
 
 import com.helloai.common.base.BizException;
 import com.helloai.common.config.WorkspaceLeaseProperties;
+import com.helloai.common.constant.DeliveryState;
 import com.helloai.common.constant.SubTaskStatus;
 import com.helloai.common.constant.TaskStatus;
 import com.helloai.common.constant.TimelineEventCode;
@@ -190,6 +191,47 @@ class TaskWorkspaceQueueServiceImplTest {
         verify(taskTimelineService).recordEvent(eq(2L), isNull(),
                 eq(TimelineEventCode.TASK_WORKSPACE_RESUMED.code()), eq(AgentRole.SYSTEM),
                 isNull(), anyMap());
+    }
+
+    @Test
+    @DisplayName("onAwaitingHumanAcceptance：租约按待签收原因释放并接续排队任务")
+    void onAwaitingHumanAcceptance_releasesAndResumes() {
+        WorkspaceLease lease = lease(1L, WS);
+        lease.setId(11L);
+        when(workspaceLeaseService.findActiveByTask(1L)).thenReturn(lease);
+        when(workspaceLeaseService.release(11L, "awaiting_human_acceptance")).thenReturn(true);
+        when(workspaceLeaseService.findActiveByWorkspace(WS)).thenReturn(null);
+        when(taskMapper.selectEarliestQueued(WS)).thenReturn(task(2L, TaskStatus.QUEUED, WS));
+        when(workspaceLeaseService.acquire(WS, 2L)).thenReturn(true);
+        when(taskService.casStatus(2L, TaskStatus.QUEUED, TaskStatus.IN_PROGRESS)).thenReturn(true);
+
+        service.onAwaitingHumanAcceptance(1L);
+
+        verify(workspaceLeaseService).release(11L, "awaiting_human_acceptance");
+        verify(taskTimelineService).recordEvent(eq(1L), isNull(),
+                eq(TimelineEventCode.TASK_WORKSPACE_LEASE_RELEASED.code()), eq(AgentRole.SYSTEM),
+                isNull(), anyMap());
+        verify(taskService).casStatus(2L, TaskStatus.QUEUED, TaskStatus.IN_PROGRESS);
+    }
+
+    @Test
+    @DisplayName("reconcile：待人工签收却仍持租约 ⇒ 补偿释放（不续租、不长期阻塞队列）")
+    void reconcile_releasesAwaitingAcceptanceLease() {
+        WorkspaceLease lease = lease(1L, WS);
+        lease.setId(11L);
+        Task awaiting = task(1L, TaskStatus.IN_PROGRESS, WS);
+        awaiting.setDeliveryState(DeliveryState.READY_FOR_HUMAN);
+        when(workspaceLeaseService.expireStale()).thenReturn(0);
+        when(workspaceLeaseService.listActive(anyInt())).thenReturn(List.of(lease));
+        when(taskMapper.selectById(1L)).thenReturn(awaiting);
+        when(workspaceLeaseService.release(11L, "awaiting_human_acceptance_compensation")).thenReturn(true);
+        when(taskMapper.selectQueuedWorkspaceIds(anyInt())).thenReturn(List.of());
+
+        TaskWorkspaceQueueService.ReconcileReport report = service.reconcile(50);
+
+        assertThat(report.released()).isEqualTo(1);
+        verify(workspaceLeaseService).release(11L, "awaiting_human_acceptance_compensation");
+        verify(workspaceLeaseService, never()).renew(lease);
     }
 
     @Test

@@ -8,8 +8,10 @@ import com.helloai.common.constant.AgentRole;
 import com.helloai.common.constant.TimelineEventCode;
 import com.helloai.common.constant.AgentStatus;
 import com.helloai.common.constant.AcceptanceKind;
+import com.helloai.common.constant.DeliveryState;
 import com.helloai.common.constant.ReviewResult;
 import com.helloai.common.constant.SubTaskStatus;
+import com.helloai.common.constant.TaskContextKeys;
 import com.helloai.core.review.quality.RepeatedFailureGate;
 import com.helloai.core.review.picker.ReviewerPicker;
 import com.helloai.core.review.ReviewLockTtlResolver;
@@ -33,6 +35,7 @@ import com.helloai.core.agent.runtime.git.GitBoundarySyncService;
 import com.helloai.core.task.port.AttachmentView;
 import com.helloai.core.task.service.AttachmentService;
 import com.helloai.core.task.port.SubTaskView;
+import com.helloai.core.task.port.TaskView;
 import com.helloai.core.task.port.UncertaintyView;
 import com.helloai.core.review.service.ReviewService;
 import com.helloai.core.task.service.DeliveryStateService;
@@ -62,6 +65,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import org.mockito.ArgumentCaptor;
@@ -167,6 +171,9 @@ class SubTaskReviewServiceTest {
     @Mock
     private com.helloai.core.task.service.TaskService taskService;
 
+    @Mock
+    private DeliveryStateService deliveryStateService;
+
     private SubTaskReviewService reviewService;
 
     @BeforeEach
@@ -194,6 +201,26 @@ class SubTaskReviewServiceTest {
         lenient().when(reviewLock.tryLock(anyLong(), anyLong(), any(TimeUnit.class))).thenReturn(true);
         // isHeldByCurrentThread 默认 false，正常路径须显式放行为持有锁（finally 防御分支依赖）
         lenient().when(reviewLock.isHeldByCurrentThread()).thenReturn(true);
+        // B4-2：git 子任务审核需既有候选快照；默认给出「候选 + 同 sha 验收通过」，需要无候选的用例单独覆盖
+        lenient().when(gitBoundarySyncService.prepareAndVerifyForReview(anyLong()))
+                .thenReturn(new GitBoundarySyncService.Result(
+                        GitBoundarySyncService.Outcome.CANDIDATE_READY, "候选已就绪", "cand-sha", false));
+        lenient().when(gitBoundarySyncService.hasPreparedCandidate(anyLong())).thenReturn(true);
+        lenient().when(gitBoundarySyncService.candidateSnapshot(anyLong()))
+                .thenReturn(new GitBoundarySyncService.CandidateSnapshot(
+                        String.valueOf(SUB_TASK_ID), "base-sha", "cand-sha", "cand-sha",
+                        null, null, "helloai/t10-s22-a1", "/workspace/integration/repo",
+                        "diff", "PASSED", null));
+        lenient().when(taskService.getView(anyLong())).thenReturn(new TaskView(
+                TASK_ID, "t", "d", null, null, null, null, null, null, null, null,
+                Map.of(TaskContextKeys.GIT_DELIVERY, Map.of(
+                        "subTaskId", String.valueOf(SUB_TASK_ID),
+                        "baseSha", "base-sha",
+                        "candidateSha", "cand-sha",
+                        "verifiedSha", "cand-sha",
+                        "candidateWorkDir", "/workspace/integration/repo",
+                        "candidateDiff", "diff")),
+                null, null, null, null));
     }
 
     /** 构造被测服务（§6.142 双审并行：Executor 参数化，并行语义用例可换真实线程池重建）。 */
@@ -205,7 +232,7 @@ class SubTaskReviewServiceTest {
                 new ReviewExecutionEngine(platformAgentExecutionService, conversationService,
                         taskTimelineService, new VerdictParser(new ObjectMapper()),
                         new ReviewEvidenceAssembler(attachmentService, dispatchProperties),
-                        subTaskService, mock(TaskService.class), reviewProperties, mock(ReviewEvidenceMaterializer.class),
+                        subTaskService, taskService, reviewProperties, mock(ReviewEvidenceMaterializer.class),
                         // VU-2：本测不涉及媒体，能力判定按不支持（false）
                         mock(ImageInputCapabilityPolicy.class)),
                 taskTimelineService, executionCommandService, dispatchProperties,
@@ -216,7 +243,7 @@ class SubTaskReviewServiceTest {
                 reviewerPicker, reviewProperties, agentQualityProfileService, executor, agentEventRecorder,
                 new RepeatedFailureGate(dispatchProperties),
                 gitBoundarySyncService, reviewVerificationService, reviewSpecGuard, taskService,
-                mock(DeliveryStateService.class));
+                deliveryStateService);
     }
 
     private SubTaskView reviewSubTask() {
@@ -379,7 +406,7 @@ class SubTaskReviewServiceTest {
         when(subTaskService.getView(SUB_TASK_ID)).thenReturn(reviewSubTask());
         when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class)))
                 .thenReturn(AgentResult.success("{\"pass\": true, \"score\": 5, \"issues\": \"\", \"comment\": \"ok\"}", "stop", "llm", 100));
-        when(reviewVerificationService.verify(any())).thenReturn(
+        when(reviewVerificationService.verify(any(), any())).thenReturn(
                 new com.helloai.core.review.service.ReviewVerificationService.Outcome(
                         com.helloai.core.agent.runtime.git.AcceptanceVerifier.Status.FAILED,
                         "验收命令退出码 1", "mvn test", 1));
@@ -426,6 +453,121 @@ class SubTaskReviewServiceTest {
             Object raw = map.get(GitBoundarySyncService.KEY_PUBLISHED);
             return raw instanceof Map<?, ?> value && Boolean.FALSE.equals(value.get("ok"));
         }));
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    //  B4-2：自动核验先候选集成 + 候选验收，审核对象绑定 candidateSha
+    // ══════════════════════════════════════════════════════════════
+
+    @Test
+    @DisplayName("★B4-2: 审核前候选集成/验收失败 ⇒ 不调用 LLM、不 complete、DELIVERY_BLOCKED(CANDIDATE_NOT_READY)")
+    void candidatePrepareFailureBlocksBeforeReview() {
+        when(subTaskService.getView(SUB_TASK_ID)).thenReturn(reviewSubTaskWithGit());
+        when(gitBoundarySyncService.prepareAndVerifyForReview(SUB_TASK_ID))
+                .thenReturn(new GitBoundarySyncService.Result(
+                        GitBoundarySyncService.Outcome.ACCEPTANCE_FAILED, "验收命令退出码 1", null, false));
+
+        reviewService.reviewSubTask(SUB_TASK_ID, EXECUTOR_ID);
+
+        verify(platformAgentExecutionService, never()).executeSync(anyLong(), any());
+        verify(subTaskService, never()).complete(anyLong());
+        verify(gitBoundarySyncService, never()).onSubTaskApproved(anyLong());
+        verify(deliveryStateService).moveIfRequired(TASK_ID, DeliveryState.DELIVERY_BLOCKED,
+                "CANDIDATE_NOT_READY");
+        verify(taskTimelineService).recordEvent(
+                eq(TASK_ID), eq(SUB_TASK_ID),
+                eq(TimelineEventCode.GIT_WORKSPACE_ADVANCE_FAILED.code()),
+                eq(AgentRole.SYSTEM), eq(EXECUTOR_ID),
+                argThat(payload -> "candidate_not_ready".equals(payload.get("reason"))));
+    }
+
+    @Test
+    @DisplayName("★B4-2: 候选准备抛异常 ⇒ 不调用 LLM、不 complete、DELIVERY_BLOCKED(CANDIDATE_PREP_EXCEPTION)")
+    void candidatePrepareExceptionBlocksBeforeReview() {
+        when(subTaskService.getView(SUB_TASK_ID)).thenReturn(reviewSubTaskWithGit());
+        when(gitBoundarySyncService.prepareAndVerifyForReview(SUB_TASK_ID))
+                .thenThrow(new IllegalStateException("task lock db down"));
+
+        reviewService.reviewSubTask(SUB_TASK_ID, EXECUTOR_ID);
+
+        verify(platformAgentExecutionService, never()).executeSync(anyLong(), any());
+        verify(subTaskService, never()).complete(anyLong());
+        verify(deliveryStateService).moveIfRequired(TASK_ID, DeliveryState.DELIVERY_BLOCKED,
+                "CANDIDATE_PREP_EXCEPTION");
+    }
+
+    @Test
+    @DisplayName("B4-2: NOTHING_TO_SYNC（无提交可集成）⇒ 不执行审核、不标 DELIVERY_BLOCKED")
+    void nothingToSyncSkipsReviewWithoutBlockingDelivery() {
+        when(subTaskService.getView(SUB_TASK_ID)).thenReturn(reviewSubTaskWithGit());
+        when(gitBoundarySyncService.prepareAndVerifyForReview(SUB_TASK_ID))
+                .thenReturn(new GitBoundarySyncService.Result(
+                        GitBoundarySyncService.Outcome.NOTHING_TO_SYNC, "执行方未提交任何内容", null, false));
+
+        reviewService.reviewSubTask(SUB_TASK_ID, EXECUTOR_ID);
+
+        verify(platformAgentExecutionService, never()).executeSync(anyLong(), any());
+        verify(subTaskService, never()).complete(anyLong());
+        verify(deliveryStateService, never()).moveIfRequired(anyLong(), any(), anyString());
+    }
+
+    @Test
+    @DisplayName("★B4-2: 通过判定后复验与规范守卫都以 candidateSha（base-sha..cand-sha）为对象")
+    void passVerdictVerifiesAndGuardsCandidateSnapshot() {
+        when(subTaskService.getView(SUB_TASK_ID)).thenReturn(reviewSubTaskWithGit());
+        when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class)))
+                .thenReturn(AgentResult.success(
+                        "{\"pass\": true, \"score\": 5, \"issues\": \"\", \"comment\": \"ok\"}",
+                        "stop", "llm", 100));
+
+        reviewService.reviewSubTask(SUB_TASK_ID, EXECUTOR_ID);
+
+        verify(gitBoundarySyncService).prepareAndVerifyForReview(SUB_TASK_ID);
+        verify(reviewVerificationService).verify(any(SubTaskView.class), eq("cand-sha"));
+        verify(reviewSpecGuard).verify(any(SubTaskView.class), eq("base-sha"), eq("cand-sha"));
+        verify(gitBoundarySyncService).recordReviewedSha(TASK_ID, SUB_TASK_ID, "cand-sha");
+        verify(subTaskService).complete(SUB_TASK_ID);
+        verify(gitBoundarySyncService).onSubTaskApproved(SUB_TASK_ID);
+    }
+
+    @Test
+    @DisplayName("★B4-2: 通过判定时候选缺失且补做失败 ⇒ 停 REVIEW fail-close（不 complete、不 promote）")
+    void missingCandidateAtApprovalFailsClosed() {
+        when(subTaskService.getView(SUB_TASK_ID)).thenReturn(reviewSubTaskWithGit());
+        when(gitBoundarySyncService.hasPreparedCandidate(SUB_TASK_ID)).thenReturn(false);
+        when(gitBoundarySyncService.prepareAndVerifyForReview(SUB_TASK_ID))
+                .thenReturn(new GitBoundarySyncService.Result(
+                        GitBoundarySyncService.Outcome.CANDIDATE_READY, "候选已就绪", "cand-sha", false))
+                .thenReturn(new GitBoundarySyncService.Result(
+                        GitBoundarySyncService.Outcome.ACCEPTANCE_FAILED, "验收失败", null, false));
+        when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class)))
+                .thenReturn(AgentResult.success(
+                        "{\"pass\": true, \"score\": 5, \"issues\": \"\", \"comment\": \"ok\"}",
+                        "stop", "llm", 100));
+
+        reviewService.reviewSubTask(SUB_TASK_ID, EXECUTOR_ID);
+
+        verify(gitBoundarySyncService, times(2)).prepareAndVerifyForReview(SUB_TASK_ID);
+        verify(subTaskService, never()).complete(anyLong());
+        verify(gitBoundarySyncService, never()).onSubTaskApproved(anyLong());
+        verify(deliveryStateService).moveIfRequired(TASK_ID, DeliveryState.DELIVERY_BLOCKED,
+                "CANDIDATE_NOT_READY");
+    }
+
+    @Test
+    @DisplayName("B4-2: 驳回 git 子任务 ⇒ 清理候选集成目录")
+    void rejectCleansCandidateIntegration() {
+        when(subTaskService.getView(SUB_TASK_ID)).thenReturn(reviewSubTaskWithGit());
+        when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class)))
+                .thenReturn(AgentResult.success(
+                        "{\"pass\": false, \"score\": 2, \"issues\": \"缺端点\", \"comment\": \"\"}",
+                        "stop", "llm", 100));
+
+        reviewService.reviewSubTask(SUB_TASK_ID, EXECUTOR_ID);
+
+        verify(gitBoundarySyncService).cleanupCandidate(SUB_TASK_ID);
+        verify(subTaskService, never()).complete(anyLong());
+        verify(gitBoundarySyncService, never()).onSubTaskApproved(anyLong());
     }
 
     @Test

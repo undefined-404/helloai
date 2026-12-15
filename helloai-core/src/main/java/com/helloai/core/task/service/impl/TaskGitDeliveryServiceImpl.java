@@ -7,6 +7,7 @@ import com.helloai.common.constant.AcceptanceKind;
 import com.helloai.common.constant.DeliveryState;
 import com.helloai.common.constant.ReviewResult;
 import com.helloai.common.constant.SubTaskStatus;
+import com.helloai.common.constant.TaskStatus;
 import com.helloai.common.constant.TimelineEventCode;
 import com.helloai.core.agent.port.AgentProfileSnapshot;
 import com.helloai.core.agent.runtime.git.BranchNaming;
@@ -27,6 +28,7 @@ import com.helloai.core.task.port.ReviewPort;
 import com.helloai.core.task.port.TaskGitDeliveryView;
 import com.helloai.core.task.service.DeliveryStateService;
 import com.helloai.core.task.service.TaskGitDeliveryService;
+import com.helloai.core.task.service.TaskLifecycleService;
 import com.helloai.core.task.service.TaskTimelineService;
 import com.helloai.core.task.service.TaskWorkspaceQueueService;
 import com.helloai.core.shared.util.CurrentUser;
@@ -80,6 +82,8 @@ public class TaskGitDeliveryServiceImpl implements TaskGitDeliveryService {
     private final WorkspaceLeaseService workspaceLeaseService;
     private final ReviewPort reviewPort;
     private final AgentService agentService;
+    /** 人工通过验收后重放收尾判据（任务 DONE 以交付签收为前置，见 tryCloseTask）。 */
+    private final TaskLifecycleService taskLifecycleService;
 
     @Override
     public TaskGitDeliveryView get(Long taskId) {
@@ -197,7 +201,7 @@ public class TaskGitDeliveryServiceImpl implements TaskGitDeliveryService {
         }
         TaskGitDeliveryView.Acceptance acceptance = buildAcceptance(taskId, state, required, evidence,
                 latestAcceptance, acceptancePayload, boundaryPayload, latestReview, repoDir, warnings);
-        TaskGitDeliveryView.Actions actions = buildActions(state);
+        TaskGitDeliveryView.Actions actions = buildActions(state, task);
 
         return new TaskGitDeliveryView(
                 taskId,
@@ -216,6 +220,13 @@ public class TaskGitDeliveryServiceImpl implements TaskGitDeliveryService {
     public void accept(Long taskId) {
         Task task = requireHumanAcceptable(taskId, "通过验收");
         deliveryStateService.moveTo(task.getId(), DeliveryState.HUMAN_ACCEPTED, "HUMAN_ACCEPTED");
+        // 签收是任务收尾的最后一个前置（TaskLifecycleServiceImpl#tryCloseTask）：通过后立刻重放收尾；
+        // 失败不把已提交的签收回滚为错误——巡检①（reconcileSettledTasks）会按同一判据补收尾。
+        try {
+            taskLifecycleService.tryCloseTask(task.getId());
+        } catch (Exception e) {
+            log.warn("通过验收后任务收尾失败（巡检兜底）: taskId={}, err={}", task.getId(), e.getMessage());
+        }
     }
 
     @Override
@@ -263,6 +274,9 @@ public class TaskGitDeliveryServiceImpl implements TaskGitDeliveryService {
      */
     private Task requireHumanAcceptable(Long taskId, String action) {
         Task task = requireVisibleTask(taskId);
+        if (isTaskTerminal(task)) {
+            throw new BizException(400, "任务已结束，交付状态只读，不可" + action + ": taskId=" + taskId);
+        }
         DeliveryState state = stateOf(task);
         if (state != DeliveryState.READY_FOR_HUMAN) {
             throw new BizException(400, "仅「待人工验收」状态可" + action + "，当前交付状态: " + state);
@@ -484,12 +498,22 @@ public class TaskGitDeliveryServiceImpl implements TaskGitDeliveryService {
         return "MISMATCH";
     }
 
-    private TaskGitDeliveryView.Actions buildActions(DeliveryState state) {
-        boolean canApprove = state == DeliveryState.READY_FOR_HUMAN;
+    private TaskGitDeliveryView.Actions buildActions(DeliveryState state, Task task) {
+        boolean terminal = isTaskTerminal(task);
+        boolean canApprove = !terminal && state == DeliveryState.READY_FOR_HUMAN;
         boolean canReject = canApprove;
-        boolean canRerun = state == DeliveryState.DELIVERY_BLOCKED;
-        String blockedReason = canApprove ? null : blockedReasonFor(state);
-        return new TaskGitDeliveryView.Actions(canApprove, canReject, canRerun, blockedReason);
+        boolean canRerun = !terminal && state == DeliveryState.DELIVERY_BLOCKED;
+        String blockedReason;
+        if (terminal) {
+            blockedReason = "任务已结束，交付信息只读";
+        } else {
+            blockedReason = canApprove ? null : blockedReasonFor(state);
+        }
+        return new TaskGitDeliveryView.Actions(canApprove, canReject, canRerun, terminal, blockedReason);
+    }
+
+    private static boolean isTaskTerminal(Task task) {
+        return task != null && (task.getStatus() == TaskStatus.DONE || task.getStatus() == TaskStatus.CANCELLED);
     }
 
     private static String blockedReasonFor(DeliveryState state) {

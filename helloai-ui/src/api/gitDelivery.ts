@@ -6,7 +6,8 @@ import type { GitDelivery } from '@/types'
  * Git 交付面板数据源（`GT-15` / `B4-3` + `GT-16b`）。
  *
  * <p>读端点返回四区只读聚合视图；accept / reject 只改 {@code delivery_state}，
- * 不改 {@code task.status}、不触发 merge / publish。</p>
+ * 不触发 merge / publish。任务 DONE 以交付签收为前置：待人工签收时任务保持执行中
+ * 并交出执行资源；accept 成功后会触发任务收尾判据，满足条件即转 DONE（面板随即只读）。</p>
  */
 export const gitDeliveryApi = {
   getByTask(taskId: number | string): Promise<GitDelivery> {

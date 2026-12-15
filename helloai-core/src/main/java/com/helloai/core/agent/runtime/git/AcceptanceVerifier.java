@@ -9,6 +9,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayDeque;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -69,6 +71,12 @@ public class AcceptanceVerifier {
      * 取 125 是为了避开已占用的语义（{@code 124}=超时、{@code 0}=成功、{@code -1}=通道错误）。</p>
      */
     public static final int EXIT_CODE_CWD_MISSING = 125;
+
+    /** 候选集成 clone 的容器内只读/验收根（`B4-2`）：候选验收与审核复验都跑在这里。 */
+    public static final String CANDIDATE_WORK_DIR = "/workspace/integration/repo";
+
+    private static final Pattern EXEC_REPO_CWD =
+            Pattern.compile("^/workspace/exec/s\\d+/repo(?:/(.*))?$");
 
     /**
      * 命令前缀：开启 {@code pipefail}，让管道不再吞掉真实的退出码。
@@ -206,6 +214,23 @@ public class AcceptanceVerifier {
      */
     public Result verify(Long taskId, Long subTaskId, AcceptanceCommand command, AcceptanceKind kind,
                          String expectedSha) {
+        return verifyInternal(taskId, subTaskId, command, kind, expectedSha, null);
+    }
+
+    /**
+     * 候选集体验收（`B4-2`）：工作目录固定映射到 {@link #CANDIDATE_WORK_DIR}，
+     * {@code expectedSha = candidateSha}。
+     *
+     * <p>与合并前的任务分支工作区无关：候选在独立 integration clone 上合并后验收，
+     * 失败时不发布也不改任务分支。</p>
+     */
+    public Result verifyForCandidate(Long taskId, Long subTaskId, AcceptanceCommand command,
+                                     AcceptanceKind kind, String candidateSha) {
+        return verifyInternal(taskId, subTaskId, command, kind, candidateSha, CANDIDATE_WORK_DIR);
+    }
+
+    private Result verifyInternal(Long taskId, Long subTaskId, AcceptanceCommand command,
+                                  AcceptanceKind kind, String expectedSha, String candidateRoot) {
         if (command == null) {
             if (isDocKind(kind)) {
                 return Result.notApplicable("文档类子任务未声明结构化验收命令（sub_task.context."
@@ -227,7 +252,18 @@ public class AcceptanceVerifier {
                     + "命令未执行；请把「已提交 / 已跟踪 / 已推送」交给平台校验，"
                     + "命令只断言文件与内容；★这不是验收不通过", command.cmd(), expectedSha);
         }
-        String workDir = resolveWorkDir(command);
+        String workDir;
+        if (candidateRoot != null) {
+            String declared = resolveWorkDir(command);
+            workDir = mapCandidateWorkDir(declared, candidateRoot);
+            if (workDir == null) {
+                return Result.environment("验收命令工作目录越界（不在 /workspace 下或无法映射到候选区）: "
+                        + declared + "；候选验收拒绝执行；★这不是验收不通过",
+                        command.cmd(), expectedSha);
+            }
+        } else {
+            workDir = resolveWorkDir(command);
+        }
         // ★cwd 失败必须有自己的退出码，不能让它混进「命令返回非零」
         //   沙箱命令的 cwd 固定 /workspace（SL-3），而验收要在仓库根跑，故显式 cd。
         //   用 `cd X && cmd` 的写法时，目录不在会得到一个普通非零码（1），与「测试没过」
@@ -248,6 +284,67 @@ public class AcceptanceVerifier {
                     command.cmd(), expectedSha);
         }
         return judge(command, response, workDir, expectedSha);
+    }
+
+    /**
+     * 候选验收 cwd 映射（纯函数）：默认目录与执行方/平台仓子路径一律归并到候选根；
+     * 候选根自身放行；{@code /workspace} 之外或含越界 {@code ..} ⇒ {@code null}（调用方 fail-close）。
+     */
+    public static String mapCandidateWorkDir(String cwd, String candidateRoot) {
+        if (candidateRoot == null || candidateRoot.isBlank()) {
+            return null;
+        }
+        String normalized = normalizePosix(cwd == null || cwd.isBlank()
+                ? AcceptanceCommand.DEFAULT_CWD : cwd.trim());
+        if (normalized == null || !(normalized.equals("/workspace") || normalized.startsWith("/workspace/"))) {
+            return null;
+        }
+        String root = normalizePosix(candidateRoot);
+        if (normalized.equals("/workspace") || normalized.equals("/workspace/repo")
+                || normalized.equals(root) || normalized.startsWith(root + "/")) {
+            return normalized.equals(root) || normalized.startsWith(root + "/")
+                    ? normalized : root;
+        }
+        if (normalized.startsWith("/workspace/repo/")) {
+            return root + normalized.substring("/workspace/repo".length());
+        }
+        Matcher exec = EXEC_REPO_CWD.matcher(normalized);
+        if (exec.matches()) {
+            String rest = exec.group(1);
+            return rest == null || rest.isBlank() ? root : root + "/" + rest;
+        }
+        if (normalized.equals("/workspace/exec") || normalized.startsWith("/workspace/exec/")) {
+            String rest = normalized.substring("/workspace/exec".length());
+            return root + rest;
+        }
+        // /workspace 下其它路径：保持相对候选根映射，拒绝静默改到宿主机绝对路径
+        return root + normalized.substring("/workspace".length());
+    }
+
+    /** POSIX 路径规范化（处理 `.` / `..` / 重复斜杠）；越出根返回 null。 */
+    private static String normalizePosix(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String path = raw.replace('\\', '/');
+        if (!path.startsWith("/")) {
+            return null;
+        }
+        ArrayDeque<String> stack = new ArrayDeque<>();
+        for (String segment : path.split("/")) {
+            if (segment.isEmpty() || segment.equals(".")) {
+                continue;
+            }
+            if (segment.equals("..")) {
+                if (stack.isEmpty()) {
+                    return null;
+                }
+                stack.removeLast();
+            } else {
+                stack.addLast(segment);
+            }
+        }
+        return stack.isEmpty() ? "/" : "/" + String.join("/", stack);
     }
 
     /** 验收类型是否为文档档（{@code STRUCTURAL} / {@code REVIEWED} / {@code ATTESTED}）。 */

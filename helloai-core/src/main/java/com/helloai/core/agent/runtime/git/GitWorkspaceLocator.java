@@ -153,6 +153,23 @@ public class GitWorkspaceLocator {
                 : WorkspaceLayout.execRepoDir(root, WorkspaceRef.task(taskId, subTaskId), subTaskId));
     }
 
+    /**
+     * 按绑定关系定位候选集成目录（写路径 / 首次 clone 用：不判平台仓是否存在）。
+     */
+    public Path boundIntegrationRepoDir(Long taskId) {
+        if (taskId == null || !gitProperties.isEnabled()) {
+            return null;
+        }
+        String root = workspaceRoot();
+        if (root == null || root.isBlank()) {
+            return null;
+        }
+        Long workspaceId = workspaceIdOf(taskId);
+        return Path.of(workspaceId != null
+                ? WorkspaceLayout.integrationRepoDir(root, WorkspaceRef.workspace(workspaceId, null))
+                : WorkspaceLayout.integrationRepoDir(root, WorkspaceRef.task(taskId, null)));
+    }
+
     /** 工作区根当前值（空白视为未配）；供调用方拼「哪种原因」的说明。 */
     public String workspaceRoot() {
         OpenSandboxProperties.Volume volume = sandboxProperties.getVolume();

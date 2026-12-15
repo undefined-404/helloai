@@ -1,5 +1,6 @@
 package com.helloai.core.task.listener;
 
+import com.helloai.core.shared.event.TaskAwaitingHumanAcceptanceEvent;
 import com.helloai.core.shared.event.TaskTerminalStateEvent;
 import com.helloai.core.task.service.TaskWorkspaceQueueService;
 import lombok.RequiredArgsConstructor;
@@ -41,6 +42,23 @@ public class TaskWorkspaceLeaseListener {
         } catch (Exception e) {
             log.warn("任务终态释放工作区租约失败（巡检兜底）: taskId={}, status={}, trigger={}, err={}",
                     event.getTaskId(), event.getStatus(), event.getTrigger(), e.getMessage());
+        }
+    }
+
+    /**
+     * 已交付待人工签收 ⇒ 交出执行权并接续排队任务（任务保持 {@code IN_PROGRESS}，等待签收后收尾）。
+     */
+    @Async("appEventExecutor")
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    public void onAwaitingHumanAcceptance(TaskAwaitingHumanAcceptanceEvent event) {
+        if (event == null || event.getTaskId() == null) {
+            return;
+        }
+        try {
+            taskWorkspaceQueueService.onAwaitingHumanAcceptance(event.getTaskId());
+        } catch (Exception e) {
+            log.warn("交付待签收释放工作区租约失败（巡检兜底）: taskId={}, err={}",
+                    event.getTaskId(), e.getMessage());
         }
     }
 }

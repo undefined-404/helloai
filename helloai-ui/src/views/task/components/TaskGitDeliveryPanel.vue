@@ -332,7 +332,37 @@
       <!-- ═══ ④ 操作 ═══ -->
       <footer class="gdp-actions">
         <div class="gdp-actions-note">
-          <template v-if="delivery.actions.blockedReason">
+          <template v-if="delivery.actions.canApprove">
+            <el-tag
+              type="success"
+              effect="plain"
+              size="small"
+            >
+              等待人工验收
+            </el-tag>
+            <span>平台永不自动合并主线，最终合并由你完成。</span>
+          </template>
+          <template v-else-if="delivery.state === 'HUMAN_ACCEPTED'">
+            <el-tag
+              type="success"
+              effect="plain"
+              size="small"
+            >
+              已人工验收
+            </el-tag>
+            <span>交付流程已结束，最终合并由你完成。</span>
+          </template>
+          <template v-else-if="delivery.actions.taskTerminal">
+            <el-tag
+              type="info"
+              effect="plain"
+              size="small"
+            >
+              只读
+            </el-tag>
+            <span>{{ delivery.actions.blockedReason || '任务已结束，交付信息只读' }}</span>
+          </template>
+          <template v-else-if="delivery.actions.blockedReason">
             <el-tag
               type="danger"
               effect="plain"
@@ -361,31 +391,33 @@
           >
             查看提交
           </el-button>
-          <el-button
-            size="small"
-            :disabled="acting || !delivery.actions.canRerun"
-            @click="emit('rerun')"
-          >
-            重跑验收
-          </el-button>
-          <el-button
-            size="small"
-            type="danger"
-            plain
-            :disabled="acting || !delivery.actions.canReject"
-            @click="handleReject"
-          >
-            驳回并返工
-          </el-button>
-          <el-button
-            size="small"
-            type="success"
-            :loading="acting"
-            :disabled="acting || !delivery.actions.canApprove"
-            @click="handleApprove"
-          >
-            通过验收
-          </el-button>
+          <template v-if="!delivery.actions.taskTerminal">
+            <el-button
+              size="small"
+              :disabled="acting || !delivery.actions.canRerun"
+              @click="emit('rerun')"
+            >
+              重跑验收
+            </el-button>
+            <el-button
+              size="small"
+              type="danger"
+              plain
+              :disabled="acting || !delivery.actions.canReject"
+              @click="handleReject"
+            >
+              驳回并返工
+            </el-button>
+            <el-button
+              size="small"
+              type="success"
+              :loading="acting"
+              :disabled="acting || !delivery.actions.canApprove"
+              @click="handleApprove"
+            >
+              通过验收
+            </el-button>
+          </template>
         </div>
       </footer>
     </template>
@@ -556,7 +588,7 @@ async function copyCheckout(): Promise<void> {
   }
 }
 
-/** 人工通过验收：只改 delivery_state（幂等同态 200），不动 task.status、不触发 merge/publish。 */
+/** 人工通过验收：改 delivery_state 为 HUMAN_ACCEPTED；后端随后重放任务收尾判据（全部子任务终态 ⇒ DONE）。 */
 async function handleApprove(): Promise<void> {
   if (!props.taskId || acting.value) return
   acting.value = true

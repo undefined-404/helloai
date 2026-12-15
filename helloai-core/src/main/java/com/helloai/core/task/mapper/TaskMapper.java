@@ -212,11 +212,15 @@ public interface TaskMapper extends BaseMapper<Task> {
      * 持有租约的在跑任务就是队列头；只数 {@code QUEUED} 会让第二个任务的位置显示 1/1，
      * 与用户看到的「有一单在跑、我排第二」不符。</p>
      *
+     * <p>{@code IN_PROGRESS} 且 {@code delivery_state = READY_FOR_HUMAN}（已交付待人工签收）不纳入：
+     * 此时任务仍非终态，但执行权已交出（租约已释放），不再占队列位置，否则排队任务的位置/总数会虚高。</p>
+     *
      * <p>只选轻量列（不选 {@code context} / 报告大字段），避免注解式查询绕开 typeHandler 映射。</p>
      */
     @Select("SELECT t.id, t.status, t.workspace_id, t.create_time, t.update_time FROM task t "
             + "WHERE t.workspace_id = #{workspaceId} AND t.deleted = 0 "
             + "AND t.status IN ('QUEUED', 'IN_PROGRESS') "
+            + "AND NOT (t.status = 'IN_PROGRESS' AND t.delivery_state = 'READY_FOR_HUMAN') "
             + "ORDER BY t.create_time ASC, t.id ASC")
     List<Task> selectWorkspaceQueue(@Param("workspaceId") Long workspaceId);
 

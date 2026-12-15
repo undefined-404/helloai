@@ -106,6 +106,28 @@ public class GitProperties {
      */
     private List<Credential> credentials = new ArrayList<>();
 
+    /** 任务级交付锁租约参数（B4-2 / B-3）；默认值写在代码里，不落 yml。 */
+    private Lock lock = new Lock();
+
+    /**
+     * 交付锁租约配置。
+     *
+     * <p>默认：TTL 900s（覆盖验收 300s + 合并/发布余量）、抢锁轮询 500ms、
+     * 抢锁总等待 900000ms（15min）。超时由调用方 fail-close（不发布）。</p>
+     */
+    @Data
+    public static class Lock {
+
+        /** 租约有效期（秒）。 */
+        private long ttlSeconds = 900;
+
+        /** 被占用时的轮询间隔（毫秒）。 */
+        private long pollIntervalMs = 500;
+
+        /** 单次 `withTaskLock` 最长等待（毫秒）；超时抛 TASK_LOCK_TIMEOUT。 */
+        private long acquireTimeoutMs = 900_000;
+    }
+
     /**
      * 单条远端凭证。
      *

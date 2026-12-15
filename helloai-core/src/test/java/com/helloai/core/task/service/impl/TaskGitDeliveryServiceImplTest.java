@@ -23,6 +23,7 @@ import com.helloai.core.task.port.LatestReview;
 import com.helloai.core.task.port.ReviewPort;
 import com.helloai.core.task.port.TaskGitDeliveryView;
 import com.helloai.core.task.service.DeliveryStateService;
+import com.helloai.core.task.service.TaskLifecycleService;
 import com.helloai.core.task.service.TaskTimelineService;
 import com.helloai.core.task.service.TaskWorkspaceQueueService;
 import com.helloai.core.shared.util.UserContext;
@@ -88,6 +89,8 @@ class TaskGitDeliveryServiceImplTest {
     private ReviewPort reviewPort;
     @Mock
     private AgentService agentService;
+    @Mock
+    private TaskLifecycleService taskLifecycleService;
 
     @InjectMocks
     private TaskGitDeliveryServiceImpl service;
@@ -241,6 +244,7 @@ class TaskGitDeliveryServiceImplTest {
         assertThat(view.actions().canApprove()).isTrue();
         assertThat(view.actions().canReject()).isTrue();
         assertThat(view.actions().canRerun()).isFalse();
+        assertThat(view.actions().taskTerminal()).isFalse();
         assertThat(view.actions().blockedReason()).isNull();
     }
 
@@ -370,7 +374,7 @@ class TaskGitDeliveryServiceImplTest {
     }
 
     @Test
-    @DisplayName("accept 委托 DeliveryStateService.moveTo(HUMAN_ACCEPTED)")
+    @DisplayName("accept 委托 DeliveryStateService.moveTo(HUMAN_ACCEPTED)，随后重放收尾判据")
     void acceptDelegatesMoveTo() {
         when(taskMapper.selectById(TASK_ID)).thenReturn(
                 task(DeliveryState.READY_FOR_HUMAN, WS_ID, new HashMap<>()));
@@ -379,6 +383,44 @@ class TaskGitDeliveryServiceImplTest {
         service.accept(TASK_ID);
 
         verify(deliveryStateService).moveTo(TASK_ID, DeliveryState.HUMAN_ACCEPTED, "HUMAN_ACCEPTED");
+        verify(taskLifecycleService).tryCloseTask(TASK_ID);
+    }
+
+    @Test
+    @DisplayName("任务已 DONE：面板只读（修改类动作全 false + taskTerminal + 只读原因）")
+    void doneTaskActionsAreReadOnly() {
+        Task done = task(DeliveryState.READY_FOR_HUMAN, WS_ID, new HashMap<>());
+        done.setStatus(TaskStatus.DONE);
+        when(taskMapper.selectById(TASK_ID)).thenReturn(done);
+        when(gitWorkspaceLocator.repoDir(TASK_ID)).thenReturn(null);
+
+        TaskGitDeliveryView view = service.get(TASK_ID);
+
+        assertThat(view.actions().canApprove()).isFalse();
+        assertThat(view.actions().canReject()).isFalse();
+        assertThat(view.actions().canRerun()).isFalse();
+        assertThat(view.actions().taskTerminal()).isTrue();
+        assertThat(view.actions().blockedReason()).isEqualTo("任务已结束，交付信息只读");
+    }
+
+    @Test
+    @DisplayName("任务已 DONE：accept / reject 均 400 且零写库（已完成不可再改交付状态）")
+    void doneTaskAcceptsNoWrites() {
+        Task done = task(DeliveryState.READY_FOR_HUMAN, WS_ID, new HashMap<>());
+        done.setStatus(TaskStatus.DONE);
+        when(taskMapper.selectById(TASK_ID)).thenReturn(done);
+
+        assertThatThrownBy(() -> service.accept(TASK_ID))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("任务已结束，交付状态只读")
+                .extracting(e -> ((BizException) e).getCode())
+                .isEqualTo(400);
+        assertThatThrownBy(() -> service.reject(TASK_ID, "已完成再驳回"))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("任务已结束，交付状态只读")
+                .extracting(e -> ((BizException) e).getCode())
+                .isEqualTo(400);
+        verifyNoInteractions(deliveryStateService, taskLifecycleService);
     }
 
     @Test

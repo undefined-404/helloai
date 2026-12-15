@@ -148,25 +148,50 @@ public class TaskWorkspaceQueueServiceImpl implements TaskWorkspaceQueueService 
             return;
         }
         try {
-            Long workspaceId = txTemplate().execute(status -> {
-                WorkspaceLease lease = workspaceLeaseService.findActiveByTask(taskId);
-                if (lease == null) {
-                    return workspaceOf(taskId);
-                }
-                workspaceLeaseService.release(lease.getId(),
-                        "task_terminal:" + statusNameOf(taskId));
-                taskTimelineService.recordEvent(taskId, null,
-                        TimelineEventCode.TASK_WORKSPACE_LEASE_RELEASED.code(), AgentRole.SYSTEM, null,
-                        Map.of("workspaceId", lease.getWorkspaceId(), "reason", "task_terminal"));
-                log.info("任务终态释放工作区租约: taskId={}, workspaceId={}", taskId, lease.getWorkspaceId());
-                return lease.getWorkspaceId();
-            });
-            if (workspaceId != null) {
-                resumeNext(workspaceId, "task_terminal");
-            }
+            releaseExecution(taskId, "task_terminal:" + statusNameOf(taskId),
+                    "task_terminal", "task_terminal");
         } catch (Exception e) {
             // 释放失败由巡检（TTL / 终态补偿）兜底；不能让事件线程把异常抛回发布方
             log.warn("任务终态释放工作区租约失败（巡检兜底）: taskId={}, err={}", taskId, e.getMessage());
+        }
+    }
+
+    @Override
+    public void onAwaitingHumanAcceptance(Long taskId) {
+        if (taskId == null) {
+            return;
+        }
+        try {
+            releaseExecution(taskId, "awaiting_human_acceptance",
+                    "awaiting_human_acceptance", "awaiting_human_acceptance");
+        } catch (Exception e) {
+            log.warn("交付待签收释放工作区租约失败（巡检兜底）: taskId={}, err={}", taskId, e.getMessage());
+        }
+    }
+
+    /**
+     * 交出任务持有的工作区租约并接续同 workspace 的排队任务。
+     *
+     * @param releaseReason  写入租约软删记录的释放原因
+     * @param timelineReason 写入时间线 {@code TASK_WORKSPACE_LEASE_RELEASED} 的 reason
+     * @param trigger        接续排队任务的触发来源
+     */
+    private void releaseExecution(Long taskId, String releaseReason, String timelineReason, String trigger) {
+        Long workspaceId = txTemplate().execute(status -> {
+            WorkspaceLease lease = workspaceLeaseService.findActiveByTask(taskId);
+            if (lease == null) {
+                return workspaceOf(taskId);
+            }
+            workspaceLeaseService.release(lease.getId(), releaseReason);
+            taskTimelineService.recordEvent(taskId, null,
+                    TimelineEventCode.TASK_WORKSPACE_LEASE_RELEASED.code(), AgentRole.SYSTEM, null,
+                    Map.of("workspaceId", lease.getWorkspaceId(), "reason", timelineReason));
+            log.info("任务交出工作区租约: taskId={}, workspaceId={}, reason={}",
+                    taskId, lease.getWorkspaceId(), timelineReason);
+            return lease.getWorkspaceId();
+        });
+        if (workspaceId != null) {
+            resumeNext(workspaceId, trigger);
         }
     }
 
@@ -252,6 +277,15 @@ public class TaskWorkspaceQueueServiceImpl implements TaskWorkspaceQueueService 
                     released++;
                     log.info("补偿释放非执行态任务的工作区租约: workspaceId={}, taskId={}, status={}, reason={}",
                             lease.getWorkspaceId(), lease.getTaskId(), task.getStatus(), reason);
+                }
+                continue;
+            }
+            if (task.getDeliveryState() == DeliveryState.READY_FOR_HUMAN) {
+                // 已交付待人工签收却仍持租约 = 交出事件丢失/发布前中断：补偿释放，避免每人等待期阻塞队列
+                if (workspaceLeaseService.release(lease.getId(), "awaiting_human_acceptance_compensation")) {
+                    released++;
+                    log.info("补偿释放待签收任务的工作区租约: workspaceId={}, taskId={}",
+                            lease.getWorkspaceId(), lease.getTaskId());
                 }
                 continue;
             }

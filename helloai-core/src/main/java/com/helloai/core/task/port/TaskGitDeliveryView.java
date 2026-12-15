@@ -90,6 +90,8 @@ public record TaskGitDeliveryView(
             boolean canApprove,
             boolean canReject,
             boolean canRerun,
+            /** 任务已处于终态（DONE / CANCELLED）：交付面板只读，前端隐藏修改类按钮 */
+            boolean taskTerminal,
             String blockedReason) {
     }
 }

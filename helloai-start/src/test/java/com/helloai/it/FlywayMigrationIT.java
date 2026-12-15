@@ -122,6 +122,13 @@ class FlywayMigrationIT extends AbstractItTestBase {
         assertNotNull(taskStatusCheck, "chk_task_status 必须存在");
         assertTrue(taskStatusCheck.contains("QUEUED"),
                 "V168: chk_task_status 必须包含 QUEUED（否则串行队列在库里不可达）");
+
+        // V170（B-3）：任务级数据库租约锁表
+        assertTrue(tableExists("git_task_lock"), "V170: git_task_lock 表应存在");
+        for (String col : new String[]{"task_id", "holder", "acquired_at", "heartbeat_at", "expires_at"}) {
+            assertTrue(columnExists("git_task_lock", col),
+                    "V170: git_task_lock." + col + " 应存在");
+        }
     }
 
     private boolean indexHasPredicate(String indexName, String predicate) {

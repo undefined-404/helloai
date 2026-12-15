@@ -6,7 +6,6 @@ import com.helloai.common.config.AgentDispatchProperties;
 import com.helloai.common.config.WatchdogProperties;
 import com.helloai.common.constant.AgentEventType;
 import com.helloai.common.constant.AgentRole;
-import com.helloai.common.constant.DeliveryState;
 import com.helloai.common.constant.ExecutionStatus;
 import com.helloai.common.constant.ManualInterventionReasons;
 import com.helloai.common.constant.RetryPolicy;
@@ -34,7 +33,6 @@ import com.helloai.core.task.projection.SubTaskSnapshotProjection;
 import com.helloai.core.task.score.ImplicitScoreCalculator;
 import com.helloai.core.task.score.ImplicitScoreCalculator.ScoreResult;
 import com.helloai.core.task.service.AttachmentService;
-import com.helloai.core.task.service.DeliveryStateService;
 import com.helloai.core.task.service.TaskAgentMemberService;
 import com.helloai.core.task.service.TaskTimelineService;
 import com.helloai.core.task.statemachine.SubTaskStateMachine;
@@ -109,8 +107,9 @@ public class SubTaskStateMachineServiceImpl implements SubTaskStateMachineServic
     private final ObjectProvider<AgentExecutionRecordService> agentExecutionRecordServiceProvider;
     /** Task-Team 成员表实时派生（G-031）：归属落库与入队同事务，失败即整体回滚。 */
     private final TaskAgentMemberService taskAgentMemberService;
-    /** 交付状态轴：子任务进入 REVIEW 时推进任务交付状态（best-effort）。 */
-    private final DeliveryStateService deliveryStateService;
+    /** 交付状态轴写点已迁至候选验收收口（B-1/B4-2）；仅保留构造兼容，不在此处写状态。 */
+    @SuppressWarnings("unused")
+    private final com.helloai.core.task.service.DeliveryStateService deliveryStateService;
 
     // ══════════════════════════════════════════════════════════════
     //  状态迁移唯一入口
@@ -175,16 +174,6 @@ public class SubTaskStateMachineServiceImpl implements SubTaskStateMachineServic
         boolean updated = subTaskMapper.updateById(subTask) > 0;
         if (!updated) {
             throw new BizException("并发修改，请重试");
-        }
-
-        if (newStatus == SubTaskStatus.REVIEW && subTask.getTaskId() != null) {
-            try {
-                deliveryStateService.moveIfRequired(subTask.getTaskId(), DeliveryState.REVIEWING,
-                        "sub_task_review");
-            } catch (Exception e) {
-                log.warn("推进交付状态失败（不阻断子任务状态流转）: taskId={}, subTaskId={}, err={}",
-                        subTask.getTaskId(), subTaskId, e.getMessage());
-            }
         }
 
         // 成员表实时派生：归属一落库就入队（upsert 按 task+agent 去重，重复派发零副作用）

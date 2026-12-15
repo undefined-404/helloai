@@ -385,6 +385,25 @@ public final class GitAuditReader {
         return id == null ? null : id.name();
     }
 
+    /**
+     * 读取仓库 HEAD 指向的提交 sha（`B4-2`：候选工作区与候选 sha 一致性校验用）。
+     *
+     * <p>JGit 只允许出现在 {@code runtime.git} 包（`GT-1`），故 review 侧不直接 open 仓库。</p>
+     *
+     * @param repoDir 仓库目录
+     * @return HEAD 提交 sha；目录不可读 / 空仓库 / 无 HEAD 时返回 {@code null}（调用方 fail-close）
+     */
+    public static String readHeadSha(Path repoDir) {
+        if (repoDir == null) {
+            return null;
+        }
+        try (Git git = Git.open(repoDir.toFile())) {
+            return shaOrNull(git.getRepository().resolve(Constants.HEAD));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     private static String describe(Exception e) {
         String message = e.getMessage();
         return message == null || message.isBlank() ? e.getClass().getSimpleName() : message;

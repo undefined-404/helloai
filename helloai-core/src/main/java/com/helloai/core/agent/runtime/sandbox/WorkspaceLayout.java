@@ -44,6 +44,9 @@ public final class WorkspaceLayout {
     /** 执行方目录的叶名前缀：{@code exec/s{subTaskId}}（{@code s} 与分支名 {@code -s{sid}} 同义）。 */
     public static final String EXEC_LEAF_ITEM_PREFIX = "s";
 
+    /** 候选集成独立 clone 的父目录名（`B4-2`）：{@code {root}/{kind}-{ownerId}/integration/repo}。 */
+    public static final String INTEGRATION_LEAF = "integration";
+
     private WorkspaceLayout() {
     }
 
@@ -140,6 +143,16 @@ public final class WorkspaceLayout {
      */
     public static String execRepoDir(String root, WorkspaceRef ref, long subTaskId) {
         return child(execDir(root, ref, subTaskId), REPO_LEAF);
+    }
+
+    /**
+     * 候选集成独立 clone 的仓库目录：{@code {root}/{kind}-{ownerId}/integration/repo}（`B4-2`）。
+     *
+     * <p>容器内挂载根为该任务工作区目录，叶名仍是 {@code repo}，故候选验收 / reviewer 只读路径为
+     * {@code /workspace/integration/repo}；任务分支只在最后 FF 推进，候选合并与验收不触碰平台仓。</p>
+     */
+    public static String integrationRepoDir(String root, WorkspaceRef ref) {
+        return child(child(dir(root, ref), INTEGRATION_LEAF), REPO_LEAF);
     }
 
     /** 去掉尾部路径分隔符（保留一个字符：{@code "/"} 是合法根，不能削成空串）。 */

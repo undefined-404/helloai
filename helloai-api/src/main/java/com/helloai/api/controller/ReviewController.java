@@ -58,10 +58,18 @@ public class ReviewController {
             throw new BizException("无法识别审查者身份，请通过 X-Agent-Id Header 或 Bearer 认证");
         }
 
-        ReviewRecord record = reviewService.createReview(
-                request.getSubTaskId(), reviewerAgentId, result,
-                request.getScore() != null ? request.getScore() : 3,
-                request.getIssues(), request.getComment(), request.getReworkAgentId());
+        int score = request.getScore() != null ? request.getScore() : 3;
+        ReviewRecord record;
+        if (result == ReviewResult.APPROVED) {
+            // B4-2 并发闭环：校验 / 候选准备 / 审核落库事务 / git 收口整条链路由服务在任务锁内串行执行
+            record = reviewService.approveManualReview(
+                    request.getSubTaskId(), reviewerAgentId, score,
+                    request.getIssues(), request.getComment(), request.getReworkAgentId());
+        } else {
+            record = reviewService.createReview(
+                    request.getSubTaskId(), reviewerAgentId, result,
+                    score, request.getIssues(), request.getComment(), request.getReworkAgentId());
+        }
         return R.ok(toResponse(record));
     }
 

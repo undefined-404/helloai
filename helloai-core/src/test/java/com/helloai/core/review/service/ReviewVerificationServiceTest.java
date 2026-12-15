@@ -24,11 +24,12 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * reviewer 侧确定性复验（`GT-6②`）单测。
+ * reviewer 侧确定性复验（`GT-6②` / `B4-2`）单测。
  *
  * <p>本类钉的是「什么情况该拦、什么情况不该拦」：只有 {@code FAILED} 构成
  * 「模型说通过、平台实测失败」的冲突；未声明命令 / 环境不可用 / 开关关闭都必须放行，
- * 否则沙箱缺工具会被误记成代码错，触发无意义返工。</p>
+ * 否则沙箱缺工具会被误记成代码错，触发无意义返工。B4-2 起复验对象改为候选工作区
+ * （{@code verifyForCandidate}，expectedSha = candidateSha）。</p>
  */
 @DisplayName("reviewer 侧复验（GT-6②）")
 class ReviewVerificationServiceTest {
@@ -51,30 +52,31 @@ class ReviewVerificationServiceTest {
 
         assertThat(outcome.status()).isEqualTo(AcceptanceVerifier.Status.NOT_APPLICABLE);
         assertThat(outcome.blocksPass()).isFalse();
-        verify(acceptanceVerifier, never()).verify(any(), any(), any(), any(), any());
+        verify(acceptanceVerifier, never()).verifyForCandidate(any(), any(), any(), any(), any());
     }
 
     @Test
     @DisplayName("命令通过 ⇒ PASSED，不构成冲突")
     void passedDoesNotBlock() {
-        when(acceptanceVerifier.verify(eq(10L), eq(22L), any(), any(), any()))
+        when(acceptanceVerifier.verifyForCandidate(eq(10L), eq(22L), any(), any(), eq("cand-1")))
                 .thenReturn(new AcceptanceVerifier.Result(
-                        AcceptanceVerifier.Status.PASSED, "ok", 0, "mvn test", "ok"));
+                        AcceptanceVerifier.Status.PASSED, "ok", 0, "mvn test", "ok", "cand-1"));
 
-        ReviewVerificationService.Outcome outcome = service.verify(subTaskWithCommand());
+        ReviewVerificationService.Outcome outcome = service.verify(subTaskWithCommand(), "cand-1");
 
         assertThat(outcome.status()).isEqualTo(AcceptanceVerifier.Status.PASSED);
         assertThat(outcome.blocksPass()).isFalse();
+        verify(acceptanceVerifier, never()).verify(any(), any(), any(), any(), any());
     }
 
     @Test
     @DisplayName("命令失败 ⇒ FAILED，构成「通过但实测失败」的冲突")
     void failedBlocksPass() {
-        when(acceptanceVerifier.verify(eq(10L), eq(22L), any(), any(), any()))
+        when(acceptanceVerifier.verifyForCandidate(eq(10L), eq(22L), any(), any(), eq("cand-1")))
                 .thenReturn(new AcceptanceVerifier.Result(
-                        AcceptanceVerifier.Status.FAILED, "exit 1", 1, "mvn test", "boom"));
+                        AcceptanceVerifier.Status.FAILED, "exit 1", 1, "mvn test", "boom", "cand-1"));
 
-        ReviewVerificationService.Outcome outcome = service.verify(subTaskWithCommand());
+        ReviewVerificationService.Outcome outcome = service.verify(subTaskWithCommand(), "cand-1");
 
         assertThat(outcome.status()).isEqualTo(AcceptanceVerifier.Status.FAILED);
         assertThat(outcome.blocksPass()).isTrue();
@@ -83,11 +85,11 @@ class ReviewVerificationServiceTest {
     @Test
     @DisplayName("环境不可用 ⇒ 不构成冲突（沙箱缺工具不是代码错）")
     void environmentUnavailableDoesNotBlock() {
-        when(acceptanceVerifier.verify(eq(10L), eq(22L), any(), any(), any()))
+        when(acceptanceVerifier.verifyForCandidate(eq(10L), eq(22L), any(), any(), eq("cand-1")))
                 .thenReturn(new AcceptanceVerifier.Result(
                         AcceptanceVerifier.Status.ENVIRONMENT_UNAVAILABLE, "no mvn", null, "mvn test", null));
 
-        ReviewVerificationService.Outcome outcome = service.verify(subTaskWithCommand());
+        ReviewVerificationService.Outcome outcome = service.verify(subTaskWithCommand(), "cand-1");
 
         assertThat(outcome.status()).isEqualTo(AcceptanceVerifier.Status.ENVIRONMENT_UNAVAILABLE);
         assertThat(outcome.blocksPass()).isFalse();
@@ -101,25 +103,25 @@ class ReviewVerificationServiceTest {
         ReviewVerificationService.Outcome outcome = service.verify(subTaskWithCommand());
 
         assertThat(outcome.status()).isEqualTo(AcceptanceVerifier.Status.NOT_APPLICABLE);
+        verify(acceptanceVerifier, never()).verifyForCandidate(any(), any(), any(), any(), any());
         verify(acceptanceVerifier, never()).verify(any(), any(), any(), any(), any());
     }
 
     @Test
     @DisplayName("执行通道抛异常 ⇒ 降级 ENVIRONMENT_UNAVAILABLE，不抛给评审链路")
     void channelExceptionDegrades() {
-        when(acceptanceVerifier.verify(eq(10L), eq(22L), any(), any(), any()))
+        when(acceptanceVerifier.verifyForCandidate(eq(10L), eq(22L), any(), any(), eq("cand-1")))
                 .thenThrow(new IllegalStateException("channel down"));
 
-        ReviewVerificationService.Outcome outcome = service.verify(subTaskWithCommand());
+        ReviewVerificationService.Outcome outcome = service.verify(subTaskWithCommand(), "cand-1");
 
         assertThat(outcome.status()).isEqualTo(AcceptanceVerifier.Status.ENVIRONMENT_UNAVAILABLE);
         assertThat(outcome.blocksPass()).isFalse();
     }
 
     @Test
-    @DisplayName("cwd 缺省 ⇒ 回落到 gitDispatch.workDir（平台仓尚未含执行者改动）")
-    void defaultsCwdToExecutorWorkDir() {
-        String workDir = "/workspace/exec/s22/repo";
+    @DisplayName("★B4-2：复验走候选验收（verifyForCandidate + candidateSha），不走旧 verify")
+    void usesCandidateVerificationAndReportsCandidateSha() {
         Map<String, Object> ctx = new HashMap<>();
         ctx.put(SubTaskContextKeys.ACCEPTANCE_COMMAND, Map.of(
                 "cmd", "test -f gt4-probe.txt", "spec", "maven"));
@@ -128,42 +130,34 @@ class ReviewVerificationServiceTest {
                 "baseSha", "abc123",
                 "branchName", "helloai/t10-s22-a1",
                 "startFrom", "fresh",
-                "workDir", workDir));
+                "workDir", "/workspace/exec/s22/repo"));
         SubTaskView subTask = new SubTaskView(22L, 10L, SubTaskStatus.REVIEW, null, 0,
                 "写接口文档", "整理 REST 接口清单", "接口文档", "覆盖全部端点", null, ctx, List.of());
         ArgumentCaptor<AcceptanceCommand> captor = ArgumentCaptor.forClass(AcceptanceCommand.class);
-        when(acceptanceVerifier.verify(eq(10L), eq(22L), captor.capture(), any(), any()))
+        when(acceptanceVerifier.verifyForCandidate(eq(10L), eq(22L), captor.capture(), any(), eq("cand-sha")))
                 .thenReturn(new AcceptanceVerifier.Result(
-                        AcceptanceVerifier.Status.PASSED, "ok", 0, "test -f gt4-probe.txt", "ok"));
+                        AcceptanceVerifier.Status.PASSED, "ok", 0, "test -f gt4-probe.txt", "ok", "cand-sha"));
 
-        service.verify(subTask);
+        ReviewVerificationService.Outcome outcome = service.verify(subTask, "cand-sha");
 
-        assertThat(captor.getValue().cwd()).isEqualTo(workDir);
+        assertThat(outcome.status()).isEqualTo(AcceptanceVerifier.Status.PASSED);
+        assertThat(captor.getValue().cmd()).isEqualTo("test -f gt4-probe.txt");
+        assertThat(captor.getValue().spec()).isEqualTo("maven");
+        verify(acceptanceVerifier).verifyForCandidate(eq(10L), eq(22L), any(), any(), eq("cand-sha"));
+        verify(acceptanceVerifier, never()).verify(any(), any(), any(), any(), any());
     }
 
     @Test
-    @DisplayName("cwd 声明平台默认 /workspace ⇒ 同样回落到执行者 workDir（规划器常见写法）")
-    void platformWorkspaceCwdFallsBackToExecutorWorkDir() {
-        String workDir = "/workspace/exec/s22/repo";
-        Map<String, Object> ctx = new HashMap<>();
-        ctx.put(SubTaskContextKeys.ACCEPTANCE_COMMAND, Map.of(
-                "cmd", "test -f gt4-probe.txt", "cwd", "/workspace"));
-        ctx.put("gitDispatch", Map.of(
-                "repoUrl", "https://gitee.com/acme/repo",
-                "baseSha", "abc123",
-                "branchName", "helloai/t10-s22-a1",
-                "startFrom", "fresh",
-                "workDir", workDir));
-        SubTaskView subTask = new SubTaskView(22L, 10L, SubTaskStatus.REVIEW, null, 0,
-                "写接口文档", "整理 REST 接口清单", "接口文档", "覆盖全部端点", null, ctx, List.of());
-        ArgumentCaptor<AcceptanceCommand> captor = ArgumentCaptor.forClass(AcceptanceCommand.class);
-        when(acceptanceVerifier.verify(eq(10L), eq(22L), captor.capture(), any(), any()))
+    @DisplayName("保留旧入口 verify(subTask) ⇒ 透传 candidateSha=null（不伪造候选绑定）")
+    void legacyEntryDelegatesWithNullCandidate() {
+        when(acceptanceVerifier.verifyForCandidate(eq(10L), eq(22L), any(), any(), eq(null)))
                 .thenReturn(new AcceptanceVerifier.Result(
-                        AcceptanceVerifier.Status.PASSED, "ok", 0, "test -f gt4-probe.txt", "ok"));
+                        AcceptanceVerifier.Status.PASSED, "ok", 0, "mvn test", "ok"));
 
-        service.verify(subTask);
+        ReviewVerificationService.Outcome outcome = service.verify(subTaskWithCommand());
 
-        assertThat(captor.getValue().cwd()).isEqualTo(workDir);
+        assertThat(outcome.status()).isEqualTo(AcceptanceVerifier.Status.PASSED);
+        verify(acceptanceVerifier).verifyForCandidate(eq(10L), eq(22L), any(), any(), eq(null));
     }
 
     private static SubTaskView subTaskWithCommand() {

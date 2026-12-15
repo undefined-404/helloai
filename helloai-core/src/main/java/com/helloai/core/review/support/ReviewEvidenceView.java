@@ -47,7 +47,11 @@ public record ReviewEvidenceView(
         String mechanicalCheck,
         String evidenceLedger,
         String mediaVisibility,
-        String testDimensionSignal
+        String testDimensionSignal,
+        String candidateSha,
+        String baseSha,
+        String candidateDiff,
+        String candidateWorkDir
 ) {
 
     public ReviewEvidenceView {
@@ -60,13 +64,17 @@ public record ReviewEvidenceView(
         evidenceLedger = evidenceLedger == null ? "" : evidenceLedger;
         mediaVisibility = mediaVisibility == null ? "" : mediaVisibility;
         testDimensionSignal = testDimensionSignal == null ? "" : testDimensionSignal;
+        candidateSha = candidateSha == null ? "" : candidateSha;
+        baseSha = baseSha == null ? "" : baseSha;
+        candidateDiff = candidateDiff == null ? "" : candidateDiff;
+        candidateWorkDir = candidateWorkDir == null ? "" : candidateWorkDir;
     }
 
     /** 兼容构造：仅五段证据（`RV-6` 历史调用点）。 */
     public ReviewEvidenceView(String executionOutput, String attachmentList, String attachmentContent,
                               String verificationSignal, String selfReviewSignal) {
         this(executionOutput, attachmentList, attachmentContent, verificationSignal, selfReviewSignal,
-                "", "", "", "");
+                "", "", "", "", "", "", "", "");
     }
 
     /** 兼容构造：七段证据（`VU-2` 之前的调用点与冻结快照读取）。 */
@@ -74,7 +82,7 @@ public record ReviewEvidenceView(
                               String verificationSignal, String selfReviewSignal,
                               String mechanicalCheck, String evidenceLedger) {
         this(executionOutput, attachmentList, attachmentContent, verificationSignal, selfReviewSignal,
-                mechanicalCheck, evidenceLedger, "", "");
+                mechanicalCheck, evidenceLedger, "", "", "", "", "", "");
     }
 
     /** 兼容构造：八段证据（`GT-6`② 之前的调用点；`testDimensionSignal` 缺省为空）。 */
@@ -82,7 +90,17 @@ public record ReviewEvidenceView(
                               String verificationSignal, String selfReviewSignal,
                               String mechanicalCheck, String evidenceLedger, String mediaVisibility) {
         this(executionOutput, attachmentList, attachmentContent, verificationSignal, selfReviewSignal,
-                mechanicalCheck, evidenceLedger, mediaVisibility, "");
+                mechanicalCheck, evidenceLedger, mediaVisibility, "", "", "", "", "");
+    }
+
+    /** 兼容构造：九段证据（`B4-2` 之前的调用点）。 */
+    public ReviewEvidenceView(String executionOutput, String attachmentList, String attachmentContent,
+                              String verificationSignal, String selfReviewSignal,
+                              String mechanicalCheck, String evidenceLedger, String mediaVisibility,
+                              String testDimensionSignal) {
+        this(executionOutput, attachmentList, attachmentContent, verificationSignal, selfReviewSignal,
+                mechanicalCheck, evidenceLedger, mediaVisibility, testDimensionSignal,
+                "", "", "", "");
     }
 
     /** 证据总字符数（冻结体积上限判定用；媒体说明也算冻结体积，与其余各段同口径）。 */
@@ -90,6 +108,7 @@ public record ReviewEvidenceView(
         return executionOutput.length() + attachmentList.length() + attachmentContent.length()
                 + verificationSignal.length() + selfReviewSignal.length()
                 + mechanicalCheck.length() + evidenceLedger.length() + mediaVisibility.length()
-                + testDimensionSignal.length();
+                + testDimensionSignal.length() + candidateSha.length() + baseSha.length()
+                + candidateDiff.length() + candidateWorkDir.length();
     }
 }
