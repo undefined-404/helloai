@@ -68,6 +68,9 @@ class PromptTemplateServiceImplTest {
         String webResearch = new String(entries.get(top + "skill-pack/eng-web-research.md"),
                 StandardCharsets.UTF_8);
         assertTrue(webResearch.contains("name: eng-web-research"), "规范正文应保留 frontmatter");
+        String verification = new String(entries.get(top + "skill-pack/eng-verification.md"),
+                StandardCharsets.UTF_8);
+        assertTrue(verification.contains("acceptanceCommand"), "验证规范应说明结构化验收命令");
 
         // SKILL.md 占位符已渲染：apiKey / baseUrl / agentId
         String skill = new String(entries.get(top + "SKILL.md"), StandardCharsets.UTF_8);
@@ -75,6 +78,11 @@ class PromptTemplateServiceImplTest {
         assertTrue(skill.contains("http://example.test:8080"), "SKILL.md 应渲染 baseUrl");
         assertTrue(skill.contains("42"), "SKILL.md 应渲染 agentId");
         assertFalse(skill.contains("<注册后填入>"), "SKILL.md 不应残留 apiKey 占位");
+        assertTrue(skill.contains("acceptanceKind"), "SKILL.md 应说明任务包验收判据类型");
+        assertTrue(skill.contains("acceptanceCommand"), "SKILL.md 应说明结构化验收命令");
+        assertTrue(skill.contains("requirementRefs"), "SKILL.md 应说明需求引用");
+        assertTrue(skill.contains("planRefs"), "SKILL.md 应说明 Plan 引用");
+        assertTrue(skill.contains("evidenceRefs"), "SKILL.md 应说明证据引用");
 
         // config.example.json：baseUrl 预填为实际服务地址，apiKey 保留模板占位（由下载者填写）
         String config = new String(entries.get(top + "scripts/config.example.json"), StandardCharsets.UTF_8);

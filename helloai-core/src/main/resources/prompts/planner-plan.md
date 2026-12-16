@@ -49,6 +49,9 @@
 6. `openDecisions` 写无法由需求或证据决定、需要用户拍板或后续验证的事项：每条给 `question`、
    `impact`（HIGH / MEDIUM / LOW）、`requirementRef`（对应 `UNK-xxx`，没有则空字符串）。
    需求规格中每条 `UNK-xxx` 若不能被证据回答，必须进入这里；高影响事项不得被隐藏。
+   **证据包已能回答的 UNK（例如 tables 已给出表结构、endpoints 已给出接口、configs 已给出
+   配置项）不得原样列为 HIGH openDecision**：必须把答案写进 `approach` / `impactedModules` /
+   `contractChanges` / `risks` 并带 `evidenceRef`；确实仍无法证实才保留 `openDecisions`。
 7. 简单任务可以给出短方案，但必须保留本 JSON 结构；不要为了凑字段编造影响面、契约或风险。
 8. **只输出一个 JSON 对象**，不要输出解释、前后缀或 Markdown 代码块标记。
 
@@ -79,5 +82,5 @@
 ## 输出前自检
 
 - 每条技术断言是否有真实 `evidenceRef`，或已显式标为未知 / 待查？
-- 每条 `UNK-xxx` 是否被证据回答，或已列入 `openDecisions`？
+- 每条 `UNK-xxx` 是否已被证据回答（并带 `evidenceRef`），或确实无法回答才列入 `openDecisions`？
 - 是否避免了修改需求终稿、实现未采纳方案或越过 outOfScope？

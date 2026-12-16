@@ -47,6 +47,12 @@ validationRules:
 
 ## 详细规范
 
+### 任务包结构化验收字段
+
+- 若任务包带 `acceptanceCommand`（`{cmd, spec, timeoutSeconds}` 中 `cmd` 非空），优先实际执行该命令，并把命令与真实输出写入 `VERIFICATION`；环境缺失、依赖不可达或命令无法运行时如实标注，禁止伪造 PASS。
+- `acceptanceKind` 与 `acceptance` 文本写法应一致：`AUTOMATED` 以可执行命令/断言为主；`STRUCTURAL` / `REVIEWED` / `ATTESTED` 按文本逐条完成结构、审查或留痕验证，不强套执行命令。
+- `requirementRefs` / `planRefs` / `evidenceRefs` 是只读的范围与证据基线引用，不是扩大实现范围的依据；证据引用须能定位到文件/行，不得编造。
+
 ### 最小证据集原则
 
 - 先回答「这个改动最可能在哪里出错」，再选验证手段：改 SQL → 数据层用例；改状态机 → 状态迁移用例；改接口契约 → 契约用例 + 一次真实调用。

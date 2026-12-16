@@ -106,6 +106,7 @@ class PlanAttemptDispatcherImplTest {
         when(planAttemptMapper.listPending(50)).thenReturn(List.of(a));
         when(planAttemptMapper.listRetryable(any(), anyInt())).thenReturn(List.of());
         when(taskService.getView(TASK_ID)).thenReturn(task(TaskStatus.PLANNING));
+        when(taskService.currentDecomposeAttempt(TASK_ID)).thenReturn("k-1");
         when(planAttemptService.claim(eq(1L), anyInt(), anyString(), any())).thenReturn(false);
 
         DispatchReport report = dispatcher.dispatchOnce(50);
@@ -121,12 +122,31 @@ class PlanAttemptDispatcherImplTest {
         when(planAttemptMapper.listPending(50)).thenReturn(List.of(a));
         when(planAttemptMapper.listRetryable(any(), anyInt())).thenReturn(List.of());
         when(taskService.getView(TASK_ID)).thenReturn(task(TaskStatus.PLANNING));
+        when(taskService.currentDecomposeAttempt(TASK_ID)).thenReturn("k-1");
         when(planAttemptService.claim(eq(1L), anyInt(), anyString(), any())).thenReturn(true);
 
         DispatchReport report = dispatcher.dispatchOnce(50);
 
         assertThat(report.redispatched()).isEqualTo(1);
         verify(plannerDecomposeAsyncService).executeDecompose(eq(TASK_ID), anyString(), anyInt());
+    }
+
+    @Test
+    @DisplayName("任务仍在 PLANNING 但当前 attempt 已换代：旧 attempt 判死，不重派")
+    void shouldAbandonStaleAttemptWhenTaskStillPlanning() {
+        PlanAttempt a = pendingDecompose(1L, 1);
+        when(planAttemptMapper.listPending(50)).thenReturn(List.of(a));
+        when(planAttemptMapper.listRetryable(any(), anyInt())).thenReturn(List.of());
+        when(taskService.getView(TASK_ID)).thenReturn(task(TaskStatus.PLANNING));
+        when(taskService.currentDecomposeAttempt(TASK_ID)).thenReturn("new-attempt");
+        when(planAttemptService.failTerminal(eq(1L), eq(1), anyString())).thenReturn(true);
+
+        DispatchReport report = dispatcher.dispatchOnce(50);
+
+        assertThat(report.abandoned()).isEqualTo(1);
+        assertThat(report.redispatched()).isZero();
+        verify(planAttemptService).failTerminal(eq(1L), eq(1), anyString());
+        verify(plannerDecomposeAsyncService, never()).executeDecompose(anyLong(), anyString(), anyInt());
     }
 
     @Test

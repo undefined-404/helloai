@@ -1,7 +1,9 @@
 package com.helloai.core.agent.service.impl;
 
 import com.helloai.common.base.BizException;
+import com.helloai.common.constant.SubTaskContextKeys;
 import com.helloai.common.constant.SubTaskStatus;
+import com.helloai.common.util.AcceptanceCommand;
 import com.helloai.core.agent.entity.AgentExecutionRecord;
 import com.helloai.core.agent.port.AttachmentPort;
 import com.helloai.core.agent.port.AttachmentRef;
@@ -15,6 +17,7 @@ import com.helloai.core.agent.service.McpReadModelService;
 import com.helloai.core.agent.service.McpToolService.AttachmentItem;
 import com.helloai.core.agent.service.McpToolService.GetDepsSummaryResult;
 import com.helloai.core.agent.service.McpToolService.InputAttachmentItem;
+import com.helloai.core.agent.service.McpToolService.PlanRefs;
 import com.helloai.core.agent.service.McpToolService.SubTaskDetail;
 import com.helloai.core.agent.support.AttachmentMediaAssembler;
 import com.helloai.core.shared.util.AttachmentContentPolicy;
@@ -319,6 +322,15 @@ public class McpReadModelServiceImpl implements McpReadModelService {
         detail.setDeliverable(subTask.deliverable());
         detail.setAcceptance(subTask.acceptance());
         detail.setConstraints(subTask.constraints());
+        // RT-9：任务包只增加可选需求 / 计划 / 证据引用与验证引用，旧载荷字段保持不变。
+        Map<String, Object> taskContext = subTask.context() == null ? Map.of() : subTask.context();
+        detail.setAcceptanceKind(text(taskContext.get(SubTaskContextKeys.ACCEPTANCE_KIND_DECLARED)));
+        AcceptanceCommand command = AcceptanceCommand.parse(
+                taskContext.get(SubTaskContextKeys.ACCEPTANCE_COMMAND));
+        detail.setAcceptanceCommand(command == null ? null : command.toMap());
+        detail.setRequirementRefs(requirementRefs(taskContext));
+        detail.setPlanRefs(planRefs(taskContext.get(SubTaskContextKeys.PLAN_REFS)));
+        detail.setEvidenceRefs(stringList(taskContext.get(SubTaskContextKeys.EVIDENCE_REFS)));
         // G-037：类型化约束文档引用随详情下发（外部 Agent 无进程内工具通道，只能靠此字段看见契约）
         detail.setConstraintRefs(subTask.constraintRefs() != null
                 ? subTask.constraintRefs() : Collections.emptyList());
@@ -336,6 +348,64 @@ public class McpReadModelServiceImpl implements McpReadModelService {
                 ? buildInputAttachmentItems(subTask) : Collections.emptyList());
         detail.setContributors(buildContributors(subTask));
         return detail;
+    }
+
+    private static List<String> requirementRefs(Map<String, Object> context) {
+        List<String> refs = stringList(context.get(SubTaskContextKeys.REQUIREMENT_REFS));
+        return refs.isEmpty() ? stringList(context.get(SubTaskContextKeys.COVERS)) : refs;
+    }
+
+    private static PlanRefs planRefs(Object raw) {
+        if (!(raw instanceof Map<?, ?> map)) {
+            return null;
+        }
+        Object version = map.get("planVersion");
+        Integer planVersion = version instanceof Number number
+                ? Integer.valueOf(number.intValue())
+                : parseInt(version);
+        String baseSha = text(map.get("baseSha"));
+        if (planVersion == null && baseSha == null) {
+            return null;
+        }
+        PlanRefs refs = new PlanRefs();
+        refs.setPlanVersion(planVersion);
+        refs.setBaseSha(baseSha);
+        return refs;
+    }
+
+    private static Integer parseInt(Object value) {
+        if (value instanceof Number number) {
+            return Integer.valueOf(number.intValue());
+        }
+        if (value instanceof CharSequence text && !text.toString().isBlank()) {
+            try {
+                return Integer.parseInt(text.toString().trim());
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static List<String> stringList(Object raw) {
+        if (!(raw instanceof List<?> list)) {
+            return Collections.emptyList();
+        }
+        List<String> values = new ArrayList<>();
+        for (Object item : list) {
+            if (item instanceof CharSequence text && !text.toString().isBlank()) {
+                values.add(text.toString().trim());
+            }
+        }
+        return List.copyOf(values);
+    }
+
+    private static String text(Object raw) {
+        if (raw instanceof CharSequence text) {
+            String value = text.toString().trim();
+            return value.isEmpty() ? null : value;
+        }
+        return null;
     }
 
     /**

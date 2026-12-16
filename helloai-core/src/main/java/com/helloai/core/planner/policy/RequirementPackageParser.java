@@ -63,7 +63,8 @@ public final class RequirementPackageParser {
     public static final String KEY_OPEN_QUESTIONS = "openQuestions";
 
     /** context 键：task.context 内需求包键名（拆解链读取点，与 runningSpec 键隔离）。 */
-    public static final String CONTEXT_KEY_REQUIREMENT_PACKAGE = "requirementPackage";
+    public static final String CONTEXT_KEY_REQUIREMENT_PACKAGE =
+            com.helloai.common.constant.TaskContextKeys.REQUIREMENT_PACKAGE;
 
     /**
      * 需求包键：交付物原型（TD-4，六值：BUILD / DOCUMENT / RESEARCH / DATA / OPERATE / DECIDE）。

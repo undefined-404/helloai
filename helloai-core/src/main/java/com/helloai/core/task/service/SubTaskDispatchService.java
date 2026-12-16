@@ -103,6 +103,21 @@ public interface SubTaskDispatchService {
     Long dispatchPendingSubTaskAuto(Long subTaskId, AgentRole role);
 
     /**
+     * 人工认领：把 PENDING 子任务指派给指定 Agent，并在指派前补齐 git 派发前置。
+     *
+     * <p><b>为什么不能直接走 {@code SubTaskService#claim}（GT-4 / GT-9）</b>：
+     * {@code claim} 只做 {@code PENDING → ASSIGNED} 的状态迁移；对 git 任务，
+     * {@code sub_task.context.gitDispatch}（repoUrl / 执行者分支 / baseSha / 起始点）
+     * 只能在派发前置里生成。直接认领后再让外部 Agent 调 {@code claimSubTask}，会被
+     * {@code git_dispatch_not_ready} 闸门拒绝，形成“已派发但无法开工”的半状态。</p>
+     *
+     * @param subTaskId 待认领的 PENDING 子任务
+     * @param agentId   人工指定的执行者
+     * @throws BizException 子任务不存在 / 非 PENDING / Agent 不存在 / git 派发前置未满足
+     */
+    void assignPendingSubTask(Long subTaskId, Long agentId);
+
+    /**
      * 二次自动选人（离线重派的**补偿路径**，G-015 B2.1）。
      *
      * <p>与 {@link #dispatchPendingSubTaskAuto} 同流程（依赖守卫 → 重派闸门 → 选人 → assignNext），

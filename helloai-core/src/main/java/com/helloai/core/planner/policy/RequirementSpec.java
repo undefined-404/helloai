@@ -7,6 +7,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -14,7 +15,8 @@ import java.util.Set;
  * 需求规格（`RT-2` / `TD-13 S0`）：把终稿需求包归一化为带稳定 ID 的可引用条目。
  *
  * <p><b>事实源不变</b>：本对象只是 {@link RequirementPackage} 的派生视图，不反向改写
- * `final_package` / `task.context.requirementPackage`。ID 只在一次规划版本内稳定；
+ * `final_package`；任务上下文的规划输入副本可由用户决策 / 证据回答追加
+ * `decisions` / `assumptions` 后重建本快照，并记录时间线审计。ID 只在该规划输入内稳定；
  * 需求内容变化时应生成新的规划输入快照。</p>
  *
  * <p><b>ID 只做确定性分配</b>：不调用 LLM 抽取需求，也不猜「用户没写但可能想要」的条目。
@@ -188,6 +190,36 @@ public record RequirementSpec(
         return id != null && coverIds().contains(id);
     }
 
+    /**
+     * 未决项是否已被需求级 `decisions` / `assumptions` 回答或显式接受（`RT-7` 的 accepted 口径）。
+     *
+     * <p>与 `PlanCheckEvaluator` 的文本匹配保持一致：去空白 / 标点后包含即可，避免用户
+     * 在方案审阅页补充的决策因措辞略有差异仍被重复阻断。</p>
+     */
+    @JsonIgnore
+    public boolean acceptsUnknown(RequirementItem unknown) {
+        if (unknown == null) {
+            return false;
+        }
+        String needle = normalize(unknown.text());
+        if (needle.isEmpty()) {
+            return false;
+        }
+        for (DecisionItem decision : decisions) {
+            if (decision != null
+                    && (matches(needle, normalize(decision.topic()))
+                    || matches(needle, normalize(decision.choice())))) {
+                return true;
+            }
+        }
+        for (RequirementItem assumption : assumptions) {
+            if (assumption != null && matches(needle, normalize(assumption.text()))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** 是否有任何可引用的需求内容（RAW 空文本时为 true 也视为空规格）。 */
     @JsonIgnore
     public boolean isEmpty() {
@@ -205,5 +237,18 @@ public record RequirementSpec(
 
     private static boolean isBlank(String value) {
         return value == null || value.isBlank();
+    }
+
+    private static String normalize(String value) {
+        return value == null ? "" : value
+                .replaceAll("[\\s\\p{Punct}，。；：、！？（）【】《》“”‘’·—…]", "")
+                .toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean matches(String needle, String haystack) {
+        if (needle.isEmpty() || haystack.isEmpty()) {
+            return false;
+        }
+        return haystack.contains(needle) || needle.contains(haystack);
     }
 }

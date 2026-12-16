@@ -120,4 +120,21 @@ class RequirementSpecTest {
         assertThat(result.tasksWithoutCoverage()).containsExactly("T3");
         assertThat(result.invalidIds()).containsExactly("R-999");
     }
+
+    @Test
+    @DisplayName("已决策 / 显式假设接受的 UNK：acceptsUnknown 为真，渲染时不再作为待确认项注入")
+    void acceptedUnknownIsFilteredFromPrompt() {
+        RequirementPackage pkg = new RequirementPackage(
+                "统一接口", List.of(), List.of(), List.of(), List.of(), List.of(),
+                List.of("是否统一接口风格"), List.of(), null,
+                List.of(new RequirementPackage.Decision("是否统一接口风格", "统一 REST", "用户确认")));
+        RequirementSpec spec = RequirementSpec.fromPackage(pkg, "t", "d");
+
+        assertThat(spec.acceptsUnknown(spec.openQuestions().get(0))).isTrue();
+        assertThat(spec.acceptsUnknown(new RequirementSpec.RequirementItem("UNK-002", "未覆盖问题"))).isFalse();
+        assertThat(RequirementSpecRenderer.render(spec))
+                .doesNotContain("[UNK-001]")
+                .contains("- 已定决策：")
+                .contains("[DEC-001] 是否统一接口风格 → 统一 REST");
+    }
 }

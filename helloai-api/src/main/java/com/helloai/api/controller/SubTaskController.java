@@ -81,10 +81,15 @@ public class SubTaskController {
     @PostMapping
     public R<SubTaskResponse> create(@Valid @RequestBody CreateSubTaskRequest req) {
         SubTask subTask = toEntity(req, resolveTaskPriority(req.getTaskId()));
-        subTask = subTaskService.create(subTask, req.getAssignedAgent());
+        Long assignedAgent = req.getAssignedAgent();
+        subTask = subTaskService.create(subTask, null);
         log.info("子任务创建: id={}, title={}, taskId={}", subTask.getId(), req.getTitle(), req.getTaskId());
 
-        if (req.getAssignedAgent() == null && agentDispatchProperties.isAutoAssignOnCreate()) {
+        if (assignedAgent != null) {
+            // 指派必须走派发入口：git 任务要先补 gitDispatch，再触发 claim。
+            subTaskDispatchService.assignPendingSubTask(subTask.getId(), assignedAgent);
+            subTask = subTaskService.getById(subTask.getId());
+        } else if (agentDispatchProperties.isAutoAssignOnCreate()) {
             subTaskDispatchService.dispatchPendingSubTaskAuto(subTask.getId(), AgentRole.EXECUTOR);
             subTask = subTaskService.getById(subTask.getId());
         }
@@ -374,7 +379,7 @@ public class SubTaskController {
             case ASSIGNED -> {
                 Object agentId = body.get("agentId");
                 if (agentId != null) {
-                    subTaskService.claim(subTaskId, Long.valueOf(agentId.toString()));
+                    subTaskDispatchService.assignPendingSubTask(subTaskId, Long.valueOf(agentId.toString()));
                 }
             }
             case IN_PROGRESS -> subTaskService.start(subTaskId);
@@ -390,7 +395,7 @@ public class SubTaskController {
     @SaCheckPermission("subtask:claim")
     @PostMapping("/claimById/{id}")
     public R<Void> claim(@PathVariable("id") Long id, @RequestParam("agentId") Long agentId) {
-        subTaskService.claim(id, agentId);
+        subTaskDispatchService.assignPendingSubTask(id, agentId);
         return R.ok();
     }
 

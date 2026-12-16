@@ -3,9 +3,12 @@ package com.helloai.core.task.service;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.helloai.common.base.BizException;
+import com.helloai.common.constant.SubTaskContextKeys;
 import com.helloai.common.constant.SubTaskStatus;
+import com.helloai.common.constant.TaskContextKeys;
 import com.helloai.common.constant.TaskArchetype;
 import com.helloai.common.constant.TaskStatus;
+import com.helloai.common.util.DraftGateChecker;
 import com.helloai.core.task.entity.Task;
 import com.helloai.core.task.mapper.TaskMapper;
 import com.helloai.core.task.port.SubTaskView;
@@ -90,6 +93,22 @@ class TaskDerivationServiceImplTest {
         return new SubTaskView(5L, PARENT_TASK_ID, SubTaskStatus.PENDING, null, null, "拆出报表引擎", "实现报表引擎并接入数据源", "引擎代码完整版本", "运行 pytest 输出 5 passed", null, null, Map.of(), List.of(), List.of(), null, "MEDIUM", 0, List.of("draft-skill"), null, Map.of(), null, null, 0, null, null, CODE);
     }
 
+    private static SubTaskView draftWithPlanContext() {
+        java.util.Map<String, Object> context = new java.util.LinkedHashMap<>();
+        context.put(SubTaskContextKeys.COVERS, List.of("R-001", "AC-001"));
+        context.put(SubTaskContextKeys.EVIDENCE_REFS, List.of("abc:pom.xml:1"));
+        context.put(SubTaskContextKeys.PLAN_REFS, Map.of("planVersion", 2, "baseSha", "abc"));
+        context.put(SubTaskContextKeys.GATE_FINDINGS, DraftGateChecker.payload(List.of(
+                new DraftGateChecker.Finding(DraftGateChecker.GATE_PLAN_CHECK,
+                        DraftGateChecker.G3A_COVERAGE_GAP, DraftGateChecker.SEVERITY_WARN,
+                        CODE, "covers", "R-002 未覆盖", DraftGateChecker.FIX_B,
+                        DraftGateChecker.DISPOSITION_OPEN, DraftGateChecker.RULE_VERSION)), "now"));
+        return new SubTaskView(5L, PARENT_TASK_ID, SubTaskStatus.PENDING, null, null,
+                "拆出报表引擎", "实现报表引擎并接入数据源", "引擎代码完整版本", "运行 pytest 输出 5 passed",
+                null, null, context, List.of(), List.of(), null, "MEDIUM", 0, List.of("draft-skill"),
+                null, Map.of(), null, null, 0, null, null, CODE);
+    }
+
     @Test
     @DisplayName("派生：继承父任务 archetype/owner/SLA/策略，技能与优先级取草案，depth=父+1、round=历史最大+1")
     void shouldCreateDerivedTaskInheritingParent() {
@@ -127,6 +146,38 @@ class TaskDerivationServiceImplTest {
         assertThat(y.getAgentPolicy()).containsEntry("mode", "single");
         assertThat(view.id()).isEqualTo(DERIVED_TASK_ID);
         assertThat(view.depth()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("RT-9：草案派生继承原始需求快照、引用与 PlanCheck 结论")
+    void shouldInheritRequirementAndPlanContext() {
+        Task parent = parent(0);
+        Map<String, Object> parentContext = new java.util.LinkedHashMap<>();
+        parentContext.put(TaskContextKeys.REQUIREMENT_SPEC,
+                Map.of("source", "FINAL", "goal", "报表"));
+        parent.setContext(parentContext);
+        when(taskMapper.selectById(PARENT_TASK_ID)).thenReturn(parent);
+        when(taskMapper.selectMaxPlanDerivationRound(PARENT_TASK_ID, CODE)).thenReturn(0);
+        doAnswer(inv -> {
+            ((Task) inv.getArgument(0)).setId(DERIVED_TASK_ID);
+            return 1;
+        }).when(taskMapper).insert(any(Task.class));
+
+        service().createPlanDerivation(PARENT_TASK_ID, CODE, draftWithPlanContext());
+
+        ArgumentCaptor<Task> captor = ArgumentCaptor.forClass(Task.class);
+        verify(taskMapper).insert(captor.capture());
+        Map<String, Object> context = captor.getValue().getContext();
+        assertThat(context)
+                .containsEntry(TaskContextKeys.REQUIREMENT_SPEC, parentContext.get(TaskContextKeys.REQUIREMENT_SPEC))
+                .containsEntry(SubTaskContextKeys.REQUIREMENT_REFS, List.of("R-001", "AC-001"))
+                .containsEntry(SubTaskContextKeys.EVIDENCE_REFS, List.of("abc:pom.xml:1"))
+                .containsEntry(SubTaskContextKeys.PLAN_REFS, Map.of("planVersion", 2, "baseSha", "abc"))
+                .containsKey(TaskContextKeys.PLAN_CHECK)
+                .doesNotContainKey(SubTaskContextKeys.GATE_FINDINGS);
+        assertThat(DraftGateChecker.findingsOf(context.get(TaskContextKeys.PLAN_CHECK)))
+                .extracting(DraftGateChecker.Finding::ruleId)
+                .containsExactly(DraftGateChecker.G3A_COVERAGE_GAP);
     }
 
     @Test
@@ -290,6 +341,54 @@ class TaskDerivationServiceImplTest {
         assertThat(captor.getValue().getContext())
                 .as("父任务的 requirementPackage 属于另一个需求，整份复制会让 Y 读到过期上下文")
                 .doesNotContainKey("requirementPackage");
+    }
+
+    @Test
+    @DisplayName("RT-9：执行期重构继承父 SubTask 引用与父任务 PlanCheck / 需求快照")
+    void shouldInheritRequirementAndPlanContextOnRestructure() {
+        com.helloai.core.task.entity.SubTask parentSub = new com.helloai.core.task.entity.SubTask();
+        parentSub.setId(5L);
+        parentSub.setTaskId(PARENT_TASK_ID);
+        parentSub.setStatus(SubTaskStatus.RESTRUCTURING);
+        Map<String, Object> sourceContext = new java.util.LinkedHashMap<>();
+        sourceContext.put(SubTaskContextKeys.COVERS, List.of("R-003"));
+        sourceContext.put(SubTaskContextKeys.EVIDENCE_REFS, List.of("abc:Order.java:9"));
+        sourceContext.put(SubTaskContextKeys.PLAN_REFS, Map.of("planVersion", 2, "baseSha", "abc"));
+        parentSub.setContext(sourceContext);
+        when(subTaskMapper.selectById(5L)).thenReturn(parentSub);
+        Task parentTask = parent(0);
+        Map<String, Object> parentContext = new java.util.LinkedHashMap<>();
+        parentContext.put(TaskContextKeys.REQUIREMENT_SPEC,
+                Map.of("source", "FINAL", "goal", "报表"));
+        parentContext.put(TaskContextKeys.PLAN_CHECK, DraftGateChecker.payload(List.of(
+                new DraftGateChecker.Finding(DraftGateChecker.GATE_PLAN_CHECK,
+                        DraftGateChecker.G3A_COVERAGE_GAP, DraftGateChecker.SEVERITY_WARN,
+                        "c1", "covers", "R-002 未覆盖", DraftGateChecker.FIX_B,
+                        DraftGateChecker.DISPOSITION_OPEN, DraftGateChecker.RULE_VERSION)), "now"));
+        parentTask.setContext(parentContext);
+        when(taskMapper.selectById(PARENT_TASK_ID)).thenReturn(parentTask);
+        when(taskMapper.selectCount(any())).thenReturn(0L);
+        doAnswer(inv -> {
+            ((Task) inv.getArgument(0)).setId(DERIVED_TASK_ID);
+            return 1;
+        }).when(taskMapper).insert(any(Task.class));
+
+        com.helloai.core.task.port.TaskDraft draft = new com.helloai.core.task.port.TaskDraft(
+                "重构后的选点分析", "重做选点", TaskStatus.PENDING, Map.of(), "BUILD", List.of(), 7L);
+        service().createRestructureTask(draft, 5L);
+
+        ArgumentCaptor<Task> captor = ArgumentCaptor.forClass(Task.class);
+        verify(taskMapper).insert(captor.capture());
+        Map<String, Object> context = captor.getValue().getContext();
+        assertThat(context)
+                .containsEntry(SubTaskContextKeys.REQUIREMENT_REFS, List.of("R-003"))
+                .containsEntry(SubTaskContextKeys.EVIDENCE_REFS, List.of("abc:Order.java:9"))
+                .containsEntry(SubTaskContextKeys.PLAN_REFS, Map.of("planVersion", 2, "baseSha", "abc"))
+                .containsEntry(TaskContextKeys.REQUIREMENT_SPEC, parentContext.get(TaskContextKeys.REQUIREMENT_SPEC))
+                .containsKey(TaskContextKeys.PLAN_CHECK);
+        assertThat(DraftGateChecker.findingsOf(context.get(TaskContextKeys.PLAN_CHECK)))
+                .extracting(DraftGateChecker.Finding::ruleId)
+                .containsExactly(DraftGateChecker.G3A_COVERAGE_GAP);
     }
 
     @Test

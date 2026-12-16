@@ -37,6 +37,12 @@ public interface TaskDerivationService {
     List<TaskView> listActivePlanDerivations(Long parentTaskId);
 
     /**
+     * 列出同一根链下已经派生的任务（不含根自身，含历史 / 已取消行）——供 `RT-9`
+     * ProgressLedger 只读投影血缘；不参与派生判定。
+     */
+    List<TaskView> listDerivedTasks(Long rootTaskId);
+
+    /**
      * 草案期派生：建独立 Task `Y`（父锚、`depth+1`、继承 archetype / owner / SLA）。
      *
      * <p>落库即返回，不触发拆解——拆解是 planner 域的动作（`decompose(Y)`），

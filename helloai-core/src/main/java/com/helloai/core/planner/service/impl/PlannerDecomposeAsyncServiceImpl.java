@@ -843,6 +843,9 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
             changePlan = generateChangePlan(task, planner, requirementSpec, evidenceSummary,
                     evidencePack, planVersion, attemptId, attempt);
         }
+        // `RT-9`：执行任务包的 Plan 引用（计划版本 + 证据基线）。只在 FINAL 新链有 Plan；
+        // 写入草案上下文后随物化进入 sub_task，旧任务缺键保持未声明语义。
+        Map<String, Object> planRefs = planRefs(changePlan, planVersion, evidencePack);
         // G-010：粒度判定提前到主流程，renderPrompt 渲染与 buildDrafts 的 COARSE 校验共用一次判定
         PlannerGranularityResolver.GranularityDecision decision = granularityDecision(task);
         // `G-042`：附件清单与 prompt 必须同一次产出。清单写进 prompt 后 Planner 要跑十几分钟，
@@ -902,7 +905,7 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
         // 撞 `uk_plan_draft_code`，且冲突会被上层误判成幂等命中。
         int rootSeqStart = planDraftMapper.findMaxRootSeq(taskId) + 1;
         List<SubTaskDraft> drafts = buildDrafts(task, items, planner, decision, attemptId, rootSeqStart,
-                renderedPrompt.attachmentListing(), requirementSpec);
+                renderedPrompt.attachmentListing(), requirementSpec, planRefs);
 
         // ══ 事务边界：从这里到状态推进，要么全成功要么全回滚 ══
         PersistOutcome outcome = txTemplate().execute(
@@ -1217,10 +1220,44 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
 
     /** `RT-2`：需求包 → 带稳定 ID 的规划输入快照；不调用 LLM、不改写终稿。 */
     private RequirementSpec requirementSpecOf(TaskView task) {
-        return RequirementSpec.fromPackage(
-                RequirementPackageParser.fromContext(task.context()),
-                task.title(),
-                task.description());
+        RequirementPackage pkg = RequirementPackageParser.fromContext(task.context());
+        if (pkg != null && !pkg.isEmpty()) {
+            return RequirementSpec.fromPackage(pkg, task.title(), task.description());
+        }
+        // `RT-9`：派生任务没有新的 requirementPackage 时沿用父任务快照，保留原始需求 ID；
+        // 有新的终稿包时新包优先（用户重构后的需求不被旧快照覆盖）。
+        RequirementSpec inherited = storedRequirementSpec(task);
+        return inherited != null
+                ? inherited
+                : RequirementSpec.fromPackage(pkg, task.title(), task.description());
+    }
+
+    private RequirementSpec storedRequirementSpec(TaskView task) {
+        Object raw = task.context() == null
+                ? null : task.context().get(TaskContextKeys.REQUIREMENT_SPEC);
+        if (raw == null) {
+            return null;
+        }
+        try {
+            RequirementSpec spec = objectMapper.convertValue(raw, RequirementSpec.class);
+            return spec == null || spec.isEmpty() ? null : spec;
+        } catch (RuntimeException e) {
+            log.warn("需求规格快照反序列化失败（回落需求包 / RAW）: taskId={}, err={}",
+                    task.id(), e.getMessage());
+            return null;
+        }
+    }
+
+    private static Map<String, Object> planRefs(ChangePlan plan, int planVersion, EvidencePack pack) {
+        if (plan == null) {
+            return null;
+        }
+        Map<String, Object> refs = new LinkedHashMap<>();
+        refs.put("planVersion", planVersion);
+        if (pack != null && pack.baseSha() != null && !pack.baseSha().isBlank()) {
+            refs.put("baseSha", pack.baseSha());
+        }
+        return refs;
     }
 
     /**
@@ -2071,7 +2108,8 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
                                            PlannerGranularityResolver.GranularityDecision decision,
                                            String attemptId, int rootSeqStart,
                                            DecomposeContextSnapshotRenderer.AttachmentListing attachmentListing,
-                                           RequirementSpec requirementSpec) {
+                                           RequirementSpec requirementSpec,
+                                           Map<String, Object> planRefs) {
         Long taskId = task.id();
         // `ADR-008` §19.2：位置身份在**这一处**算出来（单段 <日期><任务内序号>），
         // 写进 SubTaskDraft，由 task 域原样落库。派生已改为独立 Task，不再产生子段编号。
@@ -2125,6 +2163,8 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
             List<String> covers = resolveCovers(item, requirementSpec);
             if (item.getCoversNode() != null && !item.getCoversNode().isNull()) {
                 context.put(SubTaskContextKeys.COVERS, covers);
+                // RT-9：执行侧按 requirementRefs 读取；与 covers 同值，避免任务包另做一次推断。
+                context.put(SubTaskContextKeys.REQUIREMENT_REFS, covers);
             }
             String enablingReason = resolveEnablingReason(item);
             if (enablingReason != null) {
@@ -2133,6 +2173,9 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
             List<String> evidenceRefs = resolveEvidenceRefs(item);
             if (item.getEvidenceRefsNode() != null && !item.getEvidenceRefsNode().isNull()) {
                 context.put(SubTaskContextKeys.EVIDENCE_REFS, evidenceRefs);
+            }
+            if (planRefs != null && !planRefs.isEmpty()) {
+                context.put(SubTaskContextKeys.PLAN_REFS, planRefs);
             }
             // `GT-8` 验收机的声明通道 —— 此前 `AcceptanceCommand.toMap()` **全仓零调用点**
             //（判据 39 第二形态：读取侧写好了、没人写），后果是验收机恒判 NOT_APPLICABLE

@@ -1,6 +1,8 @@
 package com.helloai.core.task.port;
 
 import java.util.List;
+import java.util.Collection;
+import java.util.Map;
 
 /**
  * 审查数据访问端口（§6.146 端口反转）：task 域消费方不依赖 review 域
@@ -23,6 +25,9 @@ public interface ReviewPort {
 
     /** 最新一轮审查摘要（结论/评分/评语）；无记录返回 null。 */
     ReviewSummary latestReviewSummary(Long subTaskId);
+
+    /** 批量取子任务最新一轮审查摘要（按 subTaskId 索引）；无记录的子任务不出现。 */
+    Map<Long, ReviewSummary> latestReviewSummaries(Collection<Long> subTaskIds);
 
     /** 任务下最新一条审查记录（跨全部子任务，按创建时间倒序）；无记录返回 null。 */
     LatestReview latestReviewByTaskId(Long taskId);

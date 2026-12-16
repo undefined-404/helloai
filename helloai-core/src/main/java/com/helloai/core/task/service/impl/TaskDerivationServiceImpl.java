@@ -3,8 +3,11 @@ package com.helloai.core.task.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.helloai.common.base.BizException;
+import com.helloai.common.constant.SubTaskContextKeys;
 import com.helloai.common.constant.SubTaskStatus;
+import com.helloai.common.constant.TaskContextKeys;
 import com.helloai.common.constant.TaskStatus;
+import com.helloai.common.util.DraftGateChecker;
 import com.helloai.common.util.ExecutionEnv;
 import com.helloai.core.agent.service.ProjectCatalogService;
 import com.helloai.core.task.entity.SubTask;
@@ -25,6 +28,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.time.OffsetDateTime;
 
 /**
  * 派生 Task 写原语实现（`ADR-008`）。
@@ -84,6 +88,18 @@ public class TaskDerivationServiceImpl implements TaskDerivationService {
     }
 
     @Override
+    public List<TaskView> listDerivedTasks(Long rootTaskId) {
+        if (rootTaskId == null) {
+            return List.of();
+        }
+        return taskMapper.selectList(new LambdaQueryWrapper<Task>()
+                        .eq(Task::getRootTaskId, rootTaskId)
+                        .ne(Task::getId, rootTaskId)
+                        .orderByAsc(Task::getId))
+                .stream().map(TaskServiceImpl::toView).toList();
+    }
+
+    @Override
     @Transactional(rollbackFor = Exception.class)
     public TaskView createPlanDerivation(Long parentTaskId, String parentDraftCode, SubTaskView draft) {
         if (parentTaskId == null || parentDraftCode == null || parentDraftCode.isBlank() || draft == null) {
@@ -106,6 +122,8 @@ public class TaskDerivationServiceImpl implements TaskDerivationService {
         derived.setTitle(draft.title());
         derived.setDescription(buildDerivedDescription(draft));
         derived.setStatus(TaskStatus.PENDING);
+        derived.setContext(inheritPlanContext(inheritExecutionEnv(null, parent.getContext()),
+                parent.getContext(), draft.context()));
         derived.setOwnerId(parent.getOwnerId());
         // GT-14：派生任务继承父任务的 workspace（同一仓库基线，不新建）
         assertWorkspaceUsable(parent.getWorkspaceId());
@@ -199,7 +217,9 @@ public class TaskDerivationServiceImpl implements TaskDerivationService {
         derived.setTitle(draft.title());
         derived.setDescription(draft.description());
         derived.setStatus(draft.status() != null ? draft.status() : TaskStatus.PENDING);
-        derived.setContext(inheritExecutionEnv(draft.context(), parentTask.getContext()));
+        derived.setContext(inheritPlanContext(
+                inheritExecutionEnv(draft.context(), parentTask.getContext()),
+                parentTask.getContext(), parentSub.getContext()));
         derived.setOwnerId(draft.ownerId() != null ? draft.ownerId() : parentTask.getOwnerId());
         // GT-14：草稿显式带了 workspace 用它，否则继承父任务（同一仓库基线）
         Long resolvedWorkspaceId = draft.workspaceId() != null ? draft.workspaceId() : parentTask.getWorkspaceId();
@@ -227,7 +247,8 @@ public class TaskDerivationServiceImpl implements TaskDerivationService {
         }
         // 建 Y 与父状态迁移同事务：避免「Y 已建但父仍停在重构中」的半状态（对账也看不见）
         subTaskStateMachineService.changeStatus(parentSubTaskId, SubTaskStatus.AWAITING_DERIVED, null,
-                Map.of("derivedTaskId", derived.getId(), "derivationReason", REASON_RESTRUCTURE));
+                Map.of(SubTaskContextKeys.DERIVED_TASK_ID, derived.getId(),
+                        "derivationReason", REASON_RESTRUCTURE));
         log.info("执行期派生任务已创建: parentSubTaskId={}, derivedTaskId={}, depth={}, round={}",
                 parentSubTaskId, derived.getId(), derivedDepth, round);
         return TaskServiceImpl.toView(derived);
@@ -258,7 +279,9 @@ public class TaskDerivationServiceImpl implements TaskDerivationService {
         derived.setTitle(draft.title());
         derived.setDescription(draft.description());
         derived.setStatus(draft.status() != null ? draft.status() : TaskStatus.PENDING);
-        derived.setContext(inheritExecutionEnv(draft.context(), parent.getContext()));
+        derived.setContext(inheritPlanContext(
+                inheritExecutionEnv(draft.context(), parent.getContext()),
+                parent.getContext(), draft.context()));
         derived.setOwnerId(draft.ownerId() != null ? draft.ownerId() : parent.getOwnerId());
         // GT-14：草稿显式带了 workspace 用它，否则继承父任务（同一仓库基线）
         Long resolvedWorkspaceId = draft.workspaceId() != null ? draft.workspaceId() : parent.getWorkspaceId();
@@ -384,6 +407,79 @@ public class TaskDerivationServiceImpl implements TaskDerivationService {
                 ? new LinkedHashMap<>() : new LinkedHashMap<>(draftContext);
         merged.putIfAbsent(ExecutionEnv.CONTEXT_KEY, inherited);
         return merged;
+    }
+
+    /**
+     * `RT-9`：派生任务继承原始需求 / PlanCheck 结论与执行侧引用。
+     *
+     * <p>只继承任务包需要的逻辑字段，不整份复制父任务 context：</p>
+     * <ul>
+     *   <li>需求规格：派生草稿没有新的需求包时，沿用父任务的 `RequirementSpec`，保留原始 ID；
+     *       用户重构产出了新需求包时尊重新包，不用旧快照覆盖；</li>
+     *   <li>需求 / 证据 / Plan 引用：从来源草案（草案期派生）或父 SubTask（执行期重构）原样复制；</li>
+     *   <li>PlanCheck 结论：优先当前来源草案的 `gateFindings`，否则继承父任务确认时的结论快照。</li>
+     * </ul>
+     */
+    private static Map<String, Object> inheritPlanContext(Map<String, Object> baseContext,
+                                                          Map<String, Object> parentTaskContext,
+                                                          Map<String, Object> sourceContext) {
+        Map<String, Object> merged = baseContext == null
+                ? new LinkedHashMap<>() : new LinkedHashMap<>(baseContext);
+        boolean hasNewRequirementInput = merged.containsKey(TaskContextKeys.REQUIREMENT_PACKAGE)
+                || merged.containsKey(TaskContextKeys.REQUIREMENT_SPEC);
+        if (!hasNewRequirementInput && parentTaskContext != null
+                && parentTaskContext.get(TaskContextKeys.REQUIREMENT_SPEC) != null) {
+            merged.put(TaskContextKeys.REQUIREMENT_SPEC,
+                    parentTaskContext.get(TaskContextKeys.REQUIREMENT_SPEC));
+        }
+        if (sourceContext != null) {
+            Object reqRefs = sourceContext.get(SubTaskContextKeys.REQUIREMENT_REFS);
+            if (reqRefs == null) {
+                reqRefs = sourceContext.get(SubTaskContextKeys.COVERS);
+            }
+            if (reqRefs != null) {
+                merged.putIfAbsent(SubTaskContextKeys.REQUIREMENT_REFS, reqRefs);
+            }
+            putIfPresent(merged, SubTaskContextKeys.EVIDENCE_REFS,
+                    sourceContext.get(SubTaskContextKeys.EVIDENCE_REFS));
+            putIfPresent(merged, SubTaskContextKeys.PLAN_REFS,
+                    sourceContext.get(SubTaskContextKeys.PLAN_REFS));
+        }
+        if (parentTaskContext != null) {
+            if (!merged.containsKey(SubTaskContextKeys.REQUIREMENT_REFS)) {
+                putIfPresent(merged, SubTaskContextKeys.REQUIREMENT_REFS,
+                        parentTaskContext.get(SubTaskContextKeys.REQUIREMENT_REFS));
+            }
+            if (!merged.containsKey(SubTaskContextKeys.EVIDENCE_REFS)) {
+                putIfPresent(merged, SubTaskContextKeys.EVIDENCE_REFS,
+                        parentTaskContext.get(SubTaskContextKeys.EVIDENCE_REFS));
+            }
+        }
+
+        List<DraftGateChecker.Finding> sourceFindings = sourceContext == null
+                ? List.of()
+                : DraftGateChecker.findingsOf(sourceContext.get(SubTaskContextKeys.GATE_FINDINGS));
+        if (!sourceFindings.isEmpty()) {
+            merged.put(TaskContextKeys.PLAN_CHECK,
+                    DraftGateChecker.payload(sourceFindings, OffsetDateTime.now().toString()));
+        } else {
+            Object sourcePlanCheck = sourceContext == null
+                    ? null : sourceContext.get(TaskContextKeys.PLAN_CHECK);
+            if (sourcePlanCheck != null) {
+                merged.putIfAbsent(TaskContextKeys.PLAN_CHECK, sourcePlanCheck);
+            } else if (parentTaskContext != null
+                    && parentTaskContext.get(TaskContextKeys.PLAN_CHECK) != null) {
+                merged.putIfAbsent(TaskContextKeys.PLAN_CHECK,
+                        parentTaskContext.get(TaskContextKeys.PLAN_CHECK));
+            }
+        }
+        return merged;
+    }
+
+    private static void putIfPresent(Map<String, Object> target, String key, Object value) {
+        if (value != null) {
+            target.putIfAbsent(key, value);
+        }
     }
 
     /**

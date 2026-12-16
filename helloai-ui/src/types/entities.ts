@@ -218,6 +218,110 @@ export interface PlanDraft {
   updateTime?: string | null
 }
 
+// ============================================================
+// RT-8 草案页只读摘要（对齐后端 core.planner.port.PlanReviewView）
+// ============================================================
+
+export interface PlanReview {
+  taskId: LongId
+  specSource: string | null
+  planVersion: number | null
+  plan: PlanSummary | null
+  evidence: PlanEvidence | null
+  coverage: PlanCoverage | null
+  pendingDecisions: PlanPendingDecision[]
+  findings: PlanGateFinding[]
+}
+
+export interface PlanSummary {
+  goal: string | null
+  nonGoals: string[] | null
+  approach: string | null
+  impactedModules: PlanImpactedModule[] | null
+  contractChanges: PlanContractChange[] | null
+  risks: PlanRisk[] | null
+  verificationStrategy: string | null
+  openDecisions: PlanOpenDecision[] | null
+}
+
+export interface PlanImpactedModule {
+  name: string | null
+  impact: string | null
+  evidenceRef: string | null
+}
+
+export interface PlanContractChange {
+  kind: string | null
+  description: string | null
+  evidenceRef: string | null
+}
+
+export interface PlanRisk {
+  description: string | null
+  mitigation: string | null
+  evidenceRef: string | null
+}
+
+export interface PlanOpenDecision {
+  question: string | null
+  impact: string | null
+  requirementRef: string | null
+}
+
+export interface PlanEvidence {
+  baseSha: string | null
+  status: string | null
+  missing: string[] | null
+}
+
+export interface PlanCoverage {
+  goal: string | null
+  targets: PlanCoverageTarget[]
+  uncoveredIds: string[]
+  unattributedTasks: PlanTaskGap[]
+  invalidCoverIds: string[]
+  openQuestions: PlanOpenQuestion[]
+  totalTargets: number
+  coveredTargets: number
+}
+
+export interface PlanCoverageTarget {
+  id: string
+  text: string | null
+  taskRefs: string[]
+  covered: boolean
+}
+
+export interface PlanTaskGap {
+  draftRef: string
+  title: string | null
+}
+
+export interface PlanOpenQuestion {
+  id: string
+  text: string | null
+}
+
+/** 仍需用户拍板/显式接受的高影响或未归属 UNK（由 PlanReviewView 投影）。 */
+export interface PlanPendingDecision {
+  requirementRef: string
+  requirementText: string | null
+  planQuestion: string | null
+  highImpact: boolean
+}
+
+export interface PlanGateFinding {
+  gate: string | null
+  ruleId: string
+  severity: string
+  draftRef: string | null
+  subject?: string | null
+  evidence: string | null
+  fixClass?: string | null
+  disposition?: string | null
+  ruleVersion?: string | null
+}
+
 // G-011 / TD-7 不确定性申报条目（对齐后端 Uncertainty 实体）：
 //   ASSUMPTION  已申报假设 —— 可自行验证、推翻即上报
 //   UNCONFIRMED 待确认缺口 —— 不知去哪查/怎么算，须先验证再动手，无法验证则 BLOCKED 上报

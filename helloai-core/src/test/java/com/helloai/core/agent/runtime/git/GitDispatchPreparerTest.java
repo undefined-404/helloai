@@ -561,6 +561,8 @@ class GitDispatchPreparerTest {
 
         // 派发前置本身成功（建执行者分支是本地动作）
         assertThat(result.status()).isEqualTo(GitDispatchPreparer.Status.PREPARED);
+        // 内部 LLM 走 exec clone，载荷必须保留 workDir
+        assertThat(result.payload().workDir()).isNotBlank();
 
         // ★核心断言：**一次远端调用都没有发生**。
         //   这条判据换过两版，都是「反证不红」逼出来的结论，记在这里免得下次再退回窄窗口：
@@ -660,6 +662,29 @@ class GitDispatchPreparerTest {
         assertThat(result.message()).contains("3 次");
         // 专有状态必须可辨认出是哪条时间线线索，否则处置人只能猜
         assertThat(result.message()).contains("git_remote_branch_prepare_failed");
+    }
+
+    @Test
+    @DisplayName("外部执行者（远端分支必需）载荷不带 workDir，避免候选误读内部 exec clone")
+    void externalPayloadOmitsInternalWorkDir() throws Exception {
+        Path remote = tempDir.resolve("remote-workdir.git");
+        Path seed = tempDir.resolve("seed-workdir");
+        Git.init().setBare(true).setDirectory(remote.toFile()).call().close();
+        String base = seedRepo(seed, remote);
+        Fixture f = new Fixture(gitProperties(true, seed, remote));
+
+        Map<String, Object> taskContext = new HashMap<>();
+        taskContext.put("repoUrl", uri(seed));
+        taskContext.put("baseSha", base);
+        taskContext.put(GitRemoteBranchIntent.KEY_READY, base);
+
+        GitDispatchPreparer.Result result = f.preparer.prepare(TASK_ID, SUB_TASK_ID,
+                taskContext, null, null, null, true);
+
+        assertThat(result.status()).isEqualTo(GitDispatchPreparer.Status.PREPARED);
+        assertThat(result.payload().workDir())
+                .as("外部执行者提交只在远端；载荷若带 workDir，候选集成会误读内部 exec clone")
+                .isNull();
     }
 
     @Test

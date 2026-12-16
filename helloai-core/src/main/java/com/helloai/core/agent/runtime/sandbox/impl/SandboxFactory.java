@@ -52,7 +52,10 @@ public class SandboxFactory {
     /** 沙箱生命周期上限（短 TTL；执行用沙箱短命，15min 足够，防资源泄漏）。 */
     private static final long SANDBOX_TIMEOUT_SECONDS = 900L;
 
-    /** SDK 请求超时（秒）：命令超时上限 300s + 60s 余量。 */
+    /**
+     * SDK 请求超时（秒）：仅作用于管理面 HTTP 请求与 SSE 建连；命令执行走 SSE 流读超时为 0，
+     * 长命令由 execd 的请求级 timeout 控制（验收来源可达 1800s），不受本值限制。
+     */
     private static final long REQUEST_TIMEOUT_SECONDS = 360L;
 
     /** 建沙箱失败时上报的 cause 上限（字符，600；防网关整页 HTML 把失败消息撑爆）。 */

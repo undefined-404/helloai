@@ -66,6 +66,21 @@ public final class SubTaskContextKeys {
     public static final String EVIDENCE_REFS = "evidenceRefs";
 
     /**
+     * 执行任务包的需求引用（`RT-9`）：{@code String[]}，与 {@link #COVERS} 同源、给执行侧
+     * 按 `R-xxx` / `AC-xxx` 追溯；缺失时由 `SubTaskDetail` 回落 {@link #COVERS}。
+     */
+    public static final String REQUIREMENT_REFS = "requirementRefs";
+
+    /**
+     * 执行任务包的 Plan 引用（`RT-9`）：{@code Map}（{@code planVersion} / {@code baseSha}）。
+     * 由拆解成功时写入草案上下文，随物化进入 `sub_task.context`；缺失 = 未绑定 Plan。
+     */
+    public static final String PLAN_REFS = "planRefs";
+
+    /** 派生任务引用（`ADR-008` / `RT-9`）：本子任务拆出去后对应的 `Task.id`。 */
+    public static final String DERIVED_TASK_ID = "derivedTaskId";
+
+    /**
      * 执行期重构轮次（{@code Integer}，每次进入 {@code RESTRUCTURING} 递增，`ADR-008` §12.3）。
      *
      * <p>与 {@code reworkCount} 正交：后者是「被驳回次数」的事实记录，改需求不等于驳回被撤销，

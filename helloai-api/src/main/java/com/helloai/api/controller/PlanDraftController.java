@@ -2,7 +2,9 @@ package com.helloai.api.controller;
 
 import com.helloai.common.base.R;
 import com.helloai.core.planner.port.PlanDraftView;
+import com.helloai.core.planner.port.PlanReviewView;
 import com.helloai.core.planner.service.PlanDraftService;
+import com.helloai.core.planner.service.PlanReviewService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -26,9 +28,16 @@ import java.util.List;
 public class PlanDraftController {
 
     private final PlanDraftService planDraftService;
+    private final PlanReviewService planReviewService;
 
     @GetMapping("/listByTaskId/{taskId}")
     public R<List<PlanDraftView>> listByTask(@PathVariable("taskId") Long taskId) {
         return R.ok(planDraftService.listByTask(taskId));
+    }
+
+    /** `RT-8`：草案页只读摘要（Plan / 需求覆盖 / PlanCheck findings）；不触发拆解。 */
+    @GetMapping("/review/{taskId}")
+    public R<PlanReviewView> review(@PathVariable("taskId") Long taskId) {
+        return R.ok(planReviewService.getByTaskId(taskId));
     }
 }

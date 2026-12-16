@@ -164,6 +164,7 @@ public enum TimelineEventCode {
     TASK_PLAN_ACCEPTANCE_PRECONDITION_UNMET("task_plan_acceptance_precondition_unmet", "验收前置未满足", "验收要求取回外部实证，但对应事实仍为待确认缺口（TD-11 只标注不阻断；核验侧是否豁免见 TD-12）"),
     TASK_PLAN_ACCEPTANCE_PRECONDITION_UNRESOLVABLE("task_plan_acceptance_precondition_unresolvable", "验收前置引用不可解析", "标注引用在本草案 uncertainties 内定位不到，按 fail-safe 不落标注（回落为无豁免）"),
     TASK_PLAN_CONFIRMED("task_plan_confirmed", "确认拆解", "拆解草案已确认"),
+    TASK_PLAN_DECISION_RESOLVED("task_plan_decision_resolved", "方案未决项已拍板", "用户/证据回答了高影响未决项，已写回任务规划输入并重新自检（payload 含 requirementRef / mode / answer）"),
     TASK_PLAN_CANCELLED_DRAFT_RETAINED("task_plan_cancelled_draft_retained", "保留已执行的取消草案", "重新拆解前清理旧草案时，部分 CANCELLED 行有执行痕迹被保留（删除会留下孤儿引用）"),
     TASK_PLAN_CONSTRAINTS_MISSING("task_plan_constraints_missing", "拆解约束缺失", "COARSE 粒度子项缺 constraints（记审计，不阻断落库）"),
     TASK_PLAN_APPROACH_UNSELECTED("task_plan_approach_unselected", "方案未选定", "需求包含候选方案但 selectedApproach 缺失/未命中（记审计；拆解侧按 UNCONFIRMED 处理）"),

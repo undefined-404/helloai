@@ -1,8 +1,11 @@
 package com.helloai.core.agent.runtime.sandbox.impl;
 
 import com.helloai.common.config.OpenSandboxProperties;
+import com.alibaba.opensandbox.sandbox.domain.models.execd.executions.Execution;
+import com.alibaba.opensandbox.sandbox.domain.models.execd.executions.ExecutionError;
 import com.helloai.core.agent.port.TaskTimelinePort;
 import com.helloai.core.agent.runtime.sandbox.ExecuteResponse;
+import com.helloai.core.agent.runtime.sandbox.SandboxCallOrigin;
 import com.helloai.core.agent.runtime.sandbox.SandboxCallLedger;
 import com.helloai.core.agent.runtime.sandbox.SandboxRuntime;
 import com.helloai.core.agent.runtime.sandbox.WorkspaceRef;
@@ -91,6 +94,37 @@ class OpenSandboxRuntimeTest {
         assertThat(OpenSandboxRuntime.resolveTimeoutSeconds(-5)).isEqualTo(300L);
         assertThat(OpenSandboxRuntime.resolveTimeoutSeconds(10)).isEqualTo(10L);
         assertThat(OpenSandboxRuntime.resolveTimeoutSeconds(9_999)).isEqualTo(300L);
+    }
+
+    @Test
+    @DisplayName("平台验收来源：声明 1800s 不被截成 300s；其他来源仍钳制到 300s")
+    void platformOriginTimeoutShouldAllow1800() {
+        assertThat(OpenSandboxRuntime.resolveTimeoutSeconds(1800, SandboxCallOrigin.PLATFORM))
+                .isEqualTo(1800L);
+        assertThat(OpenSandboxRuntime.resolveTimeoutSeconds(9_999, SandboxCallOrigin.PLATFORM))
+                .isEqualTo(1800L);
+        assertThat(OpenSandboxRuntime.resolveTimeoutSeconds(null, SandboxCallOrigin.PLATFORM))
+                .isEqualTo(300L);
+        assertThat(OpenSandboxRuntime.resolveTimeoutSeconds(1800, SandboxCallOrigin.EXECUTOR))
+                .isEqualTo(300L);
+        assertThat(OpenSandboxRuntime.resolveTimeoutSeconds(1800, SandboxCallOrigin.REVIEWER))
+                .isEqualTo(300L);
+    }
+
+    @Test
+    @DisplayName("execd 强杀（signal: killed / CommandExecError）判为环境终止，普通错误不误判")
+    void killedByExecdShouldRecognizeSignalKilled() {
+        Execution killed = new Execution("id", 1L, new java.util.ArrayList<>(),
+                new ExecutionError("CommandExecError", "error running commands: signal: killed", 0L,
+                        java.util.List.of()), null, null,
+                new com.alibaba.opensandbox.sandbox.domain.models.execd.executions.ExecutionLogs());
+        assertThat(OpenSandboxRuntime.killedByExecd(killed)).isTrue();
+
+        Execution plain = new Execution("id", 1L, new java.util.ArrayList<>(),
+                new ExecutionError("Error", "exit status 1", 0L, java.util.List.of()), null, 1,
+                new com.alibaba.opensandbox.sandbox.domain.models.execd.executions.ExecutionLogs());
+        assertThat(OpenSandboxRuntime.killedByExecd(plain)).isFalse();
+        assertThat(OpenSandboxRuntime.killedByExecd(new Execution())).isFalse();
     }
 
     @Test

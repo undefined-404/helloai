@@ -252,6 +252,328 @@
         </span>
       </div>
 
+      <!-- RT-8：Plan / 需求覆盖 / PlanCheck findings 只读摘要；放在任务图上方，不参与确认判定 -->
+      <div
+        v-if="drafts.length && hasPlanReview"
+        class="prd-review"
+      >
+        <div class="prd-review-head">
+          <div class="prd-review-title">
+            <el-icon><Document /></el-icon>
+            <span>方案与需求审阅</span>
+            <span class="prd-review-cap">审阅</span>
+          </div>
+          <el-button
+            link
+            size="small"
+            @click="planReviewOpen = !planReviewOpen"
+          >
+            {{ planReviewOpen ? '收起' : '展开' }}
+          </el-button>
+        </div>
+
+        <div
+          v-if="planReviewOpen"
+          class="prd-review-body"
+        >
+          <div
+            v-if="pendingDecisions.length"
+            class="prd-plan-card prd-decision-card"
+          >
+            <div class="prd-plan-subhead">
+              <span class="title">方案待拍板</span>
+              <span>{{ pendingDecisions.length }} 项需先处理</span>
+            </div>
+            <div class="prd-decision-tip">
+              这些是 Plan 级高影响 / 未归属未决项，不能只改某条草案的文本；请逐项给出决策，或显式接受为假设。提交后系统写回规划输入并重新自检。
+            </div>
+            <div
+              v-for="d in pendingDecisions"
+              :key="d.requirementRef"
+              class="prd-decision-row"
+            >
+              <div class="prd-decision-head">
+                <el-tag
+                  size="small"
+                  type="danger"
+                >
+                  {{ d.highImpact ? '高影响' : '阻断' }}
+                </el-tag>
+                <span class="prd-decision-ref">{{ d.requirementRef }}</span>
+                <span class="prd-decision-question">{{ d.planQuestion || d.requirementText }}</span>
+              </div>
+              <div
+                v-if="d.planQuestion && d.requirementText && d.planQuestion !== d.requirementText"
+                class="prd-decision-origin"
+              >
+                需求原文：{{ d.requirementText }}
+              </div>
+              <div class="prd-decision-controls">
+                <el-select
+                  v-model="pendingDecisionModes[d.requirementRef]"
+                  size="small"
+                  class="prd-decision-mode"
+                >
+                  <el-option
+                    label="作为决策"
+                    value="DECISION"
+                  />
+                  <el-option
+                    label="接受为假设"
+                    value="ASSUMPTION"
+                  />
+                </el-select>
+                <el-input
+                  v-model="pendingDecisionAnswers[d.requirementRef]"
+                  size="small"
+                  placeholder="填写结论 / 接受的假设内容"
+                  class="prd-decision-answer"
+                />
+                <el-input
+                  v-model="pendingDecisionReasons[d.requirementRef]"
+                  size="small"
+                  placeholder="依据 / 理由（选填，如仓库证据）"
+                  class="prd-decision-reason"
+                />
+              </div>
+            </div>
+            <div class="prd-decision-actions">
+              <el-button
+                type="primary"
+                size="small"
+                :loading="resolvingPendingDecisions"
+                @click="resolvePendingDecisions"
+              >
+                提交并重新自检
+              </el-button>
+              <span class="prd-decision-tip">选择「接受为假设」会以显式假设记录；高影响项请确认你能接受猜错的代价。</span>
+            </div>
+          </div>
+
+          <div
+            v-if="planSummary"
+            class="prd-plan-card"
+          >
+            <div class="prd-plan-subhead">
+              <span class="title">方案</span>
+              <span v-if="planVersionLabel">{{ planVersionLabel }}</span>
+              <span
+                v-if="planEvidence"
+                class="prd-plan-evidence"
+              >
+                证据基线 {{ planEvidence.baseSha ? planEvidence.baseSha.slice(0, 12) : '—' }}
+                · {{ planEvidence.status || '—' }}
+                <template v-if="planEvidence.missing?.length">
+                  · 缺失 {{ planEvidence.missing.length }} 项
+                </template>
+              </span>
+            </div>
+            <div
+              v-if="planSummary.goal"
+              class="prd-plan-field"
+            >
+              <span class="k">目标</span>
+              <span>{{ planSummary.goal }}</span>
+            </div>
+            <div
+              v-if="planSummary.approach"
+              class="prd-plan-field"
+            >
+              <span class="k">方案</span>
+              <span>{{ planSummary.approach }}</span>
+            </div>
+            <div
+              v-if="planSummary.nonGoals?.length"
+              class="prd-plan-field"
+            >
+              <span class="k">非目标</span>
+              <ul class="prd-plan-list">
+                <li
+                  v-for="(item, idx) in (planSummary.nonGoals || [])"
+                  :key="idx"
+                >
+                  {{ item }}
+                </li>
+              </ul>
+            </div>
+            <div
+              v-if="planSummary.impactedModules?.length"
+              class="prd-plan-field"
+            >
+              <span class="k">影响面</span>
+              <div class="prd-plan-inline-list">
+                <div
+                  v-for="(m, idx) in (planSummary.impactedModules || [])"
+                  :key="idx"
+                >
+                  {{ m.name }}<template v-if="m.impact">：{{ m.impact }}</template>
+                </div>
+              </div>
+            </div>
+            <div
+              v-if="planSummary.contractChanges?.length"
+              class="prd-plan-field"
+            >
+              <span class="k">契约变更</span>
+              <ul class="prd-plan-list">
+                <li
+                  v-for="(c, idx) in (planSummary.contractChanges || [])"
+                  :key="idx"
+                >
+                  {{ c.kind }}<template v-if="c.description">：{{ c.description }}</template>
+                </li>
+              </ul>
+            </div>
+            <div
+              v-if="planSummary.risks?.length"
+              class="prd-plan-field"
+            >
+              <span class="k">风险</span>
+              <ul class="prd-plan-list">
+                <li
+                  v-for="(r, idx) in (planSummary.risks || [])"
+                  :key="idx"
+                >
+                  {{ r.description }}<template v-if="r.mitigation">（缓解：{{ r.mitigation }}）</template>
+                </li>
+              </ul>
+            </div>
+            <div
+              v-if="planSummary.verificationStrategy"
+              class="prd-plan-field"
+            >
+              <span class="k">验证策略</span>
+              <span>{{ planSummary.verificationStrategy }}</span>
+            </div>
+            <div
+              v-if="planSummary.openDecisions?.length"
+              class="prd-plan-field"
+            >
+              <span class="k">Plan 未决记录</span>
+              <ul class="prd-plan-list">
+                <li
+                  v-for="(d, idx) in (planSummary.openDecisions || [])"
+                  :key="idx"
+                >
+                  {{ d.question }}
+                  <el-tag
+                    v-if="d.impact"
+                    size="small"
+                    type="warning"
+                  >
+                    {{ d.impact }}
+                  </el-tag>
+                  <span
+                    v-if="d.requirementRef"
+                    class="prd-plan-ref"
+                  >{{ d.requirementRef }}</span>
+                </li>
+              </ul>
+            </div>
+          </div>
+
+          <div
+            v-if="planCoverage"
+            class="prd-plan-card"
+          >
+            <div class="prd-plan-subhead">
+              <span class="title">需求覆盖</span>
+              <span>{{ planCoverage.coveredTargets }} / {{ planCoverage.totalTargets }}</span>
+              <span
+                v-if="planCoverage.uncoveredIds.length"
+                class="prd-plan-gap-badge"
+              >{{ planCoverage.uncoveredIds.length }} 项未覆盖</span>
+            </div>
+            <div
+              v-if="planCoverage.goal"
+              class="prd-plan-field"
+            >
+              <span class="k">需求目标</span>
+              <span>{{ planCoverage.goal }}</span>
+            </div>
+            <div class="prd-coverage-list">
+              <div
+                v-for="t in planCoverage.targets"
+                :key="t.id"
+                class="prd-coverage-row"
+                :class="{ 'is-gap': !t.covered }"
+              >
+                <el-tag
+                  size="small"
+                  :type="t.covered ? 'success' : 'warning'"
+                >
+                  {{ t.covered ? '已覆盖' : '未覆盖' }}
+                </el-tag>
+                <span class="id">{{ t.id }}</span>
+                <span class="text">{{ t.text || '（无文本）' }}</span>
+                <span
+                  v-if="t.taskRefs.length"
+                  class="refs"
+                >{{ t.taskRefs.join('、') }}</span>
+              </div>
+            </div>
+            <div
+              v-if="planCoverage.unattributedTasks.length"
+              class="prd-plan-gap"
+            >
+              未归属任务：
+              {{ planCoverage.unattributedTasks
+                .map(t => `${t.draftRef}${t.title ? `「${t.title}」` : ''}`)
+                .join('、') }}
+            </div>
+            <div
+              v-if="planCoverage.invalidCoverIds.length"
+              class="prd-plan-gap is-error"
+            >
+              无效 covers：{{ planCoverage.invalidCoverIds.join('、') }}
+            </div>
+            <div
+              v-if="planCoverage.openQuestions.length"
+              class="prd-plan-gap"
+            >
+              需求未决项：
+              {{ planCoverage.openQuestions
+                .map(q => `${q.id}${q.text ? `「${q.text}」` : ''}`)
+                .join('；') }}
+            </div>
+          </div>
+
+          <div
+            v-if="planCheckFindings.length"
+            class="prd-plan-card"
+          >
+            <div class="prd-plan-subhead">
+              <span class="title">PlanCheck 提示</span>
+              <span>{{ planCheckFindings.length }} 条</span>
+            </div>
+            <div
+              v-for="(f, idx) in planCheckFindings"
+              :key="`${f.ruleId}-${idx}`"
+              class="prd-plan-finding"
+            >
+              <el-tag
+                size="small"
+                :type="f.severity === 'block' ? 'danger' : 'warning'"
+              >
+                {{ f.severity === 'block' ? '阻断' : '提示' }}
+              </el-tag>
+              <el-tag
+                size="small"
+                effect="plain"
+              >
+                {{ planGateLabel(f.gate) }}
+              </el-tag>
+              <span class="evidence">{{ f.evidence || f.subject || '（无说明）' }}</span>
+              <span
+                v-if="f.draftRef"
+                class="ref"
+              >草案 {{ f.draftRef }}</span>
+              <span class="rule">{{ f.ruleId }}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <!-- 工具栏：搜索 / 优先级筛选 / 展开全部（原型工具栏左侧搜索+筛选、右侧展开） -->
       <div
         v-if="drafts.length"
@@ -1015,7 +1337,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onBeforeUnmount } from 'vue'
+import { ref, reactive, computed, watch, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -1028,7 +1350,7 @@ import { subTaskApi } from '@/api/subTask'
 import { useSkillCatalogStore } from '@/stores/skillCatalog'
 import { useAuthStore } from '@/stores/auth'
 import { TASK_STATUS_MAP } from '@/types/dialog'
-import type { Task, SubTask, PlanDraft, LongId, Uncertainty, AcceptanceKind } from '@/types'
+import type { Task, SubTask, PlanDraft, PlanReview, LongId, Uncertainty, AcceptanceKind } from '@/types'
 import { fmtTime } from '@/utils/tableConfig'
 import { sameId } from '@/utils/id'
 
@@ -1054,6 +1376,9 @@ const loadingDrafts = ref(false)
 const confirming = ref(false)
 const rejecting = ref(false)
 const drafts = ref<SubTask[]>([])
+// RT-8：草案页只读 Plan / 覆盖 / PlanCheck 摘要（不参与确认判定）
+const planReview = ref<PlanReview | null>(null)
+const planReviewOpen = ref(true)
 // 紧凑视图：长文本列（内容/交付物/自检/技能/不确定性）改由行首展开区查看，表内只留决策必需列
 const showVerboseColumns = false
 // 拆解异步化：草案由后台生成，弹窗打开即进入轮询等待态
@@ -1065,6 +1390,30 @@ const regeneratingId = ref<string | null>(null)
 // SP-16 单条删除进行中（按草案 code 记录）/ 重新自检进行中
 const deletingId = ref<string | null>(null)
 const rechecking = ref(false)
+const resolvingPendingDecisions = ref(false)
+// 方案待拍板表单：按 UNK 编号暂存用户输入，提交时一次性写回并重检。
+const pendingDecisionModes = reactive<Record<string, string>>({})
+const pendingDecisionAnswers = reactive<Record<string, string>>({})
+const pendingDecisionReasons = reactive<Record<string, string>>({})
+
+watch(() => planReview.value?.taskId, (taskId) => {
+  // 切换任务时清空上一任务的待拍板草稿，避免同编号 UNK 串答案。
+  if (taskId == null) return
+  for (const bucket of [pendingDecisionModes, pendingDecisionAnswers, pendingDecisionReasons]) {
+    for (const key of Object.keys(bucket)) delete bucket[key]
+  }
+})
+watch(
+  () => planReview.value?.pendingDecisions?.map(d => d.requirementRef).join(',') ?? '',
+  () => {
+    for (const item of planReview.value?.pendingDecisions || []) {
+      if (!pendingDecisionModes[item.requirementRef]) {
+        pendingDecisionModes[item.requirementRef] = 'DECISION'
+      }
+    }
+  },
+  { immediate: true }
+)
 
 const POLL_INTERVAL_MS = 3000
 const MAX_WAIT_MS = 5 * 60 * 1000
@@ -1140,6 +1489,7 @@ async function loadDrafts() {
   stopPolling()
   loadingDrafts.value = true
   drafts.value = []
+  planReview.value = null
   pollDeadline = Date.now() + MAX_WAIT_MS
   await pollOnce()
 }
@@ -1164,6 +1514,11 @@ async function pollOnce() {
       generating.value = false
       loadingDrafts.value = false
       stopProcTimers()
+      // RT-8：草案就绪后补拉只读摘要；失败不影响草案列表与确认流程。
+      planReview.value = null
+      planDraftApi.review(String(task.id))
+        .then((review) => { if (visible.value) planReview.value = review })
+        .catch(() => { /* 拦截器已提示；草案列表仍可用 */ })
       return
     }
     if (latest?.status === 'PENDING') {
@@ -1528,6 +1883,31 @@ function draftKey(row: SubTask): string {
 const gateBlockTotal = computed(() =>
   drafts.value.reduce((sum, d) => sum + blockCountOf(d), 0))
 
+// RT-8：Plan / 覆盖 / PlanCheck 只读展示。所有展示都来自后端只读投影，不参与确认判定。
+const planSummary = computed(() => planReview.value?.plan ?? null)
+const planCoverage = computed(() => planReview.value?.coverage ?? null)
+const planEvidence = computed(() => planReview.value?.evidence ?? null)
+const pendingDecisions = computed(() => planReview.value?.pendingDecisions ?? [])
+const planCheckFindings = computed(() =>
+  (planReview.value?.findings || []).filter(f =>
+    f.gate === 'gate6_plan_check' || f.gate === 'gate5_shape'))
+const hasPlanReview = computed(() =>
+  !!planSummary.value || !!planCoverage.value || pendingDecisions.value.length > 0
+  || planCheckFindings.value.length > 0)
+const planVersionLabel = computed(() =>
+  planReview.value?.planVersion ? `v${planReview.value.planVersion}` : '')
+
+const PLAN_GATE_LABELS: Record<string, string> = {
+  gate6_plan_check: '规划检查',
+  gate5_shape: '形态建议',
+  gate1_structure: '结构门',
+  gate2_quality: '质量门',
+  gate3_semantic: '语义门'
+}
+function planGateLabel(gate: string | null | undefined): string {
+  return gate ? (PLAN_GATE_LABELS[gate] || gate) : '规划检查'
+}
+
 // TD-2 验收判据下拉（「谁来判、怎么判」；默认 AUTOMATED = 改造前行为）
 const acceptanceKindOptions = [
   { value: 'AUTOMATED', label: '机器判（命令/断言）' },
@@ -1805,6 +2185,35 @@ async function handleDelete(row: SubTask) {
     ElMessage.success(`已删除该草案，剩余 ${res.remainingDrafts} 条；建议点「重新自检」复核方案`)
   } catch { /* 拦截器已弹错 */ }
   finally { deletingId.value = null }
+}
+
+// --- 方案待拍板：用户决策 / 显式假设写回任务规划输入，再重新自检 ---
+async function resolvePendingDecisions() {
+  if (!props.task || resolvingPendingDecisions.value) return
+  const items = pendingDecisions.value
+  if (!items.length) return
+  const payload: Array<{ requirementRef: string; mode: string; answer: string; reason?: string }> = []
+  for (const item of items) {
+    const answer = (pendingDecisionAnswers[item.requirementRef] || '').trim()
+    if (!answer) {
+      ElMessage.warning(`请先填写 ${item.requirementRef} 的结论或接受的假设`)
+      return
+    }
+    payload.push({
+      requirementRef: item.requirementRef,
+      mode: pendingDecisionModes[item.requirementRef] || 'DECISION',
+      answer,
+      reason: (pendingDecisionReasons[item.requirementRef] || '').trim() || undefined
+    })
+  }
+  resolvingPendingDecisions.value = true
+  try {
+    const review = await planDraftApi.resolvePlanDecisions(String(props.task.id), payload)
+    planReview.value = review
+    ElMessage.success('方案未决项已写回并重新自检')
+    await pollOnce()
+  } catch { /* 拦截器已弹错 */ }
+  finally { resolvingPendingDecisions.value = false }
 }
 
 // --- SP-16 重新自检：只跑规则闸并回写 findings，不推任务态、不触发语义门模型调用 ---
@@ -3025,6 +3434,252 @@ function handleOpCommand(cmd: string, row: SubTask) {
   border-color: var(--ha-primary-hover);
   background: var(--ha-primary-hover);
   color: #fff;
+}
+
+/* ============================================================
+   RT-8：草案页 Plan / 需求覆盖 / PlanCheck 只读摘要
+   只展示规划输入区快照与暂存区 findings；不改变确认 / 驳回主流程
+   ============================================================ */
+.prd-review {
+  margin-top: 14px;
+  border: 1px solid var(--ha-border);
+  border-radius: 12px;
+  background: var(--ha-surface);
+  overflow: hidden;
+}
+.prd-review-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 14px;
+  background: var(--ha-surface-hover);
+}
+.prd-review-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ha-ink-secondary);
+}
+.prd-review-title .el-icon {
+  color: var(--ha-primary);
+}
+.prd-review-cap {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--ha-primary-light);
+  color: var(--ha-primary);
+  font-size: 11px;
+  font-weight: 500;
+}
+.prd-review-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px 14px;
+}
+.prd-plan-card {
+  padding: 10px 12px;
+  border: 1px solid var(--ha-border-light);
+  border-radius: 10px;
+  background: var(--ha-surface);
+}
+.prd-plan-subhead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--ha-muted);
+}
+.prd-plan-subhead .title {
+  font-weight: 600;
+  color: var(--ha-ink-secondary);
+}
+.prd-plan-evidence {
+  color: var(--ha-muted);
+}
+.prd-plan-field {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ha-ink);
+}
+.prd-plan-field > .k {
+  flex: none;
+  width: 66px;
+  color: var(--ha-muted);
+}
+.prd-plan-field > span:last-child,
+.prd-plan-field > div,
+.prd-plan-field > ul {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.prd-plan-list {
+  margin: 0;
+  padding-left: 18px;
+}
+.prd-plan-list li + li {
+  margin-top: 2px;
+}
+.prd-plan-inline-list > div + div {
+  margin-top: 2px;
+}
+.prd-plan-ref {
+  margin-left: 6px;
+  color: var(--ha-muted);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px;
+}
+.prd-coverage-list {
+  margin-top: 6px;
+  border-top: 1px dashed var(--ha-border-light);
+}
+.prd-coverage-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px dashed var(--ha-border-light);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.prd-coverage-row:last-child {
+  border-bottom: none;
+}
+.prd-coverage-row .id {
+  flex: none;
+  min-width: 52px;
+  color: var(--ha-ink-secondary);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.prd-coverage-row .text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--ha-ink);
+}
+.prd-coverage-row .refs {
+  flex: none;
+  color: var(--ha-muted);
+  white-space: nowrap;
+}
+.prd-coverage-row.is-gap .text {
+  color: var(--ha-warning-text);
+}
+.prd-plan-gap {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  color: var(--ha-muted);
+}
+.prd-plan-gap.is-error {
+  color: var(--ha-danger-text);
+}
+.prd-plan-gap-badge {
+  color: var(--ha-warning-text);
+}
+.prd-plan-finding {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 0;
+  border-bottom: 1px dashed var(--ha-border-light);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.prd-plan-finding:last-child {
+  border-bottom: none;
+}
+.prd-plan-finding .evidence {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--ha-ink);
+}
+.prd-plan-finding .ref {
+  flex: none;
+  color: var(--ha-muted);
+  white-space: nowrap;
+}
+.prd-plan-finding .rule {
+  flex: none;
+  color: var(--ha-muted);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px;
+}
+.prd-decision-card {
+  border-color: var(--ha-warning-border, var(--ha-border));
+  background: var(--ha-warning-bg, var(--ha-surface));
+}
+.prd-decision-tip {
+  margin-bottom: 6px;
+  color: var(--ha-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.prd-decision-row {
+  padding: 9px 0 2px;
+  border-top: 1px dashed var(--ha-border-light);
+}
+.prd-decision-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.prd-decision-ref {
+  flex: none;
+  color: var(--ha-ink-secondary);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+}
+.prd-decision-question {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--ha-ink);
+}
+.prd-decision-origin {
+  margin: 4px 0 0 48px;
+  color: var(--ha-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.prd-decision-controls {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 8px;
+}
+.prd-decision-mode {
+  flex: none;
+  width: 128px;
+}
+.prd-decision-answer,
+.prd-decision-reason {
+  flex: 1;
+  min-width: 0;
+}
+.prd-decision-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--ha-border-light);
 }
 
 </style>

@@ -45,8 +45,27 @@ public record TaskView(
         /** 根链 id（根任务 = 自身 id）。 */
         Long rootTaskId,
         /** 交付状态轴（`GT-15` / `B4-1`）：文档任务恒 NOT_REQUIRED。 */
-        DeliveryState deliveryState
+        DeliveryState deliveryState,
+        /** ADR-008 派生血缘：草案期派生父任务 / 执行期派生父 SubTask。 */
+        Long parentTaskId,
+        Long parentSubTaskId,
+        /** ADR-008 派生原因（PLAN / RESTRUCTURE）与轮次；ProgressLedger 投影用。 */
+        String derivationReason,
+        Integer derivationRound
 ) {
+
+    /** 兼容构造：`RT-9` 之前的调用方按 19 个字段构造，派生元数据补 null。 */
+    public TaskView(Long id, String title, String description, String finalReport,
+                    FinalReportStatus finalReportStatus, Long finalReportAgentId,
+                    OffsetDateTime finalReportTime, Map<String, Object> agentPolicy,
+                    TaskStatus status, Integer slaMinutes, String priority, Map<String, Object> context,
+                    List<String> requiredSkills, OffsetDateTime createTime, OffsetDateTime updateTime,
+                    TaskArchetype taskArchetype, Integer depth, Long rootTaskId, DeliveryState deliveryState) {
+        this(id, title, description, finalReport, finalReportStatus, finalReportAgentId,
+                finalReportTime, agentPolicy, status, slaMinutes, priority, context,
+                requiredSkills, createTime, updateTime, taskArchetype, depth, rootTaskId,
+                deliveryState, null, null, null, null);
+    }
 
     /** 兼容构造：不含 planner 侧扩展字段（review 场景）。 */
     public TaskView(Long id, String title, String description, String finalReport,

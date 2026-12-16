@@ -81,6 +81,21 @@ class PlanCheckTradeCloudReplayTest {
                         DraftGateChecker.G5_STATIC_ACCEPTANCE)
                 .doesNotContain(DraftGateChecker.G5_DUPLICATE_UNCERTAINTY,
                         DraftGateChecker.G5_INLINE_CONSTRAINT_COPY);
+        // RT-10 评测口径固化：未覆盖 / 无归属 / 证据缺失 / 过度拆分必须可量化。
+        assertThat(findings).filteredOn(f -> f.ruleId().equals(DraftGateChecker.G3A_COVERAGE_GAP))
+                .hasSize(7);
+        assertThat(findings).filteredOn(f -> f.ruleId().equals(DraftGateChecker.G3A_TASK_UNATTRIBUTED))
+                .hasSize(7);
+        assertThat(findings).filteredOn(f -> f.ruleId().equals(DraftGateChecker.G6_EVIDENCE_MISSING))
+                .hasSize(5);
+        assertThat(findings).filteredOn(f -> f.ruleId().equals(DraftGateChecker.G5_OVER_SPLIT))
+                .hasSize(1);
+        assertThat(findings).filteredOn(f -> f.ruleId().equals(DraftGateChecker.G5_CONTRACT_UNNECESSARY))
+                .hasSize(1);
+        assertThat(findings).filteredOn(f -> f.ruleId().equals(DraftGateChecker.G5_STATIC_ACCEPTANCE))
+                .hasSize(5);
+        assertThat(findings).filteredOn(f -> f.ruleId().equals(DraftGateChecker.G6_UNK_UNOWNED))
+                .hasSize(7);
     }
 
     private JsonNode findCase(String id) throws Exception {

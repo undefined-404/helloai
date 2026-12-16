@@ -2,16 +2,19 @@ package com.helloai.core.agent.runtime.git;
 
 import com.helloai.common.config.GitProperties;
 import com.helloai.common.config.OpenSandboxProperties;
+import com.helloai.common.constant.AgentAccessType;
 import com.helloai.common.constant.AgentRole;
 import com.helloai.common.constant.DeliveryState;
 import com.helloai.common.constant.TimelineEventCode;
 import com.helloai.common.util.AcceptanceCommand;
+import com.helloai.core.agent.port.AgentProfileSnapshot;
 import com.helloai.core.agent.port.GitTaskContextPort;
 import com.helloai.core.agent.port.SubTaskCommandPort;
 import com.helloai.core.agent.port.SubTaskQueryPort;
 import com.helloai.core.agent.port.SubTaskSnapshot;
 import com.helloai.core.agent.port.TaskDeliveryStatePort;
 import com.helloai.core.agent.port.TaskTimelinePort;
+import com.helloai.core.agent.service.AgentService;
 import com.helloai.core.agent.runtime.sandbox.ExecuteResponse;
 import com.helloai.core.agent.runtime.sandbox.SandboxExecutionService;
 import org.eclipse.jgit.api.Git;
@@ -80,6 +83,7 @@ class GitBoundarySyncServiceTest {
     private TaskTimelinePort taskTimelinePort;
     private GitTaskContextPort gitTaskContextPort;
     private TaskDeliveryStatePort taskDeliveryStatePort;
+    private AgentService agentService;
 
     private Map<String, Object> taskContext;
     private Map<String, Object> subTaskContext;
@@ -144,6 +148,7 @@ class GitBoundarySyncServiceTest {
         taskTimelinePort = mock(TaskTimelinePort.class);
         gitTaskContextPort = mock(GitTaskContextPort.class);
         taskDeliveryStatePort = mock(TaskDeliveryStatePort.class);
+        agentService = mock(AgentService.class);
 
         taskContext = new HashMap<>();
         doAnswer(inv -> {
@@ -194,7 +199,7 @@ class GitBoundarySyncServiceTest {
                 gateway, coordinator,
                 new ExecutorBranchService(url -> java.util.Set.of()),
                 subTaskQueryPort, subTaskCommandPort, taskTimelinePort, acceptanceVerifier,
-                gitTaskContextPort, null, taskDeliveryStatePort);
+                gitTaskContextPort, null, taskDeliveryStatePort, agentService);
     }
 
     private void withInternalExecPayload() {
@@ -246,6 +251,26 @@ class GitBoundarySyncServiceTest {
                     .setRefSpecs(new RefSpec("refs/heads/" + branch + ":refs/heads/" + branch)).call();
         }
         return sha;
+    }
+
+    /**
+     * 把平台任务仓替换成 depth=1 的浅克隆（真实部署 cloneDepth 默认 1）。
+     * JGit 从浅克隆源再 clone 不会继承 .git/shallow，因此这里必须保留该文件供回归复现。
+     */
+    private void shallowClonePlatformRepo() throws Exception {
+        if (Files.exists(repoDir)) {
+            org.eclipse.jgit.util.FileUtils.delete(repoDir.toFile(), org.eclipse.jgit.util.FileUtils.RECURSIVE);
+        }
+        Files.createDirectories(repoDir.getParent());
+        try (Git ignored = Git.cloneRepository()
+                .setURI(remoteBare.toUri().toString())
+                .setDirectory(repoDir.toFile())
+                .setBranch("master")
+                .setDepth(1)
+                .call()) {
+            // close
+        }
+        assertThat(repoDir.resolve(".git/shallow")).isRegularFile();
     }
 
     /** 内部执行方独立 clone：在 exec/s7/repo 里建执行者分支并提交（不推远端）。 */
@@ -453,6 +478,104 @@ class GitBoundarySyncServiceTest {
             }
             assertThat(integrationDir).doesNotExist();
             assertThat(deliveryEvidence().get("integrationCleaned")).isEqualTo(true);
+        }
+
+        @Test
+        @DisplayName("★外部执行者旧载荷带 workDir：仍从真实远端取回，不读内部 exec clone")
+        void externalLegacyPayloadWithWorkDirStillFetchesRemote() throws Exception {
+            externalAgentPush(SOURCE_BRANCH, "legacy-workdir.txt", "from remote agent\n");
+            subTaskContext.put(GitDispatchPayload.KEY,
+                    new GitDispatchPayload("file://" + remoteBare, baseSha, SOURCE_BRANCH, "fresh",
+                            "/workspace/exec/s" + SUB_TASK_ID + "/repo").toMap());
+            long externalAgentId = 9001L;
+            when(subTaskQueryPort.findById(anyLong())).thenAnswer(inv -> SubTaskSnapshot.builder()
+                    .id(SUB_TASK_ID)
+                    .taskId(TASK_ID)
+                    .assignedAgentId(externalAgentId)
+                    .context(new HashMap<>(subTaskContext))
+                    .build());
+            when(agentService.getProfileById(externalAgentId)).thenReturn(AgentProfileSnapshot.builder()
+                    .id(externalAgentId)
+                    .accessType(AgentAccessType.CLI_CLIENT)
+                    .build());
+
+            GitBoundarySyncService.Result prepared =
+                    service.prepareAndVerifyForReview(SUB_TASK_ID);
+
+            assertThat(prepared.outcome()).isEqualTo(GitBoundarySyncService.Outcome.CANDIDATE_READY);
+            assertThat(String.valueOf(deliveryEvidence().get("candidateDiff")))
+                    .contains("legacy-workdir.txt");
+            assertThat(String.valueOf(deliveryEvidence().get("candidateDiff")))
+                    .contains("from remote agent");
+        }
+
+        @Test
+        @DisplayName("★平台仓为浅克隆（depth=1）：候选集成继承边界，外部提交不再因缺父提交失败")
+        void externalCandidateFromShallowPlatformRepo() throws Exception {
+            shallowClonePlatformRepo();
+            externalAgentPush(SOURCE_BRANCH, "shallow-platform.txt", "from remote agent\n");
+
+            GitBoundarySyncService.Result prepared =
+                    service.prepareAndVerifyForReview(SUB_TASK_ID);
+
+            assertThat(prepared.outcome()).isEqualTo(GitBoundarySyncService.Outcome.CANDIDATE_READY);
+            assertThat(String.valueOf(deliveryEvidence().get("candidateDiff")))
+                    .contains("shallow-platform.txt");
+        }
+
+        @Test
+        @DisplayName("★平台仓 HEAD 停在任务分支：发布后工作区同步到候选 tip，index 不残留，下一次前进不再报脏")
+        void promoteSyncsPlatformWorktreeWhenHeadOnTaskBranch() throws Exception {
+            seedTaskBranchAtBase();
+            try (Git git = Git.open(repoDir.toFile())) {
+                git.checkout().setName(TASK_BRANCH).call();
+            }
+            assertThat(headSha()).isEqualTo(baseSha);
+            externalAgentPush(SOURCE_BRANCH, "remote-work.txt", "from remote agent\n");
+
+            GitBoundarySyncService.Result prepared = service.prepareAndVerifyForReview(SUB_TASK_ID);
+            assertThat(prepared.outcome()).isEqualTo(GitBoundarySyncService.Outcome.CANDIDATE_READY);
+            String candidateSha = prepared.headSha();
+            assertThat(service.recordReviewedSha(TASK_ID, SUB_TASK_ID, candidateSha)).isTrue();
+            GitBoundarySyncService.Result promoted = service.onSubTaskApproved(SUB_TASK_ID);
+
+            assertThat(promoted.outcome()).isEqualTo(GitBoundarySyncService.Outcome.MERGED_AND_PUBLISHED);
+            assertThat(localSha(TASK_BRANCH)).isEqualTo(candidateSha);
+            assertThat(headSha()).as("HEAD 应随任务分支 ref 一起前进").isEqualTo(candidateSha);
+            try (Git git = Git.open(repoDir.toFile())) {
+                assertThat(git.status().call().isClean())
+                        .as("发布后平台仓不得残留只暂存的删除").isTrue();
+            }
+            assertThat(repoDir.resolve("remote-work.txt")).exists();
+
+            GitBoundarySyncService.Result advanced = service.fastForwardWorkspace(TASK_ID);
+            assertThat(advanced.outcome()).isNotEqualTo(GitBoundarySyncService.Outcome.MERGE_FAILED);
+        }
+
+        @Test
+        @DisplayName("★平台仓有未提交改动：发布不覆盖用户改动，下一次前进仍 fail-close 报脏")
+        void promoteKeepsDirtyWorktreeAndFastForwardStillRefuses() throws Exception {
+            seedTaskBranchAtBase();
+            try (Git git = Git.open(repoDir.toFile())) {
+                git.checkout().setName(TASK_BRANCH).call();
+            }
+            Path dirty = repoDir.resolve("local-edit.txt");
+            Files.writeString(dirty, "user edit\n");
+            externalAgentPush(SOURCE_BRANCH, "remote-work.txt", "from remote agent\n");
+            GitBoundarySyncService.Result prepared = service.prepareAndVerifyForReview(SUB_TASK_ID);
+            assertThat(prepared.outcome()).isEqualTo(GitBoundarySyncService.Outcome.CANDIDATE_READY);
+            String candidateSha = prepared.headSha();
+            assertThat(service.recordReviewedSha(TASK_ID, SUB_TASK_ID, candidateSha)).isTrue();
+
+            GitBoundarySyncService.Result promoted = service.onSubTaskApproved(SUB_TASK_ID);
+
+            assertThat(promoted.outcome()).isEqualTo(GitBoundarySyncService.Outcome.MERGED_AND_PUBLISHED);
+            assertThat(localSha(TASK_BRANCH)).isEqualTo(candidateSha);
+            assertThat(dirty).exists();
+            assertThat(Files.readString(dirty)).isEqualTo("user edit\n");
+            GitBoundarySyncService.Result advanced = service.fastForwardWorkspace(TASK_ID);
+            assertThat(advanced.outcome()).isEqualTo(GitBoundarySyncService.Outcome.MERGE_FAILED);
+            assertThat(advanced.message()).contains("未提交改动");
         }
 
         @Test

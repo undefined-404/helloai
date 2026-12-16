@@ -10,6 +10,7 @@ import com.helloai.core.system.notification.NotificationService;
 import com.helloai.core.task.entity.SubTask;
 import com.helloai.core.task.entity.Task;
 import com.helloai.core.task.entity.TaskTimeline;
+import com.helloai.core.task.port.TaskTimelineDigest;
 import com.helloai.core.task.mapper.SubTaskMapper;
 import com.helloai.core.task.mapper.TaskMapper;
 import com.helloai.core.task.mapper.TaskTimelineMapper;
@@ -147,6 +148,24 @@ public class TaskTimelineServiceImpl extends ServiceImpl<TaskTimelineMapper, Tas
                 .orderByDesc(TaskTimeline::getId)
                 .last("LIMIT 1")
                 .one();
+    }
+
+    @Override
+    public TaskTimelineDigest latestEventByTaskId(Long taskId) {
+        if (taskId == null) {
+            return null;
+        }
+        TaskTimeline latest = lambdaQuery()
+                .eq(TaskTimeline::getTaskId, taskId)
+                .orderByDesc(TaskTimeline::getId)
+                .last("LIMIT 1")
+                .one();
+        if (latest == null) {
+            return null;
+        }
+        return new TaskTimelineDigest(latest.getId(), latest.getTaskId(), latest.getSubTaskId(),
+                latest.getEventType(), latest.getRole() == null ? null : latest.getRole().name(),
+                latest.getCreateTime());
     }
 
     /**

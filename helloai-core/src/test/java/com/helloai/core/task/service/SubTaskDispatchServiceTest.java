@@ -875,6 +875,72 @@ class SubTaskDispatchServiceTest {
     }
 
     @Test
+    @DisplayName("人工认领 git 子任务：先写 gitDispatch，再 claim")
+    void shouldPrepareGitDispatchBeforeManualClaim() {
+        GitDispatchPayload payload = new GitDispatchPayload(
+                "https://git.example.com/a.git", "abc1234", "helloai/t92-s82-a1", "fresh");
+
+        SubTask pending = new SubTask();
+        pending.setId(82L);
+        pending.setTaskId(92L);
+        pending.setStatus(SubTaskStatus.PENDING);
+        SubTask afterWrite = new SubTask();
+        afterWrite.setId(82L);
+        afterWrite.setTaskId(92L);
+        afterWrite.setStatus(SubTaskStatus.PENDING);
+        afterWrite.setContext(Map.of(GitDispatchPayload.KEY, payload.toMap()));
+        java.util.concurrent.atomic.AtomicBoolean written =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        when(subTaskService.getById(82L))
+                .thenAnswer(inv -> written.get() ? afterWrite : pending);
+        doAnswer(inv -> {
+            written.set(true);
+            return null;
+        }).when(subTaskService).updateContextInNewTx(eq(82L), anyMap());
+        Agent executor = new Agent();
+        executor.setId(99L);
+        executor.setAccessType(AgentAccessType.CLI_CLIENT);
+        when(agentService.getById(99L)).thenReturn(executor);
+        when(gitDispatchPreparer.prepare(any(), any(), any(), any(), any(), any(), anyBoolean()))
+                .thenReturn(new GitDispatchPreparer.Result(
+                        GitDispatchPreparer.Status.PREPARED, payload, 1, false, "已建 helloai/t92-s82-a1",
+                        true));
+
+        subTaskDispatchService.assignPendingSubTask(82L, 99L);
+
+        verify(gitDispatchPreparer).prepare(eq(92L), eq(82L), isNull(), isNull(), isNull(), isNull(), eq(true));
+        verify(subTaskService).updateContextInNewTx(82L, Map.of(GitDispatchPayload.KEY, payload.toMap()));
+        verify(subTaskService).claim(82L, 99L);
+    }
+
+    @Test
+    @DisplayName("人工认领 git 子任务：远端任务分支未就绪 ⇒ 拒绝且不改状态")
+    void shouldRefuseManualClaimWhenGitPrereqNotReady() {
+        GitDispatchPayload payload = new GitDispatchPayload(
+                "https://git.example.com/a.git", "abc1234", "helloai/t92-s82-a1", "fresh");
+        SubTask pending = new SubTask();
+        pending.setId(82L);
+        pending.setTaskId(92L);
+        pending.setStatus(SubTaskStatus.PENDING);
+        when(subTaskService.getById(82L)).thenReturn(pending);
+        Agent executor = new Agent();
+        executor.setId(99L);
+        executor.setAccessType(AgentAccessType.CLI_CLIENT);
+        when(agentService.getById(99L)).thenReturn(executor);
+        when(gitDispatchPreparer.prepare(any(), any(), any(), any(), any(), any(), anyBoolean()))
+                .thenReturn(new GitDispatchPreparer.Result(
+                        GitDispatchPreparer.Status.PREPARED, payload, 1, false,
+                        "远端任务分支尚未就绪", false));
+
+        assertThatThrownBy(() -> subTaskDispatchService.assignPendingSubTask(82L, 99L))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("远端任务分支尚未就绪");
+
+        verify(subTaskService, never()).updateContextInNewTx(anyLong(), anyMap());
+        verify(subTaskService, never()).claim(anyLong(), anyLong());
+    }
+
+    @Test
     @DisplayName("★GT-4: 前置失败 ⇒ 抛 BizException、不派发、且不消耗重派预算（未派出就不烧预算）")
     void shouldRefuseDispatchAndKeepBudgetWhenGitPrereqFails() {
         when(agentDispatchProperties.getMaxReassignAttempts()).thenReturn(5);

@@ -3,6 +3,7 @@ package com.helloai.core.planner.service.impl;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helloai.common.base.BizException;
+import com.helloai.common.constant.SubTaskContextKeys;
 import com.helloai.common.constant.AgentRole;
 import com.helloai.common.constant.TaskStatus;
 import com.helloai.common.constant.TimelineEventCode;
@@ -564,10 +565,11 @@ public class ClarifyFinalizeServiceImpl implements ClarifyFinalizeService {
      * 再也查不回来。宁可 400 让用户回草案页重来。</p>
      */
     private TaskView createFromDraftAnchor(RequirementConversation conversation, TaskDraft draft) {
-        assertDraftStillStaged(conversation);
+        PlanDraftView sourceDraft = assertDraftStillStaged(conversation);
         Long parentTaskId = conversation.getTaskId();
         String draftCode = conversation.getSourceDraftCode();
-        TaskView derived = taskDerivationService.createDraftDeriveTask(draft, parentTaskId, draftCode);
+        TaskView derived = taskDerivationService.createDraftDeriveTask(
+                withSourceDraftRefs(draft, sourceDraft), parentTaskId, draftCode);
         log.info("草案期派生任务已创建（对话定稿）: conversationId={}, parentTaskId={}, code={}, derivedTaskId={}",
                 conversation.getId(), parentTaskId, draftCode, derived.id());
         return derived;
@@ -579,7 +581,7 @@ public class ClarifyFinalizeServiceImpl implements ClarifyFinalizeService {
      * <p>两处调用：① 定稿 CAS 之前——避免「会话已 FINALIZED 但没有任务」的悬挂；
      * ② 建 Y 之前——覆盖①与建任务之间的并发窗口（用户在这几百毫秒里点了确认方案）。</p>
      */
-    private void assertDraftStillStaged(RequirementConversation conversation) {
+    private PlanDraftView assertDraftStillStaged(RequirementConversation conversation) {
         Long parentTaskId = conversation.getTaskId();
         String draftCode = conversation.getSourceDraftCode();
         PlanDraftView staged = parentTaskId == null
@@ -588,6 +590,32 @@ public class ClarifyFinalizeServiceImpl implements ClarifyFinalizeService {
             throw new BizException(400, "来源草案已不在暂存区（方案可能已确认物化成子任务，"
                     + "或草案已删除/作废）。请回任务查看当前子任务；若要重新拆，请先重新拆解再「拆出去」: "
                     + "parentTaskId=" + parentTaskId + ", draftCode=" + draftCode);
+        }
+        return staged;
+    }
+
+    /**
+     * `RT-9`：思考会话生成的派生任务没有原草案 context；在交给 task 域前把「原始需求 ID /
+     * 证据 / Plan 引用 / PlanCheck 结论」补回上下文，避免重规划从零开始丢掉原需求映射。
+     */
+    private static TaskDraft withSourceDraftRefs(TaskDraft draft, PlanDraftView source) {
+        Map<String, Object> base = draft.context() == null
+                ? new LinkedHashMap<>() : new LinkedHashMap<>(draft.context());
+        if (source != null && source.context() != null) {
+            copyIfPresent(base, source.context(), SubTaskContextKeys.REQUIREMENT_REFS);
+            copyIfPresent(base, source.context(), SubTaskContextKeys.COVERS);
+            copyIfPresent(base, source.context(), SubTaskContextKeys.EVIDENCE_REFS);
+            copyIfPresent(base, source.context(), SubTaskContextKeys.PLAN_REFS);
+            copyIfPresent(base, source.context(), SubTaskContextKeys.GATE_FINDINGS);
+        }
+        return new TaskDraft(draft.title(), draft.description(), draft.status(), base,
+                draft.taskArchetype(), draft.requiredSkills(), draft.ownerId(), draft.workspaceId());
+    }
+
+    private static void copyIfPresent(Map<String, Object> target, Map<String, Object> source, String key) {
+        Object value = source.get(key);
+        if (value != null) {
+            target.putIfAbsent(key, value);
         }
     }
 

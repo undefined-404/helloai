@@ -33,7 +33,8 @@ public interface SandboxRuntime {
      * @param ref            工作区句柄（非 null；{@link WorkspaceRef#pooled()} 为 false ⇒ 一次性语义）
      * @param spec           沙箱规格；{@code null} ⇒ 全局默认
      * @param command        命令（bash -lc 语义）；null / 空白 ⇒ 结构化失败
-     * @param timeoutSeconds 命令超时秒数；null / &lt;=0 ⇒ 默认 300，上限 300
+     * @param timeoutSeconds 命令超时秒数；null / &lt;=0 ⇒ 默认 300；平台来源（如验收机）上限 1800，
+     *                       其余来源上限 300
      * @param origin         调用来源（台账用；null ⇒ 执行者）
      * @param round          执行轮次（台账用；无上下文记 0）
      * @return 统一执行结果

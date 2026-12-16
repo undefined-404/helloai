@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
 import com.baomidou.mybatisplus.extension.conditions.update.LambdaUpdateChainWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helloai.common.constant.AgentRole;
+import com.helloai.common.constant.SubTaskContextKeys;
 import com.helloai.common.constant.TaskStatus;
 import com.helloai.core.agent.service.AgentInboxService;
 import com.helloai.core.agent.service.AgentService;
@@ -27,6 +28,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
+import org.mockito.ArgumentCaptor;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
@@ -137,6 +139,41 @@ class ClarifyFinalizeRestructureTest {
         // 草案期派生同样保持父任务（父锚是 parent_draft_code），产出任务写 derived_task_id
         assertThat(conversation.getTaskId()).isEqualTo(PARENT_TASK_ID);
         assertThat(conversation.getDerivedTaskId()).isEqualTo(DERIVED_TASK_ID);
+    }
+
+    @Test
+    @DisplayName("RT-9：草案派生会话把来源草案的 covers / 证据 / Plan 引用并入 TaskDraft 上下文")
+    void shouldCarrySourceDraftRefsIntoDerivedTaskDraft() {
+        RequirementConversation conversation = new RequirementConversation();
+        conversation.setId(CONVERSATION_ID);
+        conversation.setStatus("ACTIVE");
+        conversation.setFinalTitle("派生后的冒烟编排");
+        conversation.setFinalDescription("把编排脚本独立成任务");
+        conversation.setTaskId(PARENT_TASK_ID);
+        conversation.setSourceDraftCode(DRAFT_CODE);
+        when(conversationService.getById(CONVERSATION_ID)).thenReturn(conversation);
+        PlanDraftView source = mock(PlanDraftView.class);
+        when(source.context()).thenReturn(Map.of(
+                SubTaskContextKeys.COVERS, List.of("R-001", "AC-001"),
+                SubTaskContextKeys.EVIDENCE_REFS, List.of("abc:pom.xml:1"),
+                SubTaskContextKeys.PLAN_REFS, Map.of("planVersion", 2, "baseSha", "abc"),
+                SubTaskContextKeys.GATE_FINDINGS, Map.of("findings", List.of())));
+        when(planDraftService.getByCode(PARENT_TASK_ID, DRAFT_CODE)).thenReturn(source);
+        when(taskDerivationService.createDraftDeriveTask(any(TaskDraft.class), eq(PARENT_TASK_ID), eq(DRAFT_CODE)))
+                .thenReturn(new TaskView(DERIVED_TASK_ID, "派生后的冒烟编排", "把编排脚本独立成任务",
+                        null, null, null, null, Map.of(), TaskStatus.PENDING, null, null,
+                        Map.of(), List.of(), null, null, null, 1, PARENT_TASK_ID));
+
+        finalizeService.finalizeAfterDraft(conversation, "task_created_from_clarify");
+
+        ArgumentCaptor<TaskDraft> captor = ArgumentCaptor.forClass(TaskDraft.class);
+        verify(taskDerivationService).createDraftDeriveTask(captor.capture(),
+                eq(PARENT_TASK_ID), eq(DRAFT_CODE));
+        assertThat(captor.getValue().context())
+                .containsEntry(SubTaskContextKeys.COVERS, List.of("R-001", "AC-001"))
+                .containsEntry(SubTaskContextKeys.EVIDENCE_REFS, List.of("abc:pom.xml:1"))
+                .containsEntry(SubTaskContextKeys.PLAN_REFS, Map.of("planVersion", 2, "baseSha", "abc"))
+                .containsKey(SubTaskContextKeys.GATE_FINDINGS);
     }
 
     @Test

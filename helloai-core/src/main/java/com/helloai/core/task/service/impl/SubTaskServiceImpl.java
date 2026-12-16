@@ -558,7 +558,7 @@ public class SubTaskServiceImpl extends ServiceImpl<SubTaskMapper, SubTask>
                     ? new LinkedHashMap<>() : new LinkedHashMap<>(entity.getContext());
             context.put("planConfirmedAt", confirmedAt);
             if (target.derivedTaskId() != null) {
-                context.put("derivedTaskId", target.derivedTaskId());
+                context.put(SubTaskContextKeys.DERIVED_TASK_ID, target.derivedTaskId());
             }
             entity.setContext(context);
             entities.add(entity);

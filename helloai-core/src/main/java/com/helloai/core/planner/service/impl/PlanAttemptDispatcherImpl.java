@@ -124,6 +124,20 @@ public class PlanAttemptDispatcherImpl implements PlanAttemptDispatcher {
             }
             return Outcome.SKIPPED;
         }
+        // 任务仍在 PLANNING 不代表这条 attempt 还是当前代：旧失败 attempt 的租约回收 / 重试
+        // 与用户新触发的拆解会同时出现。此时不能抢旧 attempt，否则 async 入口会因
+        // task.decompose_attempt_id 不匹配而静默丢弃，留下一条 RUNNING 幽灵记录。
+        String currentAttemptId = taskService.currentDecomposeAttempt(taskId);
+        if (currentAttemptId == null || !currentAttemptId.equals(attempt.getBatchKey())) {
+            String reason = "stale attempt (current decompose attempt changed: "
+                    + currentAttemptId + ")";
+            if (planAttemptService.failTerminal(attempt.getId(), attempt.getAttemptNo(), reason)) {
+                log.warn("拆解尝试已过期，终止: attemptId={}, taskId={}, batchKey={}, current={}",
+                        attempt.getId(), taskId, attempt.getBatchKey(), currentAttemptId);
+                return Outcome.ABANDONED;
+            }
+            return Outcome.SKIPPED;
+        }
 
         OffsetDateTime leaseUntil = OffsetDateTime.now().plusMinutes(attemptLeaseMinutes);
         // CAS 抢占（带代次，`G-053`）：抢不到说明另一个实例已经接了、或扫描到真正 claim 之间

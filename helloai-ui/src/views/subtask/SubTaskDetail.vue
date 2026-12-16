@@ -1363,7 +1363,7 @@ const manualReasonText = computed(() => {
     case 'reviewer_disagreement':
       return '双审结论分歧（两个核验模型判定不一致），已转人工裁定'
     case 'git_merge_failed':
-      return '审核已通过，但合并执行者分支失败，等待人工确认工作区后重试'
+      return '候选集成或合并执行者分支失败（可能尚未进入核验），等待人工确认工作区后重试'
     case 'git_publish_failed':
       return '审核已通过，但发布到远端任务分支失败（远端可能已前进），等待人工取回后重投'
     case 'git_workspace_advance_blocked':

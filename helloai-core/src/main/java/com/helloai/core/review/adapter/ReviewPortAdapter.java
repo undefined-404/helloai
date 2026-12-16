@@ -14,7 +14,10 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * {@link ReviewPort} 适配实现（§6.146 端口反转配套）：task 域消费方所有审查数据诉求经本类收口
@@ -66,6 +69,27 @@ public class ReviewPortAdapter implements ReviewPort {
         }
         ReviewRecord latest = reviews.get(reviews.size() - 1);
         return new ReviewSummary(latest.getResult(), latest.getScore(), latest.getComment());
+    }
+
+    @Override
+    public Map<Long, ReviewSummary> latestReviewSummaries(Collection<Long> subTaskIds) {
+        if (subTaskIds == null || subTaskIds.isEmpty()) {
+            return Map.of();
+        }
+        List<Long> ids = subTaskIds.stream().filter(java.util.Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        List<ReviewRecord> records = reviewRecordMapper.selectList(new LambdaQueryWrapper<ReviewRecord>()
+                .in(ReviewRecord::getSubTaskId, ids)
+                .orderByAsc(ReviewRecord::getRound)
+                .orderByAsc(ReviewRecord::getId));
+        Map<Long, ReviewSummary> out = new LinkedHashMap<>();
+        for (ReviewRecord record : records) {
+            out.put(record.getSubTaskId(),
+                    new ReviewSummary(record.getResult(), record.getScore(), record.getComment()));
+        }
+        return out;
     }
 
     @Override

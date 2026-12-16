@@ -7,6 +7,7 @@ import com.helloai.common.constant.AgentRole;
 import com.helloai.common.constant.AgentStatus;
 import com.helloai.common.constant.AttachmentStatus;
 import com.helloai.common.constant.SubTaskStatus;
+import com.helloai.common.constant.SubTaskContextKeys;
 import com.helloai.core.agent.command.ExecutionPart;
 import com.helloai.core.agent.command.ExecutionResultHandler;
 import com.helloai.core.agent.command.ExecutionResultReport;
@@ -1170,6 +1171,12 @@ class McpToolServiceTest {
                 .deliverable("交付物")
                 .acceptance("验收标准：运行 X 输出 Y")
                 .constraints("不得修改对外接口签名")
+                .context(Map.of(
+                        SubTaskContextKeys.REQUIREMENT_REFS, List.of("R-001", "AC-001"),
+                        SubTaskContextKeys.PLAN_REFS, Map.of("planVersion", 2, "baseSha", "abc123"),
+                        SubTaskContextKeys.EVIDENCE_REFS, List.of("abc:pom.xml:1"),
+                        SubTaskContextKeys.ACCEPTANCE_KIND_DECLARED, "AUTOMATED",
+                        SubTaskContextKeys.ACCEPTANCE_COMMAND, Map.of("cmd", "mvn test", "verifiesCode", true)))
                 .priority("HIGH")
                 .reworkCount(1)
                 .uncertainties(List.of(
@@ -1200,6 +1207,12 @@ class McpToolServiceTest {
         assertThat(detail.getContent()).isEqualTo("执行内容与边界");
         assertThat(detail.getDeliverable()).isEqualTo("交付物");
         assertThat(detail.getAcceptance()).isEqualTo("验收标准：运行 X 输出 Y");
+        assertThat(detail.getAcceptanceKind()).isEqualTo("AUTOMATED");
+        assertThat(detail.getAcceptanceCommand()).containsEntry("cmd", "mvn test");
+        assertThat(detail.getRequirementRefs()).containsExactly("R-001", "AC-001");
+        assertThat(detail.getPlanRefs().getPlanVersion()).isEqualTo(2);
+        assertThat(detail.getPlanRefs().getBaseSha()).isEqualTo("abc123");
+        assertThat(detail.getEvidenceRefs()).containsExactly("abc:pom.xml:1");
         assertThat(detail.getConstraints()).isEqualTo("不得修改对外接口签名");
         assertThat(detail.getUncertainties()).extracting(UncertaintySnapshot::kind)
                 .containsExactly("UNCONFIRMED");

@@ -58,8 +58,19 @@ public class OpenSandboxRuntime implements SandboxRuntime {
     /** 默认命令超时秒数（`SL-7` 起 30s → 300s：一次 {@code npm install} 就会超过 30s，超时即丢工作区）。 */
     static final int DEFAULT_TIMEOUT_SECONDS = 300;
 
-    /** 命令超时上限（秒）：超出钳制到上限，防单次执行长期占用沙箱资源（`SL-7` 起与默认值同档）。 */
+    /**
+     * 命令超时上限（秒）：普通调用超出钳制到上限，防单次执行长期占用沙箱资源（`SL-7` 起与默认值同档）。
+     */
     static final int MAX_TIMEOUT_SECONDS = 300;
+
+    /**
+     * 平台来源（{@link SandboxCallOrigin#PLATFORM}，如验收机）的命令超时上限（秒）。
+     *
+     * <p>验收命令（Maven 首次拉依赖等）声明 1800s 是合理配置；仍按 300s 截断会让
+     * 「声明给足的超时」在平台侧被静默砍掉，命令被 execd 以 signal: killed 终止后
+     * 又被读成通道错误（环境不可用），既不是代码不通过也无法按声明调大。</p>
+     */
+    static final int MAX_PLATFORM_TIMEOUT_SECONDS = 1800;
 
     /** 输出截断上限（字符；对齐 octop-harness max_output_bytes=100_000 的 100KB 量级）。 */
     private static final int MAX_OUTPUT_CHARS = 100_000;
@@ -95,7 +106,7 @@ public class OpenSandboxRuntime implements SandboxRuntime {
         if (command == null || command.isBlank()) {
             return new ExecuteResponse("command must not be blank", ExecuteResponse.EXIT_CODE_ERROR, false);
         }
-        long timeoutSec = resolveTimeoutSeconds(timeoutSeconds);
+        long timeoutSec = resolveTimeoutSeconds(timeoutSeconds, origin);
         SandboxSpec effective = spec != null ? spec : SandboxSpecMapper.toDomain(properties.getSpec());
         long start = System.currentTimeMillis();
         Long contextId = ref.contextId();
@@ -201,9 +212,21 @@ public class OpenSandboxRuntime implements SandboxRuntime {
 
         int exitCode = execution.getExitCode() != null ? execution.getExitCode() : ExecuteResponse.EXIT_CODE_ERROR;
         String output = renderOutput(execution);
+        long elapsedMillis = System.currentTimeMillis() - start;
+        String timeoutHint = null;
+        if (exitCode == ExecuteResponse.EXIT_CODE_ERROR && killedByExecd(execution)) {
+            // execd 强杀进程时报 signal: killed，SDK 不给数值退出码 ⇒ 平台侧原样读成 -1。
+            // 还原为 124（超时/环境终止），避免被验收机读成「通道错误、命令未真正执行」。
+            exitCode = ExecuteResponse.EXIT_CODE_TIMEOUT;
+            timeoutHint = "[helloai] 命令被沙箱强制终止（signal: killed；已按超时上限 "
+                    + timeoutSec + "s 执行 " + elapsedMillis / 1000 + "s）；这不是代码不通过。";
+        }
         boolean truncated = output.length() > MAX_OUTPUT_CHARS;
         if (truncated) {
             output = output.substring(0, MAX_OUTPUT_CHARS);
+        }
+        if (timeoutHint != null && !truncated) {
+            output = output.isEmpty() ? timeoutHint : output + "\n" + timeoutHint;
         }
         log.info("OpenSandboxRuntime: command finished id={}, contextId={}, exitCode={}, "
                         + "truncated={}, outputChars={}, costMs={}",
@@ -450,11 +473,42 @@ public class OpenSandboxRuntime implements SandboxRuntime {
         }
     }
 
-    /** 解析命令超时（默认 300s，钳制到 [1, 300]；`SL-7` 起取代 30s）。 */
+    /** 解析命令超时（默认 300s；普通调用钳制到 [1, 300]，平台来源钳制到 [1, 1800]）。 */
     static long resolveTimeoutSeconds(Integer timeoutSeconds) {
+        return resolveTimeoutSeconds(timeoutSeconds, SandboxCallOrigin.EXECUTOR);
+    }
+
+    /**
+     * 解析命令超时。
+     *
+     * <p>普通调用（执行者 / 核验者）维持 300s 上限；平台验收来源允许 1800s，
+     * 否则 planner 按规范声明的 {@code timeoutSeconds: 1800} 会被静默截成 300s。</p>
+     */
+    static long resolveTimeoutSeconds(Integer timeoutSeconds, SandboxCallOrigin origin) {
         long resolved = timeoutSeconds != null && timeoutSeconds > 0
                 ? timeoutSeconds : DEFAULT_TIMEOUT_SECONDS;
-        return Math.min(resolved, MAX_TIMEOUT_SECONDS);
+        int limit = origin == SandboxCallOrigin.PLATFORM
+                ? MAX_PLATFORM_TIMEOUT_SECONDS : MAX_TIMEOUT_SECONDS;
+        return Math.min(resolved, limit);
+    }
+
+    /**
+     * 是否可判定为「被 execd 强制终止」：超时 / 资源限制时 execd 报 {@code signal: killed}
+     * （error name 可能是 {@code CommandExecError}），而 SDK 不提供数值退出码。
+     * 这类终止属于环境侧，不是命令自身返回的失败码。
+     */
+    static boolean killedByExecd(Execution execution) {
+        if (execution == null || execution.getError() == null) {
+            return false;
+        }
+        String value = execution.getError().getValue();
+        String name = execution.getError().getName();
+        return containsIgnoreCase(value, "killed") || containsIgnoreCase(value, "CommandExecError")
+                || containsIgnoreCase(name, "CommandExecError");
+    }
+
+    private static boolean containsIgnoreCase(String text, String needle) {
+        return text != null && text.toLowerCase(Locale.ROOT).contains(needle.toLowerCase(Locale.ROOT));
     }
 
     /** 渲染命令输出：stdout + stderr 消息拼接（无消息时回落 result text）。 */

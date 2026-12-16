@@ -633,6 +633,48 @@ public final class DraftGateChecker {
     }
 
     /**
+     * 读取 {@link #payload} 写下的 findings（JSONB 反序列化后的 Map 形态），供只读展示投影复用。
+     *
+     * <p>坏行 / 非 Map / 缺字段都按空列表处理，不抛异常：展示侧不应因为一条脏 payload
+     * 让整个草案页打不开。字段名与 {@link #finding} 的写入 schema 保持单源。</p>
+     */
+    public static List<Finding> findingsOf(Object rawPayload) {
+        if (!(rawPayload instanceof Map<?, ?> payload)
+                || !(payload.get("findings") instanceof List<?> rawFindings)
+                || rawFindings.isEmpty()) {
+            return List.of();
+        }
+        List<Finding> findings = new ArrayList<>(rawFindings.size());
+        for (Object item : rawFindings) {
+            if (item instanceof Finding finding) {
+                findings.add(finding);
+                continue;
+            }
+            if (!(item instanceof Map<?, ?> row)) {
+                continue;
+            }
+            findings.add(new Finding(
+                    text(row.get("gate")),
+                    text(row.get("ruleId")),
+                    text(row.get("severity")),
+                    text(row.get("draftRef")),
+                    text(row.get("subject")),
+                    text(row.get("evidence")),
+                    text(row.get("fixClass")),
+                    text(row.get("disposition")),
+                    text(row.get("ruleVersion"))));
+        }
+        return List.copyOf(findings);
+    }
+
+    private static String text(Object value) {
+        if (value == null) {
+            return null;
+        }
+        return value instanceof CharSequence chars ? chars.toString() : String.valueOf(value);
+    }
+
+    /**
      * 构造一条新 finding：{@code disposition} 恒 {@code open}、{@code ruleVersion} 恒取当前版本。
      *
      * <p>对外可见是刻意的：调用点若自行 {@code new Finding(...)}，就要手填 {@code disposition}

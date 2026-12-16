@@ -3,6 +3,7 @@ package com.helloai.core.task.service;
 import com.baomidou.mybatisplus.extension.service.IService;
 import com.helloai.common.constant.AgentRole;
 import com.helloai.core.task.entity.TaskTimeline;
+import com.helloai.core.task.port.TaskTimelineDigest;
 
 import java.util.List;
 import java.util.Map;
@@ -77,4 +78,7 @@ public interface TaskTimelineService extends IService<TaskTimeline> {
      * @param eventType 事件类型（为空返回 {@code null}）
      */
     TaskTimeline latestByTaskIdAndEventType(Long taskId, String eventType);
+
+    /** 最近一条任务时间线事件摘要（按 id 倒序）；无记录返回 null。 */
+    TaskTimelineDigest latestEventByTaskId(Long taskId);
 }

@@ -6,6 +6,7 @@ import com.helloai.common.constant.AgentAccessType;
 import com.helloai.common.constant.AgentRole;
 import com.helloai.common.constant.ExecutionStatus;
 import com.helloai.common.constant.SubTaskStatus;
+import com.helloai.common.constant.SubTaskContextKeys;
 import com.helloai.core.agent.AgentLlmCredentialResolver;
 import com.helloai.core.agent.domain.ExecutionCommand;
 import com.helloai.core.agent.entity.Agent;
@@ -287,6 +288,23 @@ class AgentRuntimeContextAssemblerTest {
                     .contains("internal_report_blocked")
                     .contains("输出契约")
                     .contains("VERIFICATION:");
+        }
+
+        @Test
+        @DisplayName("RT-9：任务包需求 / Plan / 证据引用注入 userPrompt；旧任务缺键零注入")
+        void shouldInjectTaskPacketRefs() {
+            SubTaskFixture subTask = subTask();
+            subTask.setContext(Map.of(
+                    SubTaskContextKeys.REQUIREMENT_REFS, List.of("R-001", "AC-001"),
+                    SubTaskContextKeys.PLAN_REFS, Map.of("planVersion", 2, "baseSha", "abc123"),
+                    SubTaskContextKeys.EVIDENCE_REFS, List.of("abc:pom.xml:1")));
+
+            String prompt = invokeAssemble(subTask, agent(), List.of(), List.of()).getUserPrompt();
+
+            assertThat(prompt)
+                    .contains("需求引用: R-001, AC-001")
+                    .contains("计划引用: planVersion=2, baseSha=abc123")
+                    .contains("证据引用: abc:pom.xml:1");
         }
 
         @Test

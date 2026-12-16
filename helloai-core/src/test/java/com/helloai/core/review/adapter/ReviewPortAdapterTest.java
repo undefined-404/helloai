@@ -131,6 +131,28 @@ class ReviewPortAdapterTest {
         assertThat(latest.reviewerAgentId()).isNull();
     }
 
+    @Test
+    @DisplayName("RT-9：批量最新审查摘要按子任务收敛到最后一轮")
+    void latestReviewSummariesBatch() {
+        ReviewRecord first = record(ReviewResult.REJECTED, 2);
+        first.setSubTaskId(1L);
+        first.setRound(1);
+        ReviewRecord second = record(ReviewResult.APPROVED, 5);
+        second.setSubTaskId(1L);
+        second.setRound(2);
+        ReviewRecord other = record(ReviewResult.REJECTED, 3);
+        other.setSubTaskId(2L);
+        other.setRound(1);
+        when(reviewRecordMapper.selectList(any())).thenReturn(List.of(first, second, other));
+
+        var summaries = adapter.latestReviewSummaries(List.of(1L, 2L));
+
+        assertThat(summaries).containsOnlyKeys(1L, 2L);
+        assertThat(summaries.get(1L).result()).isEqualTo(ReviewResult.APPROVED);
+        assertThat(summaries.get(1L).score()).isEqualTo(5);
+        assertThat(summaries.get(2L).result()).isEqualTo(ReviewResult.REJECTED);
+    }
+
     private static ReviewRecord record(ReviewResult result, int score) {
         ReviewRecord record = new ReviewRecord();
         record.setResult(result);

@@ -5,8 +5,10 @@ import com.helloai.common.base.BizException;
 import com.helloai.common.config.PlannerDecomposeProperties;
 import com.helloai.common.util.DraftGateChecker;
 import com.helloai.common.constant.AgentRole;
+import com.helloai.common.constant.SubTaskContextKeys;
 import com.helloai.common.constant.SubTaskStatus;
 import com.helloai.common.constant.TaskArchetype;
+import com.helloai.common.constant.TaskContextKeys;
 import com.helloai.common.constant.TaskStatus;
 import com.helloai.common.constant.TimelineEventCode;
 import com.helloai.common.constant.UncertaintyImpact;
@@ -445,6 +447,10 @@ public class PlannerAnalysisServiceImpl implements PlannerAnalysisService {
     }
 
     private List<SubTaskView> finishConfirm(TaskView task, List<SubTaskView> confirmed) {
+        Long taskId = task.id();
+        // `RT-9`：先把待转正草案上的 PlanCheck 结论汇总到任务级快照，再清草案 findings；
+        // 派生 / 重构任务继承的是这份「原始检查结论」，不依赖已清空的草案行。
+        persistPlanCheckConclusions(taskId, confirmed);
         // `GT-14-C`：项目工作区串行准入。同一 workspace 同时只跑一条任务（D2 不让位）：
         // 抢不到租约 ⇒ QUEUED，子任务保持 PENDING，等前序任务释放后由对账任务接续派发。
         // 租约取舍 + 状态推进 + 排队事件在同一事务内完成（P1-2），失败整体回滚。
@@ -481,7 +487,6 @@ public class PlannerAnalysisServiceImpl implements PlannerAnalysisService {
                     task.id(), e.getMessage());
         }
 
-        Long taskId = task.id();
         taskTimelineService.recordEvent(taskId, null, TimelineEventCode.TASK_PLAN_CONFIRMED.code(),
                 AgentRole.PLANNER, null, Map.of("subTaskCount", confirmed.size()));
 
@@ -522,6 +527,30 @@ public class PlannerAnalysisServiceImpl implements PlannerAnalysisService {
         }
         log.info("任务规划草案已确认: taskId={}, subTaskCount={}", taskId, confirmed.size());
         return confirmed.stream().map(d -> subTaskService.getView(d.id())).toList();
+    }
+
+    /**
+     * `RT-9`：确认前把当前草案的 PlanCheck findings 汇总成任务级快照（结构同 `gateFindings`）。
+     * 该快照只用于派生继承 / ProgressLedger 追溯，不参与确认放行判定；写入失败只告警。
+     */
+    private void persistPlanCheckConclusions(Long taskId, List<SubTaskView> confirmed) {
+        List<DraftGateChecker.Finding> findings = new ArrayList<>();
+        if (confirmed != null) {
+            for (SubTaskView view : confirmed) {
+                if (view == null || view.context() == null) {
+                    continue;
+                }
+                findings.addAll(DraftGateChecker.findingsOf(
+                        view.context().get(SubTaskContextKeys.GATE_FINDINGS)));
+            }
+        }
+        try {
+            taskService.updateContext(taskId, Map.of(TaskContextKeys.PLAN_CHECK,
+                    DraftGateChecker.payload(findings, OffsetDateTime.now().toString())));
+        } catch (Exception e) {
+            log.warn("PlanCheck 确认结论快照写入失败（不阻断确认）: taskId={}, err={}",
+                    taskId, e.getMessage());
+        }
     }
 
     /**

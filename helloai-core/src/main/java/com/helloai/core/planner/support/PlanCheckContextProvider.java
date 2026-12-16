@@ -45,6 +45,16 @@ public class PlanCheckContextProvider {
         return new PlanCheckContext(task, spec, plan, pack);
     }
 
+    /** 只读需求规格快照（草案页展示用；不触发工作区同步 / 仓库勘查）。 */
+    public RequirementSpec requirementSpecOf(TaskView task) {
+        return readRequirementSpec(task);
+    }
+
+    /** 只读 Plan 快照（草案页展示用；不触发工作区同步 / 仓库勘查）。 */
+    public PlanSnapshot planSnapshotOf(TaskView task) {
+        return readPlanSnapshot(task);
+    }
+
     private RequirementSpec readRequirementSpec(TaskView task) {
         if (task == null) {
             return RequirementSpec.EMPTY;

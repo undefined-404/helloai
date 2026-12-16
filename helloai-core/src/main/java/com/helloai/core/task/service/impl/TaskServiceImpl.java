@@ -583,7 +583,8 @@ public class TaskServiceImpl extends ServiceImpl<TaskMapper, Task> implements Ta
                 t.getFinalReportStatus(), t.getFinalReportAgentId(), t.getFinalReportTime(),
                 t.getAgentPolicy(), t.getStatus(), t.getSlaMinutes(), t.getPriority(), t.getContext(),
                 t.getRequiredSkills(), t.getCreateTime(), t.getUpdateTime(), t.getTaskArchetype(),
-                t.getDepth(), t.getRootTaskId(), t.getDeliveryState());
+                t.getDepth(), t.getRootTaskId(), t.getDeliveryState(), t.getParentTaskId(),
+                t.getParentSubTaskId(), t.getDerivationReason(), t.getDerivationRound());
     }
 
     /** 建档初始交付状态（`GT-15` / `B4-1`）：有仓库 ⇒ PREPARING，无仓库 ⇒ NOT_REQUIRED。 */

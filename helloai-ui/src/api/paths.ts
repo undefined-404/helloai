@@ -50,6 +50,8 @@ export const paths = {
     deleteDraftByCode: (taskId: string | number, code: string) =>
       `/tasks/deleteDraftByCode/${enc(taskId)}/${enc(code)}`,
     recheckPlanDrafts: (taskId: string | number) => `/tasks/recheckPlanDrafts/${enc(taskId)}`,
+    // 方案审阅待拍板：决策 / 显式假设写回并重新自检
+    planDecisions: (taskId: string | number) => `/tasks/${enc(taskId)}/decisions`,
     // GT-14-F2：人工释放工作区租约（原因必填）
     releaseWorkspaceLease: (id: string | number) => `/tasks/workspaceLease/releaseById/${enc(id)}`,
     // GT-15/B4-3 + GT-16b：任务 Git 交付面板（读四区 / 人工验收 / 人工驳回）
@@ -63,7 +65,9 @@ export const paths = {
   },
   planDrafts: {
     // AD-5a-3：暂存区草案列表（草案 id 空间与 sub_task 分离；空列表时调用方回落旧接口）
-    listByTask: (taskId: string | number) => `/plan-drafts/listByTaskId/${enc(taskId)}`
+    listByTask: (taskId: string | number) => `/plan-drafts/listByTaskId/${enc(taskId)}`,
+    // RT-8：草案页只读 Plan / 覆盖 / PlanCheck 摘要（不触发拆解）
+    review: (taskId: string | number) => `/plan-drafts/review/${enc(taskId)}`
   },
   subTasks: {
     list: '/sub-tasks/list',
@@ -370,4 +374,3 @@ export const paths = {
     menuTree: '/menus/tree'
   }
 }
-

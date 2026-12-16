@@ -690,6 +690,8 @@ public class AgentRuntimeContextAssembler {
         if (subTask.acceptance() != null && !subTask.acceptance().isBlank()) {
             sb.append("验收标准: ").append(subTask.acceptance()).append("\n");
         }
+        // `RT-9`：任务包的需求 / Plan / 证据引用（旧任务缺键零注入，不影响既有 prompt）。
+        appendTaskPacketRefs(sb, subTask.context());
 
         // G-011 D6 三段增量（空值零注入）：执行约束补偿 + 不确定性分级申报 + 事实回源声明
         if (subTask.constraints() != null && !subTask.constraints().isBlank()) {
@@ -793,6 +795,52 @@ public class AgentRuntimeContextAssembler {
                 .append("并在 NEXT_STEPS 写清缺什么。\n");
 
         return sb.toString();
+    }
+
+    private static void appendTaskPacketRefs(StringBuilder sb, Map<String, Object> context) {
+        if (context == null || context.isEmpty()) {
+            return;
+        }
+        List<String> requirementRefs = stringList(context.get(SubTaskContextKeys.REQUIREMENT_REFS));
+        if (requirementRefs.isEmpty()) {
+            requirementRefs = stringList(context.get(SubTaskContextKeys.COVERS));
+        }
+        if (!requirementRefs.isEmpty()) {
+            sb.append("需求引用: ").append(String.join(", ", requirementRefs))
+                    .append("（只读引用；不要凭自己的理解扩大范围）\n");
+        }
+        Object rawPlanRefs = context.get(SubTaskContextKeys.PLAN_REFS);
+        if (rawPlanRefs instanceof Map<?, ?> planRefs) {
+            List<String> parts = new ArrayList<>();
+            Object version = planRefs.get("planVersion");
+            if (version != null && !String.valueOf(version).isBlank()) {
+                parts.add("planVersion=" + version);
+            }
+            Object baseSha = planRefs.get("baseSha");
+            if (baseSha != null && !String.valueOf(baseSha).isBlank()) {
+                parts.add("baseSha=" + baseSha);
+            }
+            if (!parts.isEmpty()) {
+                sb.append("计划引用: ").append(String.join(", ", parts)).append("\n");
+            }
+        }
+        List<String> evidenceRefs = stringList(context.get(SubTaskContextKeys.EVIDENCE_REFS));
+        if (!evidenceRefs.isEmpty()) {
+            sb.append("证据引用: ").append(String.join(", ", evidenceRefs)).append("\n");
+        }
+    }
+
+    private static List<String> stringList(Object raw) {
+        if (!(raw instanceof List<?> list)) {
+            return List.of();
+        }
+        List<String> values = new ArrayList<>();
+        for (Object item : list) {
+            if (item instanceof CharSequence text && !text.toString().isBlank()) {
+                values.add(text.toString().trim());
+            }
+        }
+        return List.copyOf(values);
     }
 
     /**

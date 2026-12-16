@@ -125,15 +125,19 @@ public interface PlanAttemptMapper extends BaseMapper<PlanAttempt> {
                          @Param("now") OffsetDateTime now);
 
     /**
-     * 失败且**不可重试**：{@code RUNNING → FAILED_TERMINAL}。
+     * 失败且**不可重试**：未完成状态（`PENDING` / `RUNNING` / `FAILED_RETRYABLE`）→
+     * {@code FAILED_TERMINAL}。
      *
-     * <p>故意**不改** {@code attempt_no}、**不清** {@code owner_node}：终态之后不会再有
-     * 新尝试，保留「是谁跑的最后一次」对排查有用；改号只会让审计线索错位。</p>
+     * <p>必须覆盖 `PENDING` / `FAILED_RETRYABLE`：否则「任务已离开 PLANNING」的旧 attempt
+     * 会在派发器里每 30 秒重试一次 `failTerminal` 却永远不收敛。故意**不改**
+     * {@code attempt_no}、**不清** {@code owner_node}：终态之后不会再有新尝试，保留
+     * 「是谁跑的最后一次」对排查有用；改号只会让审计线索错位。</p>
      */
     @Update("UPDATE task_plan_attempt "
             + "SET status = 'FAILED_TERMINAL', lease_until = NULL, update_time = #{now}, "
             + "    outcome_note = #{note} "
-            + "WHERE id = #{id} AND attempt_no = #{attemptNo} AND status = 'RUNNING' AND deleted = 0")
+            + "WHERE id = #{id} AND attempt_no = #{attemptNo} "
+            + "  AND status IN ('PENDING', 'RUNNING', 'FAILED_RETRYABLE') AND deleted = 0")
     int casFailTerminal(@Param("id") Long id,
                         @Param("attemptNo") Integer attemptNo,
                         @Param("note") String note,

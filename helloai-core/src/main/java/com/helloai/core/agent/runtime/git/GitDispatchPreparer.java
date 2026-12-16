@@ -307,7 +307,7 @@ public class GitDispatchPreparer {
         }
 
         return createBranch(repoDir, taskId, subTaskId, decl, effective, startPoint, repo, remote,
-                override);
+                override, remoteBranchRequired);
     }
 
     // ------------------------------------------------------------------ 内部
@@ -597,7 +597,8 @@ public class GitDispatchPreparer {
     private Result createBranch(Path repoDir, long taskId, long subTaskId, RepoDeclaration decl,
                                 StartFrom effective, String startPoint, GitRepoProvisioner.Result repo,
                                 RemoteBranchCheck remote,
-                                org.eclipse.jgit.transport.CredentialsProvider override) {
+                                org.eclipse.jgit.transport.CredentialsProvider override,
+                                boolean remoteBranchRequired) {
         ExecutorBranchService.Created created;
         try {
             created = branchService.create(repoDir, taskId, subTaskId, startPoint, override);
@@ -615,7 +616,10 @@ public class GitDispatchPreparer {
         }
         GitDispatchPayload payload = new GitDispatchPayload(
                 decl.repoUrl(), created.startSha(), created.name(),
-                GitDispatchPayload.codeOf(effective), workDir);
+                GitDispatchPayload.codeOf(effective),
+                // 外部执行者在自己的 clone 提交，workDir 是内部 LLM 沙箱目录；
+                // 外部载荷不写该字段，候选集成才会按远端取回其提交。
+                remoteBranchRequired ? null : workDir);
         log.info("git 派发前置完成: taskId={}, subTaskId={}, branch={}, attempt={}, baseSha={}, startFrom={}, repo={}, workDir={}, remote={}",
                 taskId, subTaskId, created.name(), created.attempt(), created.startSha(),
                 payload.startFrom(), repo.status(), workDir, remote.message());

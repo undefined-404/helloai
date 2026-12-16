@@ -33,6 +33,7 @@ import com.helloai.common.util.AcceptanceCommand;
 import com.helloai.common.util.DraftGateChecker;
 import com.helloai.common.util.ExecutionEnv;
 import com.helloai.core.planner.policy.RequirementPackageParser;
+import com.helloai.core.planner.policy.RequirementSpec;
 import com.helloai.core.planner.policy.ChangePlan;
 import com.helloai.core.planner.policy.TaskContextKeys;
 import com.helloai.core.planner.port.PlanDraftView;
@@ -1508,11 +1509,42 @@ class PlannerDecomposeAsyncServiceImplTest {
         assertThat(captor.getValue()).hasSize(2);
         assertThat(captor.getValue().get(0).context())
                 .containsEntry(SubTaskContextKeys.COVERS, List.of("R-001", "AC-001"))
+                .containsEntry(SubTaskContextKeys.REQUIREMENT_REFS, List.of("R-001", "AC-001"))
+                .containsEntry(SubTaskContextKeys.PLAN_REFS, Map.of("planVersion", 1))
                 .containsEntry(SubTaskContextKeys.EVIDENCE_REFS, List.of("recon:1"));
         assertThat(captor.getValue().get(1).context())
                 .containsEntry(SubTaskContextKeys.COVERS, List.of())
+                .containsEntry(SubTaskContextKeys.REQUIREMENT_REFS, List.of())
                 .containsEntry(SubTaskContextKeys.ENABLING_REASON,
                         "该任务不直接覆盖业务需求，但为导入测试提供依赖");
+        verify(taskService).updateContextInNewTx(eq(TASK_ID),
+                argThat(map -> map != null && map.containsKey(TaskContextKeys.REQUIREMENT_SPEC)));
+    }
+
+    @Test
+    @DisplayName("RT-9：派生任务没有新需求包时沿用 RequirementSpec 快照，保留原始需求 ID")
+    void shouldUseStoredRequirementSpecWhenPackageAbsent() {
+        RequirementSpec spec = RequirementSpec.fromPackage(RequirementPackageParser.parse(Map.of(
+                "goal", "商品导入发布", "scope", List.of("导入商品"))), "商品导入", "描述");
+        Map<String, Object> stored = new ObjectMapper().convertValue(spec,
+                new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() { });
+        Map<String, Object> context = new HashMap<>();
+        context.put(TaskContextKeys.REQUIREMENT_SPEC, stored);
+        TaskView task = new TaskView(TASK_ID, "商品导入", "描述", null, null, null, null, null,
+                TaskStatus.PLANNING, null, null, context, null, null, null, TaskArchetype.BUILD);
+        when(taskService.getView(TASK_ID)).thenReturn(task);
+        when(plannerAgentPicker.pickForTask(TASK_ID)).thenReturn(llmPlanner());
+        when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class))).thenReturn(
+                AgentResult.success("""
+                        [{"title":"商品导入","content":"实现商品导入",
+                          "deliverable":"导入接口代码",
+                          "acceptance":"运行导入测试输出 ACCEPTANCE_OK 且商城查询命中已发布商品"}]
+                        """, "stop", "llm", 100));
+        staged(draft(11L));
+
+        asyncService.executeDecompose(TASK_ID, "attempt-test", 1);
+
+        assertThat(captureUserPrompt()).contains("[R-001] 导入商品");
         verify(taskService).updateContextInNewTx(eq(TASK_ID),
                 argThat(map -> map != null && map.containsKey(TaskContextKeys.REQUIREMENT_SPEC)));
     }

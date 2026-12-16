@@ -8,6 +8,7 @@ import com.helloai.common.base.BizException;
 import com.helloai.common.config.PlannerDecomposeProperties;
 import com.helloai.common.constant.AgentRole;
 import com.helloai.common.constant.SubTaskContextKeys;
+import com.helloai.common.constant.TaskContextKeys;
 import com.helloai.common.constant.SubTaskStatus;
 import com.helloai.common.constant.TaskPriority;
 import com.helloai.common.constant.TaskStatus;
@@ -519,6 +520,33 @@ class PlannerAnalysisServiceTest {
         assertThat(cleared).containsEntry("ruleVersion", DraftGateChecker.RULE_VERSION)
                 .containsKey("clearedAt");
         assertThat((List<?>) cleared.get("findings")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("RT-9：确认时把草案 PlanCheck 结论汇总进 task.context.planCheck，供派生任务继承")
+    void shouldPersistPlanCheckConclusionsAtConfirm() {
+        when(taskService.getView(TASK_ID)).thenReturn(awaitingConfirmTask());
+        DraftGateChecker.Finding finding = new DraftGateChecker.Finding(
+                DraftGateChecker.GATE_PLAN_CHECK, DraftGateChecker.G3A_COVERAGE_GAP,
+                DraftGateChecker.SEVERITY_WARN, "202611080001", "covers", "R-001 未覆盖",
+                DraftGateChecker.FIX_B, DraftGateChecker.DISPOSITION_OPEN, DraftGateChecker.RULE_VERSION);
+        Map<String, Object> context = Map.of(
+                SubTaskContextKeys.GATE_FINDINGS, DraftGateChecker.payload(List.of(finding), "now"));
+        SubTaskView draft = new SubTaskView(1L, TASK_ID, SubTaskStatus.PENDING, null, 0,
+                "子任务1", "内容描述", "交付物完整清单", "运行 X 命令输出预期 Y 且字段存在",
+                "约束", context, List.of());
+        when(planDraftService.listByTask(TASK_ID)).thenReturn(stagedFrom(List.of(draft)));
+        when(subTaskService.getView(anyLong())).thenAnswer(inv -> draft);
+
+        plannerAnalysisService.confirmPlan(TASK_ID);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(taskService).updateContext(eq(TASK_ID), captor.capture());
+        Object payload = captor.getValue().get(TaskContextKeys.PLAN_CHECK);
+        assertThat(DraftGateChecker.findingsOf(payload))
+                .extracting(DraftGateChecker.Finding::ruleId)
+                .containsExactly(DraftGateChecker.G3A_COVERAGE_GAP);
     }
 
     @Test

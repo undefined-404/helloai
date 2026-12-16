@@ -29,7 +29,11 @@ public final class RequirementSpecRenderer {
         appendDecisions(sb, spec.decisions());
         appendItems(sb, "任务级验收标准（acceptanceCriteria）", spec.acceptanceCriteria());
         appendItems(sb, "关键假设（推断项，须标注）", spec.assumptions());
-        appendItems(sb, "待确认事项（openQuestions）", spec.openQuestions());
+        // PlanCheck 接受口径同源：用户已决策/显式假设接受的 UNK 不再作为待确认事项注入 Planner。
+        List<RequirementSpec.RequirementItem> unresolved = spec.openQuestions().stream()
+                .filter(item -> !spec.acceptsUnknown(item))
+                .toList();
+        appendItems(sb, "待确认事项（openQuestions）", unresolved);
         return sb.toString().trim();
     }
 

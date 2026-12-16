@@ -1,6 +1,7 @@
 package com.helloai.core.agent.runtime.git;
 
 import com.helloai.common.config.GitProperties;
+import com.helloai.common.constant.AgentAccessType;
 import com.helloai.common.constant.AcceptanceKind;
 import com.helloai.common.constant.AgentRole;
 import com.helloai.common.constant.DeliveryState;
@@ -9,12 +10,14 @@ import com.helloai.common.constant.SubTaskContextKeys;
 import com.helloai.common.constant.TaskContextKeys;
 import com.helloai.common.constant.TimelineEventCode;
 import com.helloai.common.util.AcceptanceCommand;
+import com.helloai.core.agent.port.AgentProfileSnapshot;
 import com.helloai.core.agent.port.GitTaskContextPort;
 import com.helloai.core.agent.port.SubTaskCommandPort;
 import com.helloai.core.agent.port.SubTaskQueryPort;
 import com.helloai.core.agent.port.SubTaskSnapshot;
 import com.helloai.core.agent.port.TaskDeliveryStatePort;
 import com.helloai.core.agent.port.TaskTimelinePort;
+import com.helloai.core.agent.service.AgentService;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.api.MergeCommand;
 import org.eclipse.jgit.api.MergeResult;
@@ -91,6 +94,8 @@ public class GitBoundarySyncService {
     private final GitTaskContextPort gitTaskContextPort;
     private final GitCredentialBindingService gitCredentialBindingService;
     private final TaskDeliveryStatePort taskDeliveryStatePort;
+    /** 判定外部执行者：外部提交只在远端，不能用内部 LLM 的 exec clone 作候选源。 */
+    private final AgentService agentService;
 
     public GitBoundarySyncService(GitProperties gitProperties,
                                   GitWorkspaceLocator workspaceLocator,
@@ -102,7 +107,24 @@ public class GitBoundarySyncService {
                                   TaskTimelinePort taskTimelinePort,
                                   AcceptanceVerifier acceptanceVerifier) {
         this(gitProperties, workspaceLocator, remoteGateway, mergeCoordinator, branchService,
-                subTaskQueryPort, subTaskCommandPort, taskTimelinePort, acceptanceVerifier, null, null, null);
+                subTaskQueryPort, subTaskCommandPort, taskTimelinePort, acceptanceVerifier, null, null, null, null);
+    }
+
+    public GitBoundarySyncService(GitProperties gitProperties,
+                                  GitWorkspaceLocator workspaceLocator,
+                                  GitRemoteGateway remoteGateway,
+                                  GitMergeCoordinator mergeCoordinator,
+                                  ExecutorBranchService branchService,
+                                  SubTaskQueryPort subTaskQueryPort,
+                                  SubTaskCommandPort subTaskCommandPort,
+                                  TaskTimelinePort taskTimelinePort,
+                                  AcceptanceVerifier acceptanceVerifier,
+                                  GitTaskContextPort gitTaskContextPort,
+                                  GitCredentialBindingService gitCredentialBindingService,
+                                  TaskDeliveryStatePort taskDeliveryStatePort) {
+        this(gitProperties, workspaceLocator, remoteGateway, mergeCoordinator, branchService,
+                subTaskQueryPort, subTaskCommandPort, taskTimelinePort, acceptanceVerifier,
+                gitTaskContextPort, gitCredentialBindingService, taskDeliveryStatePort, null);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -117,7 +139,8 @@ public class GitBoundarySyncService {
                                   AcceptanceVerifier acceptanceVerifier,
                                   GitTaskContextPort gitTaskContextPort,
                                   GitCredentialBindingService gitCredentialBindingService,
-                                  TaskDeliveryStatePort taskDeliveryStatePort) {
+                                  TaskDeliveryStatePort taskDeliveryStatePort,
+                                  AgentService agentService) {
         this.gitProperties = gitProperties;
         this.workspaceLocator = workspaceLocator;
         this.remoteGateway = remoteGateway;
@@ -130,6 +153,7 @@ public class GitBoundarySyncService {
         this.gitTaskContextPort = gitTaskContextPort;
         this.gitCredentialBindingService = gitCredentialBindingService;
         this.taskDeliveryStatePort = taskDeliveryStatePort;
+        this.agentService = agentService;
     }
 
     public record Result(Outcome outcome, String message, String headSha, boolean published) {
@@ -421,6 +445,27 @@ public class GitBoundarySyncService {
                 stringOf(evidence.get("baseSha")), candidate, verified, required);
     }
 
+    /**
+     * 是否为外部 CLI 执行者。
+     *
+     * <p>外部执行者在自己的工作机 clone 并 push；内部 LLM 才写平台 exec clone。
+     * 旧载荷可能把 {@code workDir} 也写给外部执行者，不能只凭该字段判定来源；
+     * 这里以执行者接入类型为准，查询失败时回落到既有 {@code workDir} 判据。</p>
+     */
+    private boolean isExternalExecutor(SubTaskSnapshot subTask) {
+        if (subTask == null || subTask.assignedAgentId() == null || agentService == null) {
+            return false;
+        }
+        try {
+            AgentProfileSnapshot executor = agentService.getProfileById(subTask.assignedAgentId());
+            return executor != null && executor.accessType() == AgentAccessType.CLI_CLIENT;
+        } catch (Exception e) {
+            log.debug("查询执行者接入类型失败，回落 workDir 判据: subTaskId={}, agentId={}, err={}",
+                    subTask.id(), subTask.assignedAgentId(), e.getMessage());
+            return false;
+        }
+    }
+
     private Prepared prepareLocked(Long taskId, Long subTaskId, SubTaskSnapshot subTask,
                                    GitDispatchPayload payload, Path repoDir, String taskBranch,
                                    Map<String, Object> evidence) {
@@ -533,13 +578,17 @@ public class GitBoundarySyncService {
                     .setDirectory(integrationDir.toFile())
                     .setNoCheckout(true)
                     .call().close();
+            // JGit 从浅克隆源再 clone 不会复制 .git/shallow；候选仓若自称完整却缺少边界父提交，
+            // 后续 fetch/merge 会以 Missing commit <base 的父> 失败（平台仓默认 cloneDepth=1）。
+            GitRepoProvisioner.inheritShallowBoundary(repoDir, integrationDir);
             try (Git git = Git.open(integrationDir.toFile())) {
                 Repository repository = git.getRepository();
                 git.checkout().setCreateBranch(true).setName("candidate")
                         .setStartPoint(baseSha).setForced(true).call();
                 String sourceRef = "refs/heads/" + payload.branchName();
                 boolean sourceAbsent = false;
-                if (payload.workDir() != null) {
+                // 外部执行者的提交只在真实远端；即使旧载荷带了 workDir，也不能去读内部 exec clone
+                if (payload.workDir() != null && !isExternalExecutor(subTask)) {
                     Path execRepo = workspaceLocator.execRepoDir(taskId, subTaskId);
                     if (execRepo == null || !Files.isDirectory(execRepo)) {
                         String message = "载荷声明了执行方工作目录但定位不到目录（exec/s" + subTaskId
@@ -750,8 +799,17 @@ public class GitBoundarySyncService {
         }
 
         // 3) 把候选对象搬进平台仓（仅内部 ref，不碰任务分支），然后仅 FF 更新任务分支
+        //    平台仓 HEAD 若正停在任务分支上，直接移动 ref 会让 index/worktree 留在旧基线，
+        //    下一次 fastForwardWorkspace 把这种「只暂存、未提交」的残留判成脏工作区而失败。
+        //    故在移动 ref 前记录「是否干净 + 是否正停在任务分支」，成功后只在干净时同步工作区。
         try {
             try (Git platform = Git.open(repoDir.toFile())) {
+                boolean headOnTaskBranch = taskBranch.equals(platform.getRepository().getBranch());
+                boolean cleanBefore = platform.status().call().isClean();
+                if (headOnTaskBranch && !cleanBefore) {
+                    log.warn("平台仓工作区有未提交改动，移动任务分支后不自动重置工作区（保留用户改动）: "
+                            + "taskBranch={}, dir={}", taskBranch, repoDir);
+                }
                 platform.fetch()
                         .setRemote(integrationDir.toAbsolutePath().toUri().toString())
                         .setRefSpecs(new RefSpec("+refs/heads/candidate:refs/helloai-candidates/s"
@@ -789,6 +847,13 @@ public class GitBoundarySyncService {
                 }
                 log.info("任务分支快进结果: taskBranch={}, candidate={}, result={}",
                         taskBranch, candidateSha, ur);
+                if (headOnTaskBranch && cleanBefore) {
+                    // 只移动 ref 会让 index/worktree 停留旧基线；此处仅在工作区「移动前干净 +
+                    // 正停在任务分支」时同步，任何用户未提交改动都不重置（见上方 warn）。
+                    platform.reset().setMode(ResetType.HARD).setRef(candidateSha).call();
+                    log.info("平台仓工作区已同步到任务分支新 tip: taskBranch={}, candidate={}",
+                            taskBranch, candidateSha);
+                }
             }
         } catch (Exception e) {
             String message = "任务分支快进失败（不 reset / 不 force push）: " + e.getMessage();

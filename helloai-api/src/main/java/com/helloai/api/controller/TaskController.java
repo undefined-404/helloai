@@ -6,6 +6,7 @@ import com.helloai.api.dto.PageResult;
 import com.helloai.api.dto.subtask.DraftUpdateRequest;
 import com.helloai.api.dto.task.CreateTaskRequest;
 import com.helloai.api.dto.task.ReleaseWorkspaceLeaseRequest;
+import com.helloai.api.dto.task.ResolvePlanDecisionsRequest;
 import com.helloai.api.dto.task.TaskQueuePositionResponse;
 import com.helloai.api.dto.task.TaskFinalReportResponse;
 import com.helloai.api.dto.task.TaskMemberView;
@@ -17,6 +18,10 @@ import com.helloai.common.constant.FinalReportStatus;
 import com.helloai.common.constant.TaskStatus;
 import com.helloai.core.agent.entity.Agent;
 import com.helloai.core.planner.service.PlannerAnalysisService;
+import com.helloai.core.planner.service.PlanDecisionService;
+import com.helloai.core.planner.port.PlanReviewView;
+import com.helloai.core.planner.service.ProgressLedgerService;
+import com.helloai.core.planner.port.ProgressLedgerView;
 import com.helloai.core.planner.service.RestructureSessionService;
 import com.helloai.core.task.port.TaskView;
 import com.helloai.core.task.port.SubTaskView;
@@ -58,6 +63,10 @@ public class TaskController {
     private final AgentService agentService;
     private final AgentInboxService agentInboxService;
     private final PlannerAnalysisService plannerAnalysisService;
+    /** 方案审阅阶段的高影响未决项：用户决策 / 显式假设写回并重新自检。 */
+    private final PlanDecisionService planDecisionService;
+    /** `RT-9`：需求 → 任务 → 验收 / 派生任务的只读进度投影。 */
+    private final ProgressLedgerService progressLedgerService;
     private final TaskDeliverableService taskDeliverableService;
     private final TaskFinalReportService taskFinalReportService;
     private final TaskIterationService taskIterationService;
@@ -116,6 +125,12 @@ public class TaskController {
         Task task = taskService.getById(id);
         if (task == null) return R.fail("任务不存在");
         return R.ok(task);
+    }
+
+    /** `RT-9` ProgressLedger 只读投影（既有任务详情族；不推进任何状态）。 */
+    @GetMapping("/getById/{id}/progressLedger")
+    public R<ProgressLedgerView> progressLedger(@PathVariable("id") Long id) {
+        return R.ok(progressLedgerService.getByTaskId(id));
     }
 
     /**
@@ -351,6 +366,29 @@ public class TaskController {
     public R<Map<String, Object>> recheckPlanDrafts(@PathVariable("taskId") Long taskId) {
         Map<String, Object> result = plannerAnalysisService.recheckPlanDrafts(taskId);
         log.info("草案重新自检: taskId={}, result={}", taskId, result);
+        return R.ok(result);
+    }
+
+    /**
+     * 方案审阅阶段处理高影响未决项：写回任务规划输入副本（不改 final_package），
+     * 立即重新自检并返回新的只读审阅摘要。
+     */
+    @SaCheckPermission("task:plan")
+    @PostMapping("/{id}/decisions")
+    public R<PlanReviewView> resolvePlanDecisions(@PathVariable("id") Long id,
+                                                  @RequestBody ResolvePlanDecisionsRequest request) {
+        List<PlanDecisionService.Decision> decisions = request == null
+                || request.getDecisions() == null ? List.of()
+                : request.getDecisions().stream()
+                .map(item -> new PlanDecisionService.Decision(
+                        item == null ? null : item.getRequirementRef(),
+                        item == null ? null : item.getMode(),
+                        item == null ? null : item.getAnswer(),
+                        item == null ? null : item.getReason()))
+                .toList();
+        PlanReviewView result = planDecisionService.resolve(id, decisions);
+        log.info("方案未决项已处理: taskId={}, decisions={}, pending={}", id, decisions.size(),
+                result.pendingDecisions() == null ? 0 : result.pendingDecisions().size());
         return R.ok(result);
     }
 

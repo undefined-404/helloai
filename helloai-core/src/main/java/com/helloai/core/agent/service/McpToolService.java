@@ -9,6 +9,7 @@ import com.helloai.core.agent.port.UncertaintySnapshot;
 import lombok.Data;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * MCP 工具核心逻辑。
@@ -337,6 +338,16 @@ public interface McpToolService {
         private String deliverable;
         /** 验收标准（审查侧按此核验，执行侧开工前必须逐条自检）。 */
         private String acceptance;
+        /** 验收判据类型（`RT-9`）：显式声明时下发，缺失 = 未声明。 */
+        private String acceptanceKind;
+        /** 结构化验收命令（`RT-9`，只读）：与平台验收机使用的 `acceptanceCommand` 同源。 */
+        private Map<String, Object> acceptanceCommand;
+        /** 本任务覆盖的需求 ID（`RT-9`，`R-xxx` / `AC-xxx`）；空列表 = 未声明或支撑任务。 */
+        private List<String> requirementRefs;
+        /** Plan 引用（`RT-9`，`planVersion` / `baseSha`）；null = 未绑定 Plan。 */
+        private PlanRefs planRefs;
+        /** 技术判断引用的证据 ID（`RT-9`）；空列表 = 未声明。 */
+        private List<String> evidenceRefs;
         /** 执行约束（不许改 / 不许越界事项；COARSE 档必填，其余档位可空）。 */
         private String constraints;
         /**
@@ -390,6 +401,13 @@ public interface McpToolService {
          * 详见 doc/archive/implemented/HelloAI_外部Agent执行通道缺陷修复方案 §C-6）。</p>
          */
         private List<Long> contributors;
+    }
+
+    /** `RT-9` 任务包 Plan 引用：版本 + 证据基线（与 `sub_task.context.planRefs` 同形）。 */
+    @Data
+    class PlanRefs {
+        private Integer planVersion;
+        private String baseSha;
     }
 
     /**

@@ -163,36 +163,42 @@ public final class PlanCheckEvaluator {
 
     // ── 未决项 ───────────────────────────────────────────────────────
 
-    private static void unknowns(List<SubTaskView> drafts, RequirementSpec spec, ChangePlan plan,
-                                 List<DraftGateChecker.Finding> findings) {
-        for (RequirementSpec.RequirementItem unknown : spec.openQuestions()) {
-            String needle = normalize(unknown.text());
-            boolean owner = false;
-            boolean accepted = false;
-            boolean highImpact = false;
+    /** 单条未决项的归属 / 接受 / 高影响状态；供 PlanCheck 与方案审阅页共用同一判定。 */
+    public record UnknownStatus(String id, String text, boolean owner, boolean accepted,
+                                boolean highImpact, String planQuestion) {
+    }
 
-            for (RequirementSpec.DecisionItem decision : spec.decisions()) {
-                if (matches(needle, normalize(decision.topic()))
-                        || matches(needle, normalize(decision.choice()))) {
-                    owner = true;
-                    accepted = true;
-                }
+    /** 计算需求包每条 openQuestion 的当前状态；不落库、不改变规划输入。 */
+    public static List<UnknownStatus> assessUnknowns(RequirementSpec spec, ChangePlan plan,
+                                                     List<SubTaskView> drafts) {
+        if (spec == null || spec.source() != RequirementSpec.Source.FINAL) {
+            return List.of();
+        }
+        List<SubTaskView> safeDrafts = drafts == null ? List.of() : drafts;
+        List<UnknownStatus> statuses = new ArrayList<>();
+        for (RequirementSpec.RequirementItem unknown : spec.openQuestions()) {
+            if (unknown == null) {
+                continue;
             }
-            for (RequirementSpec.RequirementItem assumption : spec.assumptions()) {
-                if (matches(needle, normalize(assumption.text()))) {
-                    owner = true;
-                    accepted = true;
-                }
-            }
+            String needle = normalize(unknown.text());
+            boolean accepted = spec.acceptsUnknown(unknown);
+            boolean owner = accepted;
+            boolean highImpact = false;
+            String planQuestion = null;
+
             if (plan != null && plan.openDecisions() != null) {
                 for (ChangePlan.OpenDecision decision : plan.openDecisions()) {
                     if (ownerByRefOrText(unknown, decision.requirementRef(), decision.question())) {
                         owner = true;
                         highImpact |= isHigh(decision.impact());
+                        if (planQuestion == null && decision.question() != null
+                                && !decision.question().isBlank()) {
+                            planQuestion = decision.question();
+                        }
                     }
                 }
             }
-            for (SubTaskView draft : drafts) {
+            for (SubTaskView draft : safeDrafts) {
                 if (draft.uncertainties() == null) {
                     continue;
                 }
@@ -203,19 +209,28 @@ public final class PlanCheckEvaluator {
                     }
                 }
             }
-            if (!owner) {
+            statuses.add(new UnknownStatus(unknown.id(), unknown.text(), owner, accepted,
+                    highImpact, planQuestion));
+        }
+        return List.copyOf(statuses);
+    }
+
+    private static void unknowns(List<SubTaskView> drafts, RequirementSpec spec, ChangePlan plan,
+                                 List<DraftGateChecker.Finding> findings) {
+        for (UnknownStatus status : assessUnknowns(spec, plan, drafts)) {
+            if (!status.owner()) {
                 findings.add(planFinding(DraftGateChecker.G6_UNK_UNOWNED, DraftGateChecker.SEVERITY_BLOCK,
-                        null, "openQuestions", "未决项 [" + unknown.id() + "] 没有归属到 Plan.openDecisions / "
-                                + "任务 uncertainties / decisions: " + unknown.text()));
-            } else if (!accepted && highImpact) {
+                        null, "openQuestions", "未决项 [" + status.id() + "] 没有归属到 Plan.openDecisions / "
+                                + "任务 uncertainties / decisions: " + status.text()));
+            } else if (!status.accepted() && status.highImpact()) {
                 findings.add(planFinding(DraftGateChecker.G6_UNK_HIGH_IMPACT,
                         DraftGateChecker.SEVERITY_BLOCK, null, "openQuestions",
-                        "高影响未决项 [" + unknown.id() + "] 未被用户决策或显式假设接受: " + unknown.text()));
-            } else if (!accepted) {
+                        "高影响未决项 [" + status.id() + "] 未被用户决策或显式假设接受: " + status.text()));
+            } else if (!status.accepted()) {
                 findings.add(planFinding(DraftGateChecker.G6_UNK_UNRESOLVED,
                         DraftGateChecker.SEVERITY_WARN, null, "openQuestions",
-                        "未决项 [" + unknown.id() + "] 仍停留在 Plan.openDecisions / 任务 uncertainties: "
-                                + unknown.text()));
+                        "未决项 [" + status.id() + "] 仍停留在 Plan.openDecisions / 任务 uncertainties: "
+                                + status.text()));
             }
         }
     }

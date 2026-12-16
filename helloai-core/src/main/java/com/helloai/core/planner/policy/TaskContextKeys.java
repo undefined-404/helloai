@@ -80,7 +80,8 @@ public final class TaskContextKeys {
      * PlanCheck / 草案页展示。它是 `requirementPackage` 的派生快照，不替换终稿事实源；
      * 缺键 = 存量 / 未生成规格，不报错。</p>
      */
-    public static final String REQUIREMENT_SPEC = "requirementSpec";
+    public static final String REQUIREMENT_SPEC =
+            com.helloai.common.constant.TaskContextKeys.REQUIREMENT_SPEC;
 
     /**
      * Plan 快照（`RT-5`：{@code PlanSnapshot} 的 JSON 值，含 specSource / planVersion /
@@ -89,7 +90,19 @@ public final class TaskContextKeys {
      * <p>写入：拆解成功后由 {@code PlannerDecomposeAsyncServiceImpl} 落库；读取：后续
      * TaskGraph / PlanCheck / 草案页展示。它是规划输入快照，不是 Plan 实体；失败时不落库。</p>
      */
-    public static final String CHANGE_PLAN = "changePlan";
+    public static final String CHANGE_PLAN =
+            com.helloai.common.constant.TaskContextKeys.CHANGE_PLAN;
+
+    /**
+     * PlanCheck 确认结论快照（`RT-9`）：确认时汇总后写入，供派生任务继承；
+     * 结构同 {@code DraftGateChecker.payload}，与当前草案 `gateFindings` 分开。
+     */
+    public static final String PLAN_CHECK =
+            com.helloai.common.constant.TaskContextKeys.PLAN_CHECK;
+
+    /** 需求包快照（跨域键；planner 内部仍可通过它读取）。 */
+    public static final String REQUIREMENT_PACKAGE =
+            com.helloai.common.constant.TaskContextKeys.REQUIREMENT_PACKAGE;
 
     private TaskContextKeys() {
     }

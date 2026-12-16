@@ -44,7 +44,8 @@ public interface SandboxExecutionService {
      *
      * @param subTaskId      调用方子任务 ID（上下文日志定位；可为 null）
      * @param command        要在沙箱内执行的命令（bash -lc 语义）或脚本正文；null/空白 ⇒ 结构化失败
-     * @param timeoutSeconds 命令超时秒数；null / <=0 ⇒ 默认 300；上限 300（超出钳制到上限）
+     * @param timeoutSeconds 命令超时秒数；null / <=0 ⇒ 默认 300；平台验收来源上限 1800，
+     *                       其余来源上限 300（超出钳制到上限）
      * @return 统一执行结果（超时 / 失败 / SDK 异常也结构化返回，不抛异常）
      */
     ExecuteResponse execute(Long subTaskId, String command, Integer timeoutSeconds);
@@ -63,7 +64,7 @@ public interface SandboxExecutionService {
      * @param subTaskId      调用方子任务 ID（可为 null）
      * @param spec           沙箱规格；null ⇒ 全局默认
      * @param command        命令（bash -lc 语义）
-     * @param timeoutSeconds 超时秒数；null / <=0 ⇒ 默认 300，上限 300
+     * @param timeoutSeconds 超时秒数；null / <=0 ⇒ 默认 300；平台验收来源上限 1800，其余来源上限 300
      */
     default ExecuteResponse execute(Long subTaskId, SandboxSpec spec, String command, Integer timeoutSeconds) {
         return execute(subTaskId, command, timeoutSeconds);
@@ -80,7 +81,7 @@ public interface SandboxExecutionService {
      * @param subTaskId      调用方子任务 ID（可为 null）
      * @param spec           沙箱规格；null ⇒ 全局默认
      * @param command        命令（bash -lc 语义）
-     * @param timeoutSeconds 超时秒数；null / &lt;=0 ⇒ 默认 300，上限 300
+     * @param timeoutSeconds 超时秒数；null / &lt;=0 ⇒ 默认 300；平台验收来源上限 1800，其余来源上限 300
      * @param origin         调用来源；null ⇒ 执行者
      * @param round          轮次（子任务执行轮次；无上下文记 0）
      */
@@ -251,7 +252,8 @@ public interface SandboxExecutionService {
      * @param subTaskId      子任务 ID（观测归属，进台账；可为 {@code null}）
      * @param specName       规格名（对应 {@code spec-presets} 的键）；{@code null} / 空白 ⇒ 全局默认
      * @param command        命令（bash 语义）
-     * @param timeoutSeconds 超时秒数；{@code null} / 非正 ⇒ 默认，上限由实现钳制
+     * @param timeoutSeconds 命令超时秒数；{@code null} / 非正 ⇒ 默认 300；平台验收来源上限 1800，
+     *                       其余来源上限 300（超出钳制到上限）
      * @return 统一执行结果（超时 / 失败 / SDK 异常也结构化返回）
      */
     default ExecuteResponse executeForTask(Long taskId, Long subTaskId, String specName,

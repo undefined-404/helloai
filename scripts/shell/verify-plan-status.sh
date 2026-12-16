@@ -44,6 +44,7 @@ FILES=(
   "HelloAI superpowers 规划链借鉴落地实施计划（2026-12-02）.md"
   "HelloAI 平台 API Key 额度记账实施计划（2026-12-10）.md"
   "HelloAI 工作台云项目上下文施工单草案（2026-12-15）.md"
+  "HelloAI 需求转任务实施计划（2026-12-16）.md"
 )
 
 # Windows 的 Store 存根 `python3` 存在但不可用（rc≠0、无输出），先验证再采用。
@@ -80,9 +81,11 @@ S = ["待开始","设计中","实现中","验证中","已完成","部分完成",
 # 的分层号）是唯一无连字符的**真任务编号**，故单列一条分支精确匹配 `L` + 数字。
 # `A\d+`（2026-12-15 扩入）仅用于 `HelloAI 工作台云项目上下文施工单草案（2026-12-15）.md` 的
 # 施工单内部子项 `A1`~`A7`；该施工单是 `GT-14-F2` 补强的内部施工序，不进入差距表号段。
+# `RT`（2026-12-16 扩入）用于 `HelloAI 需求转任务实施计划（2026-12-16）.md` 的 `RT-1`~`RT-10`；
+# 带连字符、非可选，避免把正文中的 `RT` 文本/章节误读成任务行。
 # 扩入前已全量 grep 19 份在册计划：无 `^#{2,4} A\d+` 标题冲突。
-ID = re.compile(r"^\| [*`]{0,2}((?:SKX|MSG|SL|RV|SR|PA|PC|S|W|ATT|TD|REF|M|MA\d+|GT|DU|Q|VU|CT|SP|CR|LP|AC|PK)-\d+|L\d+)[^|]*\|")
-SEC = re.compile(r"^#{2,4} [*`]{0,2}((?:SKX|MSG|SL|RV|SR|PA|PC|S|W|ATT|TD|MA\d+|GT|DU|Q|VU|CT|SP|CR|LP|AC|PK)-\d+|L\d+|A\d+)")
+ID = re.compile(r"^\| [*`]{0,2}((?:SKX|MSG|SL|RV|SR|PA|PC|S|W|ATT|TD|REF|M|MA\d+|GT|DU|Q|VU|CT|SP|CR|LP|AC|PK|RT)-\d+|L\d+)[^|]*\|")
+SEC = re.compile(r"^#{2,4} [*`]{0,2}((?:SKX|MSG|SL|RV|SR|PA|PC|S|W|ATT|TD|MA\d+|GT|DU|Q|VU|CT|SP|CR|LP|AC|PK|RT)-\d+|L\d+|A\d+)")
 ls = io.open(sys.argv[1], encoding="utf-8").read().split("\n")
 bad, checked = [], 0
 header = None

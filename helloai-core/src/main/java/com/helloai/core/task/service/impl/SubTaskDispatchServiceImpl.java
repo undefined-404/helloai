@@ -433,6 +433,30 @@ public class SubTaskDispatchServiceImpl implements SubTaskDispatchService {
     }
 
     @Override
+    public void assignPendingSubTask(Long subTaskId, Long agentId) {
+        if (subTaskId == null || agentId == null) {
+            throw new BizException("人工认领必须提供 subTaskId 和 agentId");
+        }
+        SubTask subTask = subTaskService.getById(subTaskId);
+        if (subTask == null) {
+            throw new BizException("子任务不存在: " + subTaskId);
+        }
+        if (subTask.getStatus() != SubTaskStatus.PENDING) {
+            throw new BizException("只有 PENDING 状态的子任务才能人工认领: subTaskId="
+                    + subTaskId + ", status=" + subTask.getStatus());
+        }
+        Agent executor = agentService.getById(agentId);
+        if (executor == null) {
+            throw new BizException("Agent 不存在: " + agentId);
+        }
+        // 先把 git 派发载荷补齐，再走状态机认领；否则 git 任务会被后续 claimSubTask
+        // 的 git_dispatch_not_ready 闸门拒绝，形成“已派发但无法开工”的半状态。
+        prepareGitDispatch(subTask, loadTask(subTask), executor);
+        subTaskService.claim(subTaskId, agentId);
+        log.info("子任务人工认领: subTaskId={}, agentId={}", subTaskId, agentId);
+    }
+
+    @Override
     public Long dispatchPendingSubTaskCompensating(Long subTaskId, AgentRole role) {
         // G-015 B2.1：离线重派的补偿路径复用同一套拦截判定但**不重复计数**——
         // 首选 redispatchOfflineSubTask 已消耗本轮预算，二次选人是对同一次重派的补偿尝试，
