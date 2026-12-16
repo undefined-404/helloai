@@ -275,6 +275,7 @@ public class AssistantChatServiceImpl implements AssistantChatService {
         conversation.setMode(RequirementClarifyService.MODE_CHAT);
         conversation.setKind(RequirementClarifyService.KIND_ASSISTANT);
         conversation.setOwnerId(userId);
+        applyRequestedWorkspace(conversation, roundInput, conversationService);
         conversationService.save(conversation);
         // 认领新会话首句前上传的临时附件（clientToken → conversationId），必须在建会之后
         if (roundInput.clientToken() != null && !roundInput.clientToken().isBlank()) {
@@ -284,6 +285,19 @@ public class AssistantChatServiceImpl implements AssistantChatService {
                 conversation.getId(), conversation.getTitle(), plannerAgentId, userId,
                 conversation.getWebSearchEnabled());
         return conversation;
+    }
+
+    /**
+     * 新建会话落库前应用请求指定的项目工作区：null 表示不绑定且不调校验；
+     * 非空先走单源 fail-close 校验，失败时尚未 save（同步无会话行 / 流式仅 error 帧）。
+     */
+    static void applyRequestedWorkspace(RequirementConversation conversation, AssistantRoundInput input,
+                                        RequirementConversationService conversationService) {
+        Long workspaceId = input == null ? null : input.workspaceId();
+        if (workspaceId != null) {
+            conversationService.validateWorkspaceBindable(workspaceId);
+            conversation.setWorkspaceId(workspaceId);
+        }
     }
 
     /** 联网搜索开关可中途切换：请求带值时定点回写会话，后续轮次沿用（不整行 updateById，避免覆盖并发自增的轮数）。 */
@@ -355,6 +369,8 @@ public class AssistantChatServiceImpl implements AssistantChatService {
         target.setMode(RequirementClarifyService.MODE_CLARIFY);
         target.setKind(RequirementClarifyService.KIND_REQUIREMENT);
         target.setOwnerId(userId);
+        // GT-14-F2：项目上下文随行——源会话选中的项目/分支直接带入需求会话
+        target.setWorkspaceId(source.getWorkspaceId());
         target.setParentConversationId(conversationId);
         target.setForkedFromMessageId(forkedFromMessageId);
         // G-059：勾选集合落新会话，终稿建任务时搬运到 task.context.sourceMessageIds

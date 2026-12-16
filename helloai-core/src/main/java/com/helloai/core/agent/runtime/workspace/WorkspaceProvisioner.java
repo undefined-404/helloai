@@ -86,11 +86,22 @@ public class WorkspaceProvisioner {
             return reject(repoUrl, null, "缺少 taskId，无法建档");
         }
         Long existing = taskWorkspacePort.findWorkspaceIdByTaskId(taskId);
-        if (existing != null && workspaceMapper.selectById(existing) != null) {
-            return new Result(Status.ALREADY_BOUND, existing, repoUrl, null,
-                    "任务已绑定 workspace，跳过建档");
-        }
         String normalized = RepoUrlNormalizer.normalize(repoUrl);
+        if (existing != null) {
+            Workspace existingWorkspace = workspaceMapper.selectById(existing);
+            if (existingWorkspace != null) {
+                // 无法归一化（或任务未声明仓库）时沿用既有绑定，不把「无仓库声明」误判成仓库变更。
+                if (normalized == null || normalized.equals(workspaceRepoUrl(existingWorkspace))) {
+                    return new Result(Status.ALREADY_BOUND, existing, repoUrl, null,
+                            "任务已绑定 workspace，跳过建档");
+                }
+                // 历史脏绑定（如先选 A 项目、后确认 B 仓库）：不能把 ALREADY_BOUND 当正确，
+                // 否则错误工作区会被永久继承，后续 clone / 合并 / 拆解上下文全部错位。
+                log.warn("任务已绑定的工作区仓库与声明仓库不一致，改绑到匹配工作区: taskId={}, "
+                                + "existingWorkspaceId={}, existingRepo={}, declaredRepo={}",
+                        taskId, existing, workspaceRepoUrl(existingWorkspace), normalized);
+            }
+        }
         if (normalized == null) {
             return reject(repoUrl, null, "仓库地址无法归一化: " + repoUrl);
         }
@@ -114,6 +125,15 @@ public class WorkspaceProvisioner {
         log.info("项目工作区已建档: taskId={}, projectId={}, workspaceId={}, repo={}, baseBranch={}",
                 taskId, project.getId(), workspace.getId(), normalized, baseBranch);
         return new Result(Status.BOUND, workspace.getId(), normalized, baseBranch, "建档完成");
+    }
+
+    /** 工作区所属项目的归一化仓库地址；工作区/项目缺失或地址非法 ⇒ null。 */
+    private String workspaceRepoUrl(Workspace workspace) {
+        if (workspace == null || workspace.getProjectId() == null) {
+            return null;
+        }
+        Project project = projectMapper.selectById(workspace.getProjectId());
+        return project == null ? null : RepoUrlNormalizer.normalize(project.getRepoUrl());
     }
 
     private Project upsertProject(String normalizedRepoUrl, String baseBranch, Long bindingId) {

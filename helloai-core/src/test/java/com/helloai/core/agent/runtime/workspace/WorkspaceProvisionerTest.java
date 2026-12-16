@@ -41,17 +41,52 @@ class WorkspaceProvisionerTest {
     }
 
     @Test
-    @DisplayName("任务已绑定且 workspace 行存在 ⇒ ALREADY_BOUND，零写入")
+    @DisplayName("任务已绑定且 workspace 行存在且仓库一致 ⇒ ALREADY_BOUND，零写入")
     void alreadyBoundIsNoop() {
         port.workspaceId = 70L;
         Workspace existing = new Workspace();
         existing.setId(70L);
+        existing.setProjectId(66L);
         when(workspaceMapper.selectById(70L)).thenReturn(existing);
+        Project boundProject = new Project();
+        boundProject.setId(66L);
+        boundProject.setRepoUrl(REPO);
+        when(projectMapper.selectById(66L)).thenReturn(boundProject);
 
         WorkspaceProvisioner.Result result = provisioner.ensure(7L, RAW_REPO, "main", 3L);
 
         assertThat(result.status()).isEqualTo(WorkspaceProvisioner.Status.ALREADY_BOUND);
+        assertThat(result.workspaceId()).isEqualTo(70L);
         verify(projectMapper, never()).insertIfAbsent(anyLong(), anyString(), anyString(), anyString(), anyLong());
+    }
+
+    @Test
+    @DisplayName("★已绑定工作区属于别的仓库 ⇒ 不返回 ALREADY_BOUND，改绑到声明仓库的工作区")
+    void reboundWhenBoundWorkspaceRepoDiffers() {
+        port.workspaceId = 70L;
+        Workspace existing = new Workspace();
+        existing.setId(70L);
+        existing.setProjectId(66L);
+        when(workspaceMapper.selectById(70L)).thenReturn(existing);
+        Project oldProject = new Project();
+        oldProject.setId(66L);
+        oldProject.setRepoUrl("https://github.com/org/other");
+        when(projectMapper.selectById(66L)).thenReturn(oldProject);
+        when(credentialService.findBindingId(any(), any(), any())).thenReturn(55L);
+        Project targetProject = new Project();
+        targetProject.setId(11L);
+        when(projectMapper.selectByRepoUrl(REPO)).thenReturn(null, targetProject);
+        Workspace targetWorkspace = new Workspace();
+        targetWorkspace.setId(22L);
+        when(workspaceMapper.selectByProjectAndBranch(11L, "main")).thenReturn(null, targetWorkspace);
+
+        WorkspaceProvisioner.Result result = provisioner.ensure(7L, RAW_REPO, "main", 3L);
+
+        assertThat(result.status()).isEqualTo(WorkspaceProvisioner.Status.BOUND);
+        assertThat(result.workspaceId()).isEqualTo(22L);
+        verify(projectMapper).insertIfAbsent(anyLong(), anyString(), eq(REPO), eq("main"), eq(55L));
+        verify(workspaceMapper).insertIfAbsent(anyLong(), eq(11L), eq("main"));
+        assertThat(port.workspaceId).isEqualTo(22L);
     }
 
     @Test

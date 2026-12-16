@@ -61,6 +61,18 @@ public interface ClarifyStreamService {
         return streamCreate(message, plannerAgentId, webSearchEnabled);
     }
 
+    /**
+     * 同上，并支持新会话绑定项目工作区（默认委托旧 5 参，忽略 workspaceId）。
+     *
+     * @param workspaceId 仅新建会话消费；null = 不绑定，非空由服务端按单源校验复核
+     */
+    default Flux<ChatStreamEvent> streamCreateWithClientToken(String message, Long plannerAgentId,
+                                                              Boolean webSearchEnabled, String clientToken,
+                                                              List<Long> attachmentIds, Long workspaceId) {
+        return streamCreateWithClientToken(message, plannerAgentId, webSearchEnabled, clientToken,
+                attachmentIds);
+    }
+
     default Flux<ChatStreamEvent> streamCreate(String message, Long plannerAgentId, Boolean webSearchEnabled,
                                                String clientToken) {
         return streamCreate(message, plannerAgentId, webSearchEnabled);

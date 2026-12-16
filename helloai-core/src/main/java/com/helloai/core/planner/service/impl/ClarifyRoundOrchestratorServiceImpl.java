@@ -130,12 +130,13 @@ public class ClarifyRoundOrchestratorServiceImpl implements ClarifyRoundOrchestr
     @Override
     public RequirementConversation createConversation(String firstMessage, Long plannerAgentId,
                                                      Boolean webSearchEnabled) {
-        return createConversation(firstMessage, plannerAgentId, webSearchEnabled, null);
+        return createConversation(firstMessage, plannerAgentId, webSearchEnabled, null, null);
     }
 
     @Override
     public RequirementConversation createConversation(String firstMessage, Long plannerAgentId,
-                                                     Boolean webSearchEnabled, String clientToken) {
+                                                     Boolean webSearchEnabled, String clientToken,
+                                                     Long workspaceId) {
         if (firstMessage == null || firstMessage.isBlank()) {
             throw new BizException("首条消息不能为空");
         }
@@ -165,15 +166,21 @@ public class ClarifyRoundOrchestratorServiceImpl implements ClarifyRoundOrchestr
         // PA-1：同步创建线程写真实登录用户；流式异步线程（chatStreamExecutor）取不到时为 NULL，
         // 查询按「owner == 当前用户 OR owner IS NULL」宽松并入，老数据不受影响。
         conversation.setOwnerId(CurrentUser.userId());
+        // GT-14-F2：新会话绑定项目工作区（null = 不绑定，不调校验；非空单源校验后才写）
+        if (workspaceId != null) {
+            conversationService.validateWorkspaceBindable(workspaceId);
+            conversation.setWorkspaceId(workspaceId);
+        }
         conversationService.save(conversation);
         // 认领新会话首句前上传的临时附件（clientToken → conversationId）。
         // 必须在 save 之后：claim 的 WHERE 条件是 conversation_id IS NULL，需要有会话 id 才写得进去。
         if (clientToken != null && !clientToken.isBlank()) {
             chatAttachmentService.claimByClientToken(clientToken, conversation.getId());
         }
-        log.info("澄清会话创建（仅建会话，轮次由调用方执行）: id={}, title={}, plannerAgentId={}, webSearchEnabled={}, mode={}, kind={}",
+        log.info("澄清会话创建（仅建会话，轮次由调用方执行）: id={}, title={}, plannerAgentId={}, "
+                        + "webSearchEnabled={}, mode={}, kind={}, workspaceId={}",
                 conversation.getId(), conversation.getTitle(), plannerAgentId, webSearchEnabled,
-                RequirementClarifyService.MODE_CHAT, conversation.getKind());
+                RequirementClarifyService.MODE_CHAT, conversation.getKind(), workspaceId);
         return conversation;
     }
 

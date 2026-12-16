@@ -151,6 +151,47 @@ class TaskWorkspaceQueueServiceImplTest {
     }
 
     @Test
+    @DisplayName("admitAndAdvance：已绑定 workspace 的存量任务也走 ensure 校正绑定（错绑可改绑）")
+    void admitAndAdvance_boundTaskStillEnsuresWorkspace() {
+        Task stale = task(5L, TaskStatus.AWAITING_PLAN_CONFIRM, 777L);
+        stale.setContext(Map.of("workspaceAuto", true,
+                "repoUrl", "https://gitee.com/undefined_404/trade-cloud"));
+        Task rebound = task(5L, TaskStatus.AWAITING_PLAN_CONFIRM, WS);
+        when(taskMapper.selectById(5L)).thenReturn(stale, rebound);
+        when(workspaceProvisioner.ensure(eq(5L), eq("https://gitee.com/undefined_404/trade-cloud"),
+                any(), any())).thenReturn(new WorkspaceProvisioner.Result(
+                WorkspaceProvisioner.Status.BOUND, WS,
+                "https://gitee.com/undefined_404/trade-cloud", "main", "改绑完成"));
+        when(workspaceLeaseService.acquire(WS, 5L)).thenReturn(true);
+        when(taskService.casStatus(5L, TaskStatus.AWAITING_PLAN_CONFIRM, TaskStatus.IN_PROGRESS))
+                .thenReturn(true);
+
+        assertThat(service.admitAndAdvance(5L, "plan_confirm")).isTrue();
+
+        verify(workspaceProvisioner).ensure(eq(5L), eq("https://gitee.com/undefined_404/trade-cloud"),
+                any(), any());
+        verify(workspaceLeaseService).acquire(WS, 5L);
+        verify(workspaceLeaseService, never()).acquire(777L, 5L);
+    }
+
+    @Test
+    @DisplayName("admitAndAdvance：错绑工作区且校正失败 ⇒ 拒绝确认（400），不抢租约")
+    void admitAndAdvance_rebindRejected_blocksConfirm() {
+        Task stale = task(6L, TaskStatus.AWAITING_PLAN_CONFIRM, 777L);
+        stale.setContext(Map.of("workspaceAuto", true,
+                "repoUrl", "https://gitee.com/undefined_404/trade-cloud"));
+        when(taskMapper.selectById(6L)).thenReturn(stale);
+        when(workspaceProvisioner.ensure(eq(6L), any(), any(), any()))
+                .thenReturn(new WorkspaceProvisioner.Result(WorkspaceProvisioner.Status.REJECTED,
+                        null, "https://gitee.com/undefined_404/trade-cloud", null, "未命中凭证绑定"));
+
+        assertThatThrownBy(() -> service.admitAndAdvance(6L, "plan_confirm"))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("校正失败");
+        verify(workspaceLeaseService, never()).acquire(anyLong(), anyLong());
+    }
+
+    @Test
     @DisplayName("releaseManually：release_reason 缺失 => 400 拒绝，不释放")
     void releaseManually_blankReason_rejected() {
         assertThatThrownBy(() -> service.releaseManually(1L, "  "))

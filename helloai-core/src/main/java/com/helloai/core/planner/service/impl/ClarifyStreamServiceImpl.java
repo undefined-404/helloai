@@ -265,8 +265,16 @@ public class ClarifyStreamServiceImpl implements ClarifyStreamService {
     public Flux<ChatStreamEvent> streamCreateWithClientToken(String message, Long plannerAgentId,
                                                              Boolean webSearchEnabled, String clientToken,
                                                              List<Long> attachmentIds) {
+        return streamCreateWithClientToken(message, plannerAgentId, webSearchEnabled, clientToken,
+                attachmentIds, null);
+    }
+
+    @Override
+    public Flux<ChatStreamEvent> streamCreateWithClientToken(String message, Long plannerAgentId,
+                                                             Boolean webSearchEnabled, String clientToken,
+                                                             List<Long> attachmentIds, Long workspaceId) {
         return Flux.defer(() -> runStreamCreate(message, plannerAgentId, webSearchEnabled, clientToken,
-                attachmentIds))
+                attachmentIds, workspaceId))
                 .onErrorResume(e -> {
                     log.warn("流式新建会话失败: err={}", e.getMessage());
                     return Flux.just(ChatStreamEvent.error(streamErrorMessage(e)));
@@ -274,7 +282,8 @@ public class ClarifyStreamServiceImpl implements ClarifyStreamService {
     }
 
     private Flux<ChatStreamEvent> runStreamCreate(String message, Long plannerAgentId, Boolean webSearchEnabled,
-                                                  String clientToken, List<Long> attachmentIds) {
+                                                  String clientToken, List<Long> attachmentIds,
+                                                  Long workspaceId) {
         String trimmed = message == null ? "" : message.trim();
         if (trimmed.isEmpty()) {
             throw new BizException("首条消息不能为空");
@@ -285,8 +294,8 @@ public class ClarifyStreamServiceImpl implements ClarifyStreamService {
                 || skillDirective.isSkillCommand(trimmed)) {
             throw new BizException("命令与技能暂不支持流式，请使用普通发送");
         }
-        RequirementConversation conversation =
-                orchestrator.createConversation(trimmed, plannerAgentId, webSearchEnabled, clientToken);
+        RequirementConversation conversation = orchestrator.createConversation(
+                trimmed, plannerAgentId, webSearchEnabled, clientToken, workspaceId);
         // RC-1 每会话互斥：首轮前置段同样持锁（键 = chat:conversation:{id}:round，与老会话共锁一致），
         // 保证新建会话落首条消息 + round_count=1 的过程不被并发的首轮重复追加。
         roundLocker.runLocked(conversation.getId(), () -> {

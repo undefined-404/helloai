@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.model.tool.ToolCallingManager;
 import org.springframework.ai.openai.OpenAiChatModel;
@@ -22,6 +23,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -361,6 +363,67 @@ class OpenAiCompatibleProtocolFactoryTest {
                     PROVIDER_CODE, "sk-test", "https://api.moonshot.cn", "OPENAI_COMPATIBLE", "moonshot-v1-8k", null);
 
             assertThat(withNullPath).isEqualTo(legacy);
+        }
+    }
+
+    @Nested
+    @DisplayName("流式连接：强制 HTTP/1.1 避免复用失效的 HTTP/2 空闲连接")
+    class StreamingClient {
+
+        private static final String SSE_BODY = """
+                data: {"id":"chatcmpl-stub","object":"chat.completion.chunk","created":1,"model":"stub","choices":[{"index":0,"delta":{"role":"assistant","content":"po"},"finish_reason":null}]}
+
+                data: {"id":"chatcmpl-stub","object":"chat.completion.chunk","created":1,"model":"stub","choices":[{"index":0,"delta":{"content":"ng"},"finish_reason":null}]}
+
+                data: {"id":"chatcmpl-stub","object":"chat.completion.chunk","created":1,"model":"stub","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+                data: [DONE]
+
+                """;
+
+        private OpenAiCompatibleProtocolFactory realFactory() {
+            return new OpenAiCompatibleProtocolFactory(ToolCallingManager.builder().build(),
+                    new RetryTemplate(), ObservationRegistry.NOOP, cache, providerProperties,
+                    platformProviderConfigService);
+        }
+
+        @Test
+        @DisplayName("流式请求使用 HTTP/1.1 且不发送 h2c 升级头，SSE 分片可完整消费")
+        void shouldStreamOverHttp11WithoutH2cUpgrade() throws IOException {
+            AtomicReference<String> protocol = new AtomicReference<>();
+            AtomicReference<String> upgrade = new AtomicReference<>();
+            HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/", exchange -> {
+                protocol.set(exchange.getProtocol());
+                upgrade.set(exchange.getRequestHeaders().getFirst("Upgrade"));
+                byte[] body = SSE_BODY.getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+                exchange.sendResponseHeaders(200, body.length);
+                try (OutputStream os = exchange.getResponseBody()) {
+                    os.write(body);
+                }
+            });
+            server.start();
+            try {
+                String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+                when(platformProviderConfigService.getBaseUrl(PROVIDER_CODE)).thenReturn(baseUrl);
+                LlmProviderProfile provider = llmProvider("OPENAI_COMPATIBLE", baseUrl, "moonshot-v1-8k");
+
+                ChatModel model = realFactory().createChatModel(provider, "sk-test", agent(), "moonshot-v1-8k");
+                List<ChatResponse> responses = model.stream(new Prompt("ping")).collectList().block();
+
+                String text = responses == null ? "" : responses.stream()
+                        .map(response -> response.getResult() == null || response.getResult().getOutput() == null
+                                || response.getResult().getOutput().getText() == null
+                                ? ""
+                                : response.getResult().getOutput().getText())
+                        .reduce("", String::concat);
+                assertThat(text).isEqualTo("pong");
+                assertThat(protocol.get()).isEqualTo("HTTP/1.1");
+                assertThat(upgrade.get()).isNull();
+            } finally {
+                server.stop(0);
+            }
         }
     }
 }

@@ -14,9 +14,14 @@ import org.springframework.ai.openai.OpenAiChatModel;
 import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.openai.api.OpenAiApi;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.http.client.reactive.JdkClientHttpConnector;
 import org.springframework.retry.support.RetryTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.reactive.function.client.WebClient;
+
+import java.net.http.HttpClient;
+import java.time.Duration;
 
 /**
  * OpenAI 兼容协议通用工厂（方案B）。
@@ -78,6 +83,14 @@ public class OpenAiCompatibleProtocolFactory implements LlmProviderChatClientFac
         requestFactory.setConnectTimeout(Math.max(config.getConnectTimeoutMs(), 1));
         requestFactory.setReadTimeout(Math.max(config.getReadTimeoutMs(), 1));
 
+        // 流式路径强制 HTTP/1.1：ChatModel 进程级缓存会长期复用同一个 JDK HttpClient 连接池，
+        // 而 JDK HTTP/2 连接池无空闲回收，空闲后复用失效连接会被对端 reset；
+        // HTTP/1.1 池默认 1200s 回收空闲连接。
+        HttpClient streamingHttpClient = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofMillis(Math.max(config.getConnectTimeoutMs(), 1)))
+                .build();
+
         String effectiveBaseUrl = baseUrl != null && !baseUrl.isBlank()
                 ? baseUrl
                 : provider.baseUrl();
@@ -85,7 +98,9 @@ public class OpenAiCompatibleProtocolFactory implements LlmProviderChatClientFac
         OpenAiApi.Builder apiBuilder = OpenAiApi.builder()
                 .apiKey(apiKey)
                 .baseUrl(effectiveBaseUrl)
-                .restClientBuilder(RestClient.builder().requestFactory(requestFactory));
+                .restClientBuilder(RestClient.builder().requestFactory(requestFactory))
+                .webClientBuilder(WebClient.builder()
+                        .clientConnector(new JdkClientHttpConnector(streamingHttpClient)));
 
         // M-5：extraConfig.completionsPath 覆盖默认 /v1/chat/completions（未配置 ⇒ 不设置，走默认）
         if (completionsPath != null) {

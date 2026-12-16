@@ -39,6 +39,7 @@ import com.helloai.core.task.mapper.TaskRunningSpecMapper;
 import com.helloai.core.task.mapper.TaskTimelineMapper;
 import com.helloai.core.task.workflow.mapper.WorkflowInstanceMapper;
 import com.helloai.core.agent.runtime.git.RepoDeclaration;
+import com.helloai.core.agent.runtime.workspace.RepoUrlNormalizer;
 import com.helloai.core.task.policy.TaskAgentPolicy;
 import com.helloai.core.task.policy.TeamPolicyExpander;
 import com.helloai.core.task.port.ReviewPort;
@@ -679,11 +680,45 @@ public class TaskServiceImpl extends ServiceImpl<TaskMapper, Task> implements Ta
         }
         // PA-1：建任务时继承草稿 owner（澄清链路为会话 owner），宽松并入
         task.setOwnerId(draft.ownerId());
-        // GT-14：会话已绑定 workspace 时，新任务直接继承，省去派发时二次建档
-        task.setWorkspaceId(draft.workspaceId());
+        // GT-14：会话已绑定 workspace 时，新任务直接继承，省去派发时二次建档；
+        // 若任务声明了仓库且与继承工作区所属项目仓库不一致（历史错绑：先选 A 项目后确认 B 仓库），
+        // 放弃继承，交由 workspaceAuto 建档按声明仓库绑定正确工作区。
+        task.setWorkspaceId(resolveWorkspaceForRepo(
+                draft.workspaceId(), draft.context(), projectCatalogService));
         task.setDeliveryState(initialDeliveryState(task.getContext()));
         save(task);
         return getView(task.getId());
+    }
+
+    /**
+     * 继承工作区前的仓库一致性守卫：任务上下文声明了仓库、且继承的 workspace 所属项目仓库
+     * 归一化后与声明不一致时，返回 {@code null}（放弃继承，交给自动建档按声明仓库重建绑定）。
+     *
+     * <p>只处理「双方都能解析且确实不同」的情形：未声明仓库 / 地址无法归一化 / 工作区归属
+     * 不可解析时保持原继承语义，不扩大变更面。历史脏会话（先绑 A 项目后确认 B 仓库）在终稿
+     * 建任务这一步兜底；新会话在 {@code updateGitGate} 已提前解绑。</p>
+     */
+    static Long resolveWorkspaceForRepo(Long workspaceId, Map<String, Object> context,
+                                        ProjectCatalogService catalog) {
+        if (workspaceId == null || context == null || catalog == null) {
+            return workspaceId;
+        }
+        Object raw = context.get(RepoDeclaration.KEY_REPO_URL);
+        if (!(raw instanceof String repoUrl) || repoUrl.isBlank()) {
+            return workspaceId;
+        }
+        String declared = RepoUrlNormalizer.normalize(repoUrl);
+        if (declared == null) {
+            return workspaceId;
+        }
+        ProjectCatalogService.WorkspaceBindingCheck check = catalog.checkWorkspaceBinding(workspaceId);
+        String bound = check == null ? null : RepoUrlNormalizer.normalize(check.repoUrl());
+        if (bound != null && !declared.equals(bound)) {
+            log.warn("任务声明仓库与继承的工作区不一致，放弃继承 workspace（改由自动建档按声明仓库绑定）: "
+                    + "workspaceId={}, declaredRepo={}, workspaceRepo={}", workspaceId, declared, bound);
+            return null;
+        }
+        return workspaceId;
     }
 
     @Override

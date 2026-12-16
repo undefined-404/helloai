@@ -48,7 +48,10 @@ public interface RequirementConversationMapper extends BaseMapper<RequirementCon
                       @Param("preflightJson") String preflightJson);
 
     /**
-     * GT-14-F2：会话绑定项目工作区（唯一写点：由 owner 校验 + workspace/project 在线校验通过后调用）。
+     * GT-14-F2：会话绑定项目工作区（{@code workspace_id} 写列共三处，均不旁路 {@code updateById}）：
+     * ① {@code bindWorkspace}（校验后调用本方法）；② 助理/需求侧新建会话 {@code save}
+     * （写前调 {@code validateWorkspaceBindable}）；③ {@code createTaskFromContext} 转任务复制源会话
+     * {@code workspaceId}（服务端内部复制，不调校验）。
      *
      * @return 1 = 成功；0 = 会话不存在或已删除
      */

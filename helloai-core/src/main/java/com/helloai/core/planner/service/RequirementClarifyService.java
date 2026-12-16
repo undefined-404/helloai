@@ -168,10 +168,32 @@ public interface RequirementClarifyService {
     }
 
     /**
+     * 新建会话 + 认领附件 + 绑定项目工作区（可选尾参；默认忽略 workspaceId）。
+     *
+     * @param workspaceId 仅新建会话消费；null = 不绑定，非空由服务端按单源校验复核
+     */
+    default ClarifyConversationDetail createWithClientToken(String firstMessage, Long plannerAgentId,
+                                                            Boolean webSearchEnabled, String clientToken,
+                                                            Long workspaceId) {
+        return createWithClientToken(firstMessage, plannerAgentId, webSearchEnabled, clientToken);
+    }
+
+    /**
      * 显式「整理成方案」入口：直接以 CLARIFY 模式建会话并跑首轮，不经过 CHAT 意图决策/确认卡。
      */
     ClarifyConversationDetail createClarify(String firstMessage, Long plannerAgentId,
                                             Boolean webSearchEnabled, String clientToken);
+
+    /**
+     * 显式「整理成方案」入口 + 绑定项目工作区（可选尾参；默认忽略 workspaceId）。
+     *
+     * @param workspaceId 仅新建会话消费；null = 不绑定，非空由服务端按单源校验复核
+     */
+    default ClarifyConversationDetail createClarify(String firstMessage, Long plannerAgentId,
+                                                    Boolean webSearchEnabled, String clientToken,
+                                                    Long workspaceId) {
+        return createClarify(firstMessage, plannerAgentId, webSearchEnabled, clientToken);
+    }
 
     /** 流式新建会话 + 附件认领，语义同 {@link #createWithClientToken}。 */
     default Flux<ChatStreamEvent> streamCreateWithClientToken(String message, Long plannerAgentId,
@@ -188,6 +210,17 @@ public interface RequirementClarifyService {
                                                               Boolean webSearchEnabled, String clientToken,
                                                               List<Long> attachmentIds) {
         return streamCreate(message, plannerAgentId, webSearchEnabled);
+    }
+
+    /**
+     * 流式新建会话 + 附件认领 + 本轮附件集 + 绑定项目工作区（可选尾参；默认忽略 workspaceId）。
+     *
+     * @param workspaceId 仅新建会话消费；null = 不绑定，非空由服务端按单源校验复核
+     */
+    default Flux<ChatStreamEvent> streamCreateWithClientToken(String message, Long plannerAgentId,
+                                                              Boolean webSearchEnabled, String clientToken,
+                                                              List<Long> attachmentIds, Long workspaceId) {
+        return streamCreateWithClientToken(message, plannerAgentId, webSearchEnabled, clientToken, attachmentIds);
     }
 
     /**

@@ -50,17 +50,36 @@ public interface RequirementConversationService extends IService<RequirementConv
     /**
      * `G-059` 仓库闸门字段定点写入（意图确认 / 绑定仓库 / 预检结果），只写非 null 列。
      *
+     * <p>当 {@code gitIntentDecision=YES} 且 {@code gitRepoUrl} 非空时，若会话当前绑定的
+     * workspace 所属项目仓库与确认仓库不一致，会顺带清空 {@code workspace_id}（解除绑定），
+     * 防止错误工作区被任务继承后跳过自动建档。</p>
+     *
      * @return 1 = 成功；0 = 会话不存在或已删除
      */
     int updateGitGate(Long conversationId, String gitIntentDecision,
                       String gitRepoUrl, String gitPreflightJson);
 
     /**
-     * GT-14-F2：会话绑定项目工作区（`requirement_conversation.workspace_id` 唯一写点）。
+     * 校验 workspace 可被当前用户绑定（单源，fail-close，只读无副作用）。
      *
-     * <p>四条 fail-close 校验任一不符即拒绝且不写库：会话归属当前登录用户；
-     * workspace 行 deleted=0；其 project 行 deleted=0；该 project 落在当前用户的
-     * 可选项目集合内（`ProjectCatalogService#isProjectSelectable`，与列表同一口径）。
+     * <p>null 同样非法（400 工作区不存在或已下架…）—— 仅约束「要绑定某个工作区」的调用方；
+     * 新建会话路径在调用前以 {@code if (workspaceId != null)} 判空（null = 不绑定）。
+     * 非空依次校验：workspace 在线 → project 在线 → project ∈ 当前用户可选集合。</p>
+     */
+    void validateWorkspaceBindable(Long workspaceId);
+
+    /**
+     * GT-14-F2：会话绑定项目工作区（{@code requirement_conversation.workspace_id} 写点之一）。
+     *
+     * <p>写列共三处，均不旁路 {@code updateById}：① 本方法（校验后
+     * {@code updateWorkspaceId}）；② 助理/需求侧新建会话 {@code save}（写前调用
+     * {@link #validateWorkspaceBindable}）；③ {@code createTaskFromContext} 转任务复制源会话
+     * {@code workspaceId}（服务端内部复制，不调校验）。</p>
+     *
+     * <p>本方法校验 fail-close：会话归属当前登录用户；{@code workspaceId != null} 时再由
+     * {@link #validateWorkspaceBindable(Long)} 校验 workspace/project 在线与当前用户可选集合，
+     * 并校验 workspace 所属项目仓库与会话已确认的 {@code git_repo_url} 一致（不一致 400）；
+     * {@code workspaceId == null} 表示解除绑定（清空列），不校验 workspace。
      * 只用 owner_id 判归属，不用 createBy（MetaObjectHandler 恒填 "system"，是假守卫）。</p>
      */
     void bindWorkspace(Long conversationId, Long workspaceId);

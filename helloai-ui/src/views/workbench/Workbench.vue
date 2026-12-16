@@ -16,10 +16,6 @@
           </div>
         </div>
         <div class="wb-topbar-ops">
-          <button class="wb-project-chip" type="button" title="选择项目" @click="openProjectDialog">
-            <el-icon><Folder /></el-icon>
-            <span>{{ currentProjectName || '选择项目' }}</span>
-          </button>
           <span class="wb-model-chip" :title="modelChipTitle">
             <span class="wb-model-dot" />
             <span>{{ modelLabel }}</span>
@@ -172,6 +168,34 @@
               </div>
             </div>
           </article>
+          <!-- 上轮回复失败（最后一条是已落库的 user 消息）：手动重试条 -->
+          <article v-if="canRetry" class="wb-msg is-assistant">
+            <span class="wb-msg-avatar">
+              <el-icon><MagicStick /></el-icon>
+            </span>
+            <div class="wb-msg-col">
+              <div class="wb-msg-empty wb-retry">
+                <span>回复生成失败</span>
+                <el-button
+                  v-auth="'conversation:send'"
+                  size="small"
+                  type="primary"
+                  plain
+                  @click="retryLast"
+                >
+                  重试
+                </el-button>
+              </div>
+            </div>
+          </article>
+          <!-- 发送中占位气泡：用户消息在服务端落库前先本地回显，避免等待回复期间"消息消失" -->
+          <article v-if="sending && pendingUserText" class="wb-msg is-user">
+            <div class="wb-msg-col">
+              <div class="wb-bubble is-user">
+                {{ pendingUserText }}
+              </div>
+            </div>
+          </article>
           <article v-if="sending" class="wb-msg is-assistant">
             <span class="wb-msg-avatar">
               <el-icon><MagicStick /></el-icon>
@@ -278,7 +302,7 @@
           />
           <div class="wb-toolbar">
             <div class="wb-toolbar-left">
-              <!-- 「＋」能力入口：一个 + 收纳「技能」与「文件」两组 -->
+              <!-- 「＋」能力入口最左（对齐 WorkBuddy：附件先于项目分组），一个 + 收纳「技能」与「文件」两组 -->
               <el-popover
                 v-model:visible="plusMenuVisible"
                 placement="top-start"
@@ -320,6 +344,21 @@
                   </button>
                 </div>
               </el-popover>
+              <!-- GT-14-F2：项目分组 chip（＋之后）；下拉面板含搜索 / 不使用分组 / 新建分组占位 -->
+              <ProjectPickerDialog
+                v-model="projectDialogOpen"
+                :mode="projectDialogMode"
+                placement="top-start"
+                :current-workspace-id="activeId != null ? detail?.conversation?.workspaceId ?? null : draftProject?.workspaceId ?? null"
+                :projects="selectableProjects"
+                :loading="projectLoading"
+                @select="chooseProject"
+                @unbind="unbindProject"
+              >
+                <ProjectContextBar
+                  :project="currentProject"
+                />
+              </ProjectPickerDialog>
               <input
                 ref="fileInputRef"
                 type="file"
@@ -802,43 +841,7 @@
       </div>
     </el-dialog>
 
-    <!-- GT-14-F2：选择项目（只读列表，选中即绑定当前会话；无删除/下架入口） -->
-    <el-dialog
-      v-model="projectDialogOpen"
-      class="wb-project-dialog"
-      title="选择项目"
-      width="640px"
-      append-to-body
-    >
-      <div class="wb-project-list">
-        <div v-if="!activeId" class="wb-project-hint">
-          当前未打开会话，请先开启或选择对话后再选择项目。
-        </div>
-        <div v-if="projectLoading" class="wb-project-state">加载中…</div>
-        <div v-else-if="!selectableProjects.length" class="wb-project-state">
-          暂无可选项目（需先绑定仓库凭证）
-        </div>
-        <div
-          v-for="p in selectableProjects"
-          :key="String(p.id)"
-          class="wb-project-row"
-          :class="{ 'is-active': currentProjectId === String(p.id) }"
-          role="button"
-          tabindex="0"
-          @click="chooseProject(p)"
-          @keydown.enter.prevent="chooseProject(p)"
-        >
-          <div class="wb-project-main">
-            <div class="wb-project-name">{{ p.name }}</div>
-            <div class="wb-project-repo">
-              {{ p.repoUrl }}<template v-if="p.defaultBranch"> · {{ p.defaultBranch }}</template>
-            </div>
-          </div>
-          <span v-if="String(p.id) === currentProjectId" class="wb-project-current">当前</span>
-          <span v-else-if="!p.workspaceId" class="wb-project-current is-muted">暂无工作区</span>
-        </div>
-      </div>
-    </el-dialog>
+    <!-- GT-14-F2：独立项目弹窗已改为 composer 内下拉（见工具条），此处不再挂载 -->
 
   </div>
 </template>
@@ -857,10 +860,12 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   ArrowDown, ArrowUp, Bell, ChatDotRound, Check, CircleCheckFilled, CircleClose, Clock, Close, Connection,
-  CopyDocument, Delete, Document, Download, EditPen, Folder, Grid, Histogram, Loading, MagicStick, Microphone,
+  CopyDocument, Delete, Document, Download, EditPen, Grid, Histogram, Loading, MagicStick, Microphone,
   MoreFilled, Plus, Refresh, Search, Stamp, Tickets, Tools, User
 } from '@element-plus/icons-vue'
 import MarkdownView from '@/components/MarkdownView.vue'
+import ProjectContextBar from '@/components/project/ProjectContextBar.vue'
+import ProjectPickerDialog from '@/components/project/ProjectPickerDialog.vue'
 import WebSearchBar from '@/views/requirement/WebSearchBar.vue'
 import { clarifyApi } from '@/api/clarify'
 import { projectApi } from '@/api/projects'
@@ -875,6 +880,8 @@ import { useNotificationStore } from '@/stores/notification'
 import { quotaDockHost, quotaDockVisible } from '@/composables/quotaDock'
 import { usePointerDrag } from '@/composables/usePointerDrag'
 import { saveBlobResponse } from '@/utils/download'
+import { readPref, writePref } from '@/utils/prefs'
+import { sameId } from '@/utils/id'
 import { fmtTime, splitDateTime } from '@/utils/tableConfig'
 import type {
   ArtifactItem, AssistantConversationHit, ChatAttachmentItem, ClarifyAssistantPayload,
@@ -1278,6 +1285,10 @@ const projectDialogOpen = ref(false)
 const projectLoading = ref(false)
 const projectBinding = ref(false)
 const selectableProjects = ref<SelectableProject[]>([])
+const selectableLoaded = ref(false)
+const draftProject = ref<SelectableProject | null>(null)
+/** 弹层模式随会话态派生：无 activeId = 新会话草稿态 */
+const projectDialogMode = computed<'new' | 'existing'>(() => activeId.value == null ? 'new' : 'existing')
 const releasingTaskId = ref<string | null>(null)
 // ── PA-18 历史对话弹窗（检索 / 游标翻页 / 删除）──
 const historyOpen = ref(false)
@@ -1311,15 +1322,8 @@ const selectedModelType = ref<string | null>(null)
 // 避免把 A 会话的选择带到 B 会话（该口径见 selectConversation 的注释）。
 const LAST_CONVERSATION_KEY = 'helloai.workbench.lastConversationId'
 const LAST_MODEL_KEY = 'helloai.workbench.lastModelType'
-function readPref(key: string): string | null {
-  try { return localStorage.getItem(key) } catch { return null }
-}
-function writePref(key: string, value: string | null) {
-  try {
-    if (value) localStorage.setItem(key, value)
-    else localStorage.removeItem(key)
-  } catch { /* 隐私模式 / 存储被禁：忽略，退回不记忆 */ }
-}
+// 项目记忆键与需求对话页共用：工作台选过项目，进需求页新建会话也默认它。
+const LAST_PROJECT_KEY = 'helloai.workbench.lastProjectId'
 /** 上次手选模型（已做可用性校验）；null = 跟随助理 Agent 绑定模型。 */
 const preferredModelType = ref<string | null>(readPref(LAST_MODEL_KEY))
 const contextUsage = ref<ContextUsage | null>(null)
@@ -1327,6 +1331,9 @@ const quota = ref<QuotaSnapshot[]>([])
 
 const input = ref('')
 const sending = ref(false)
+/** 发送中的用户消息本地占位文本：流式期间 messages 仍是服务端快照（未含本轮 user），
+ *  需本地回显，否则输入框清空后整段等待期间看不到自己刚发的话。收尾重拉 detail 后清空。 */
+const pendingUserText = ref('')
 const enhancing = ref(false)
 const compacting = ref(false)
 const stageEl = ref<HTMLElement | null>(null)
@@ -1366,6 +1373,16 @@ const profile = computed(() => workbench.value?.profile ?? {
 const messages = computed(() => detail.value?.messages ?? [])
 /** 空闲态 = 没有会话或会话内没有任何消息（设计稿的空态区）。 */
 const isIdle = computed(() => messages.value.length === 0)
+
+/** 上轮回复失败后手动重试：ACTIVE 会话且最后一条是已落库的 user 消息（数据驱动，刷新后仍可重试）。 */
+const canRetry = computed(() => {
+  if (sending.value || activeId.value == null) return false
+  if (detail.value?.conversation?.status !== 'ACTIVE') return false
+  const list = messages.value
+  if (!list.length) return false
+  const last = list[list.length - 1]
+  return last.role === 'user' && !!last.content?.trim()
+})
 
 /** assistant 消息 payload（webSearch / process 过程数据）；非 assistant 或解析失败返回 null。 */
 function assistantPayloadOf(msg: RequirementMessage): ClarifyAssistantPayload | null {
@@ -1429,19 +1446,29 @@ const hiddenAgentHint = computed(() =>
 const recentTasks = computed(() => workbench.value?.recentTasks ?? [])
 const artifacts = computed(() => workbench.value?.artifacts ?? [])
 
-// ── GT-14-F2：当前会话绑定的项目回显 ──
-// 按后端 detail 返回的 workspaceProjectId / workspaceProjectName（workspace.project_id 解析）回显；
-// 不再用「项目默认 workspace」反查——同项目多工作区 / 非默认分支会漏配。
-const currentProjectId = computed(() => {
-  const pid = detail.value?.workspaceProjectId
-  return pid != null ? String(pid) : ''
-})
-const currentProjectName = computed(() => {
-  const name = detail.value?.workspaceProjectName
-  if (name) return name
-  const pid = detail.value?.workspaceProjectId
-  if (pid == null) return ''
-  return selectableProjects.value.find(p => String(p.id) === String(pid))?.name ?? ''
+// ── GT-14-F2：当前项目回显（已有会话以服务端 detail 为准；新会话用草稿项目）──
+// 已绑会话按 workspaceProjectId / workspaceProjectName / conversation.workspaceId 解析，
+// 不再用「项目默认 workspace」反查；分支按可选列表命中行的 defaultBranch 只读展示。
+const currentProject = computed<{ name: string; baseBranch?: string; retired?: boolean } | null>(() => {
+  if (activeId.value != null) {
+    const wsId = detail.value?.conversation?.workspaceId ?? null
+    const pid = detail.value?.workspaceProjectId ?? null
+    if (wsId == null && pid == null) return null
+    const hit = selectableProjects.value.find(p =>
+      (wsId != null && p.workspaceId != null && sameId(p.workspaceId, wsId))
+      || (pid != null && sameId(p.id, pid)))
+    // create/send 同步返回的 detail 不带 workspace 回显字段：按可选列表回退解析，
+    // 解析不到且列表已加载完成才判「已下架」（F15，与需求页同口径）。
+    const name = detail.value?.workspaceProjectName || hit?.name || ''
+    if (!name) {
+      if (!selectableLoaded.value) return null
+      return { name: '所属项目已下架，点击重新选择', retired: true }
+    }
+    return { name, baseBranch: hit?.defaultBranch ?? undefined }
+  }
+  return draftProject.value
+    ? { name: draftProject.value.name, baseBranch: draftProject.value.defaultBranch ?? undefined }
+    : null
 })
 
 // 右栏各模块固定高度，只展示设计稿约定的条数，其余走「管理 / 查看全部 / 更多」
@@ -1553,37 +1580,75 @@ async function loadModelOptions() {
 }
 
 // ── GT-14-F2：项目选择 ──
+function resolveDraftProject() {
+  // 列表未成功加载时不解析也不清记忆（避免首屏竞态把上次项目误清）
+  if (!selectableLoaded.value) return
+  const remembered = readPref(LAST_PROJECT_KEY)
+  const hit = remembered
+    ? selectableProjects.value.find(p => p.workspaceId != null && sameId(p.workspaceId, remembered)) ?? null
+    : null
+  draftProject.value = hit
+  if (remembered && !hit) writePref(LAST_PROJECT_KEY, null)
+}
+
 async function loadSelectableProjects() {
   projectLoading.value = true
   try {
     selectableProjects.value = await projectApi.selectable()
+    selectableLoaded.value = true
+    resolveDraftProject()
   } catch { /* 拦截器已弹错 */ } finally {
     projectLoading.value = false
   }
 }
 
-async function openProjectDialog() {
-  projectDialogOpen.value = true
-  await loadSelectableProjects()
+async function unbindProject() {
+  /** 取消分组：新会话清草稿与记忆（纯前端，立即生效）；已有会话调绑定端点传 null（批 1 A1 落地后生效） */
+  if (activeId.value == null) {
+    draftProject.value = null
+    writePref(LAST_PROJECT_KEY, null)
+    projectDialogOpen.value = false
+    ElMessage.success('已取消项目分组')
+    return
+  }
+  const convId = activeId.value
+  projectBinding.value = true
+  try {
+    await clarifyApi.bindWorkspace(convId, null)
+    detail.value = await clarifyApi.detail(convId)
+    draftProject.value = null
+    writePref(LAST_PROJECT_KEY, null)
+    ElMessage.success('已取消项目分组')
+    projectDialogOpen.value = false
+  } catch { /* 拦截器已弹错：保持原绑定与回显 */ } finally {
+    projectBinding.value = false
+  }
 }
 
 async function chooseProject(project: SelectableProject) {
   if (projectBinding.value) return
-  if (activeId.value == null) {
-    ElMessage.warning('请先开启或选择会话后再选择项目')
-    return
-  }
   if (project.workspaceId == null) {
     ElMessage.warning('该项目暂无可用工作区，请先派发任务创建后再试')
     return
   }
+  if (activeId.value == null) {
+    // 新会话：只设草稿 + 写记忆，不发请求（首条消息随建会话落库）
+    draftProject.value = project
+    writePref(LAST_PROJECT_KEY, String(project.workspaceId))
+    projectDialogOpen.value = false
+    ElMessage.success(`已选择项目：${project.name}`)
+    return
+  }
+  const convId = activeId.value
   projectBinding.value = true
   try {
-    await clarifyApi.bindWorkspace(activeId.value, project.workspaceId)
-    detail.value = await clarifyApi.detail(activeId.value)
+    await clarifyApi.bindWorkspace(convId, project.workspaceId)
+    detail.value = await clarifyApi.detail(convId)
+    draftProject.value = project
+    writePref(LAST_PROJECT_KEY, String(project.workspaceId))
     ElMessage.success(`已选择项目：${project.name}`)
     projectDialogOpen.value = false
-  } catch { /* 拦截器已弹错 */ } finally {
+  } catch { /* 拦截器已弹错：保持原绑定与回显 */ } finally {
     projectBinding.value = false
   }
 }
@@ -1671,6 +1736,21 @@ async function selectConversation(id: LongId) {
 }
 
 function startNew() {
+  // GT-14-F2 A6（口径开关 ③）：当前会话已绑有效项目 ⇒ 新会话沿用当前项目；
+  // 未绑项目（通用对话）或本就是新会话态 ⇒ 沿用现有草稿项目/记忆，不清空。
+  if (activeId.value != null) {
+    const boundWs = detail.value?.conversation?.workspaceId ?? null
+    const pid = detail.value?.workspaceProjectId ?? null
+    if (boundWs != null && selectableLoaded.value) {
+      const hit = selectableProjects.value.find(p =>
+        p.workspaceId != null && sameId(p.workspaceId, boundWs))
+        ?? selectableProjects.value.find(p =>
+          p.workspaceId != null && pid != null && sameId(p.id, pid))
+        ?? null
+      draftProject.value = hit
+      writePref(LAST_PROJECT_KEY, hit?.workspaceId != null ? String(hit.workspaceId) : null)
+    }
+  }
   chatStreamAbort?.abort()
   activeId.value = null
   detail.value = null
@@ -1710,6 +1790,7 @@ async function send() {
   // 或助理 Agent 绑定模型——两者口径不同，不能在前端把 null 折成"默认值"再发。
   const modelType = selectedModelType.value
   sending.value = true
+  pendingUserText.value = text
   input.value = ''
   resetStreamState()
   // 收尾落点：已有会话立即可知；新会话等首帧 session 再确定
@@ -1718,6 +1799,7 @@ async function send() {
   chatStreamAbort = abort
   // done/error/abort 后的详情收尾是异步的：在 finally 里等它完成再撤占位，避免闪一下空白
   let settleTask: Promise<void> = Promise.resolve()
+  let failureMessage: string | null = null
   const handlers: ChatStreamHandlers = {
     onSession: (id) => {
       // 新会话首帧：确定会话 id，后续停止/收尾都落到它；附件批次已被后端认领
@@ -1731,6 +1813,7 @@ async function send() {
     onProgress: (text) => appendProcessStep(text),
     onDone: () => { settleTask = settleStream(true) },
     onError: (message) => {
+      failureMessage = message
       ElMessage.error(message)
       settleTask = settleStream(false)
     },
@@ -1743,12 +1826,63 @@ async function send() {
     } else {
       // 工作台不选 Planner（那是需求对话页的职责），plannerAgentId 一律 null = 系统自动挑助理
       await streamAssistantCreate(text, null, webSearch, skill,
-        handlers, abort.signal, clientToken.value, attachmentIds, modelType)
+        handlers, abort.signal, clientToken.value, attachmentIds, modelType,
+        draftProject.value?.workspaceId ?? null)
     }
+  } finally {
+    await settleTask
+    // 用户消息未落库（建会/发消息前就失败）时把原文还回输入框，避免丢失
+    if (failureMessage != null && !input.value) {
+      const last = messages.value[messages.value.length - 1]
+      const persisted = activeId.value != null
+        && !!last && last.role === 'user'
+        && (last.content ?? '').trim() === text
+      if (!persisted) input.value = text
+    }
+    chatStreamAbort = null
+    cleanupStreamTimers()
+    pendingUserText.value = ''
+    sending.value = false
+  }
+}
+
+/** 手动重试上轮失败：复用最后一条 user 消息续跑（后端 prepareRound 幂等，不重复落 user）。 */
+async function retryLast() {
+  const id = activeId.value
+  if (id == null || sending.value) return
+  const last = messages.value[messages.value.length - 1]
+  if (!last || last.role !== 'user') return
+  const text = (last.content ?? '').trim()
+  if (!text) return
+  const webSearch = webSearchEnabled.value
+  const skill = activeSkill.value
+  const attachmentIds = effectiveAttachmentIds()
+  const modelType = selectedModelType.value
+  sending.value = true
+  resetStreamState()
+  settlingConversationId = String(id)
+  const abort = new AbortController()
+  chatStreamAbort = abort
+  let settleTask: Promise<void> = Promise.resolve()
+  const handlers: ChatStreamHandlers = {
+    onToken: (token) => appendStreamToken(token),
+    onReasoning: (reasoning) => appendStreamReasoning(reasoning),
+    onProgress: (step) => appendProcessStep(step),
+    onDone: () => { settleTask = settleStream(true) },
+    onError: (message) => {
+      ElMessage.error(message)
+      settleTask = settleStream(false)
+    },
+    onAbort: () => { settleTask = settleStream(false) }
+  }
+  try {
+    await streamAssistantSend(id, text, webSearch, skill,
+      handlers, abort.signal, attachmentIds, modelType)
   } finally {
     await settleTask
     chatStreamAbort = null
     cleanupStreamTimers()
+    pendingUserText.value = ''
     sending.value = false
   }
 }
@@ -2479,29 +2613,6 @@ html.dark .wb-page {
   color: var(--wb-ink);
   font-size: 12px;
 }
-.wb-project-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 180px;
-  height: 32px;
-  padding: 0 10px;
-  border-radius: 8px;
-  border: 1px solid var(--wb-card-border);
-  background: var(--wb-main-bg);
-  color: var(--wb-ink);
-  font-size: 12px;
-  cursor: pointer;
-  transition: background 0.15s;
-}
-.wb-project-chip span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.wb-project-chip:hover {
-  background: var(--wb-chip-soft);
-}
 .wb-model-dot {
   width: 6px;
   height: 6px;
@@ -2705,6 +2816,12 @@ html.dark .wb-page {
   border-radius: 10px;
   color: var(--wb-ink-sub);
   font-size: 13px;
+}
+.wb-retry {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  align-self: flex-start;
 }
 .wb-msg-actions {
   display: flex;
@@ -4218,68 +4335,5 @@ html.dark .wb-page {
 }
 .wb-history-end {
   padding: 12px 0;
-}
-/* ── GT-14-F2：项目选择弹窗 ── */
-.wb-project-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.wb-project-hint {
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--wb-tint);
-  color: var(--wb-primary-text);
-  font-size: 12px;
-}
-.wb-project-state {
-  padding: 24px 0;
-  text-align: center;
-  font-size: 12px;
-  color: var(--wb-ink-sub);
-}
-.wb-project-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px solid transparent;
-  cursor: pointer;
-  transition: background 0.15s, border-color 0.15s;
-}
-.wb-project-row:hover {
-  background: var(--wb-chip-soft);
-}
-.wb-project-row.is-active {
-  background: var(--wb-tint);
-  border-color: var(--wb-tint-border);
-}
-.wb-project-main {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.wb-project-name {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--wb-ink-strong);
-}
-.wb-project-repo {
-  margin-top: 2px;
-  font-size: 11px;
-  color: var(--wb-ink-sub);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.wb-project-current {
-  flex: 0 0 auto;
-  font-size: 11px;
-  color: var(--wb-primary-text);
-  font-weight: 600;
-}
-.wb-project-current.is-muted {
-  color: var(--wb-ink-sub);
-  font-weight: 400;
 }
 </style>

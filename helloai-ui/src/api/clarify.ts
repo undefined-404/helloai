@@ -45,26 +45,28 @@ export interface AssistantRoundOptions {
    * 「用哪个模型答」。为 null 时沿用 Planner Agent 绑定的模型（老会话口径）。</p>
    */
   modelType?: string | null
+  /** GT-14-F2：新会话绑定的工作区（项目上下文随首条消息落库）；已有会话追加时忽略 */
+  workspaceId?: LongId | null
 }
 
 export const clarifyApi = {
   // 显式「整理成方案」：直接以 CLARIFY 模式建会话并跑首轮，不产生 CHAT 确认卡
   createClarify(message: string, plannerAgentId?: LongId | null, webSearchEnabled?: boolean | null,
-                clientToken?: string | null) {
+                clientToken?: string | null, workspaceId?: LongId | null) {
     return request.post<any, ClarifyConversationDetail>(
       paths.clarifications.createClarify,
       { message, plannerAgentId: plannerAgentId ?? null, webSearchEnabled: webSearchEnabled ?? null,
-        clientToken: clientToken ?? null },
+        clientToken: clientToken ?? null, workspaceId: workspaceId ?? null },
       { timeout: LLM_TIMEOUT_MS })
   },
   // 新建会话（首条用户消息触发一轮 LLM；plannerAgentId 空=系统自动选择；新会话始终 CHAT 模式）
   create(message: string, plannerAgentId?: LongId | null, webSearchEnabled?: boolean | null,
-         clientToken?: string | null) {
+         clientToken?: string | null, workspaceId?: LongId | null) {
     return request.post<any, ClarifyConversationDetail>(
       paths.clarifications.create,
       // clientToken：新会话首句前上传的附件临时归属，建会时后端按 token 认领（可空）
       { message, plannerAgentId: plannerAgentId ?? null, webSearchEnabled: webSearchEnabled ?? null,
-        clientToken: clientToken ?? null },
+        clientToken: clientToken ?? null, workspaceId: workspaceId ?? null },
       { timeout: LLM_TIMEOUT_MS })
   },
   // 追加用户消息并走一轮 LLM 澄清（可附 V33 结构化选项回答快照）
@@ -86,7 +88,8 @@ export const clarifyApi = {
         skill: options?.skill ?? null,
         attachmentIds: options?.attachmentIds ?? null,
         clientToken: options?.clientToken ?? null,
-        modelType: options?.modelType ?? null
+        modelType: options?.modelType ?? null,
+        workspaceId: options?.workspaceId ?? null
       },
       { timeout: LLM_TIMEOUT_MS })
   },
@@ -318,7 +321,8 @@ export const clarifyApi = {
       paths.clarifications.gitCredentialBind(id), body)
   },
   // GT-14-F2：会话绑定项目工作区（owner / workspace / project 三条校验在服务端）
-  bindWorkspace(id: LongId, workspaceId: LongId) {
+  /** 绑定 / 改绑项目工作区；workspaceId = null 为解除绑定（批 1 A1 后端语义） */
+  bindWorkspace(id: LongId, workspaceId: LongId | null) {
     return request.put<any, void>(paths.clarifications.bindWorkspace(id), { workspaceId })
   },
   // 重新生成: FINALIZED 会话原任务已删除时，复用终稿重建任务

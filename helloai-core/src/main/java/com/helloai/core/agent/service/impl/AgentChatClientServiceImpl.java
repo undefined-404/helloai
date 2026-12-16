@@ -28,10 +28,13 @@ import org.springframework.ai.content.Media;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import reactor.core.publisher.Flux;
+import reactor.util.retry.Retry;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Agent ChatClient 服务。
@@ -192,29 +195,52 @@ public class AgentChatClientServiceImpl implements AgentChatClientService {
      */
     private Flux<LlmStreamChunk> doGenerateStream(Agent agent, String systemPrompt, String userPrompt,
                                                   String provider, String apiKeyPlaintext, List<Media> media) {
-        ChatClient chatClient = buildChatClient(agent, provider, apiKeyPlaintext);
+        AtomicBoolean emitted = new AtomicBoolean(false);
+        return Flux.defer(() -> {
+                    emitted.set(false);
+                    ChatClient chatClient = buildChatClient(agent, provider, apiKeyPlaintext);
 
-        ChatClient.ChatClientRequestSpec prompt = chatClient.prompt();
-        if (StringUtils.hasText(systemPrompt)) {
-            prompt = prompt.system(systemPrompt);
+                    ChatClient.ChatClientRequestSpec prompt = chatClient.prompt();
+                    if (StringUtils.hasText(systemPrompt)) {
+                        prompt = prompt.system(systemPrompt);
+                    }
+                    return applyUserMessage(prompt, agent, userPrompt, media)
+                            .stream()
+                            .chatResponse()
+                            .flatMapIterable(response -> {
+                                ChatResponseContentExtractor.ExtractedContent extracted =
+                                        ChatResponseContentExtractor.extract(response);
+                                // 思考增量先于正文增量：推理模型同一帧里两者可能都有，
+                                // 前端按「思考→正文」顺序渲染才符合阅读直觉
+                                List<LlmStreamChunk> chunks = new ArrayList<>(2);
+                                if (!extracted.thinking().isEmpty()) {
+                                    chunks.add(LlmStreamChunk.reasoning(extracted.thinking()));
+                                }
+                                if (!extracted.text().isEmpty()) {
+                                    chunks.add(LlmStreamChunk.content(extracted.text()));
+                                }
+                                return chunks;
+                            })
+                            .doOnNext(chunk -> emitted.set(true));
+                })
+                .retryWhen(Retry.max(1)
+                        .filter(error -> !emitted.get() && isTransportFailure(error))
+                        .doBeforeRetry(signal -> log.warn(
+                                "流式上游传输中断且尚未输出任何分片，重试一次: agentId={}, provider={}, err={}",
+                                agent == null ? null : agent.getId(),
+                                provider,
+                                signal.failure() == null ? null : signal.failure().getMessage())));
+    }
+
+    private static boolean isTransportFailure(Throwable error) {
+        Throwable current = error;
+        while (current != null) {
+            if (current instanceof IOException) {
+                return true;
+            }
+            current = current.getCause();
         }
-        return applyUserMessage(prompt, agent, userPrompt, media)
-                .stream()
-                .chatResponse()
-                .flatMapIterable(response -> {
-                    ChatResponseContentExtractor.ExtractedContent extracted =
-                            ChatResponseContentExtractor.extract(response);
-                    // 思考增量先于正文增量：推理模型同一帧里两者可能都有，
-                    // 前端按「思考→正文」顺序渲染才符合阅读直觉
-                    List<LlmStreamChunk> chunks = new ArrayList<>(2);
-                    if (!extracted.thinking().isEmpty()) {
-                        chunks.add(LlmStreamChunk.reasoning(extracted.thinking()));
-                    }
-                    if (!extracted.text().isEmpty()) {
-                        chunks.add(LlmStreamChunk.content(extracted.text()));
-                    }
-                    return chunks;
-                });
+        return false;
     }
 
     /**

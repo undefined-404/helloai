@@ -56,8 +56,19 @@ public interface ClarifyRoundOrchestratorService {
      *
      * @param clientToken 前端生成的新会话临时标识（可空=没传过附件）
      */
+    default RequirementConversation createConversation(String firstMessage, Long plannerAgentId,
+                                                       Boolean webSearchEnabled, String clientToken) {
+        return createConversation(firstMessage, plannerAgentId, webSearchEnabled, clientToken, null);
+    }
+
+    /**
+     * 同上，并支持新会话直接绑定项目工作区。
+     *
+     * @param workspaceId 仅新建会话消费；null = 不绑定（不调校验），非空由服务端按单源校验复核
+     */
     RequirementConversation createConversation(String firstMessage, Long plannerAgentId,
-                                               Boolean webSearchEnabled, String clientToken);
+                                               Boolean webSearchEnabled, String clientToken,
+                                               Long workspaceId);
     /** 向会话追加一条用户消息并走一轮 LLM（可携带结构化选项回答快照）。 */
     ClarifyConversationDetail sendMessage(Long conversationId, String message, List<ClarifySelection> selections);
 

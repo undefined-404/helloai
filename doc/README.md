@@ -45,6 +45,7 @@
 | `HelloAI 需求包方案选择与反目标契约设计（2026-12-02）.md` | `Planned` | `G-011` / `G-033`（`SP-1` / `SP-2`） |
 | `HelloAI 工作台与需求对话边界设计（2026-12-02）.md` | `Planned` | `G-059`（`CR-1`） |
 | `HelloAI 工作台转任务充分性分流设计（2026-12-02）.md` | `Implemented` | `G-059`（`SP-15`） |
+| `HelloAI 草案拆解质量改造设计（2026-12-16）.md` | `Planned` | `G-025` / `G-066` |
 | `design/adr/ADR-001-run-turn-step-model.md` | （ADR） | — |
 | `design/adr/ADR-002-embedding-provider.md` | （ADR · Accepted 2026-10-11） | `G-019` |
 

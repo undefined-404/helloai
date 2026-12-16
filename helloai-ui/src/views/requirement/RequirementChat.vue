@@ -29,6 +29,22 @@
               </el-icon>
               <span class="chat-head-sub">{{ headSubtitle }}</span>
             </div>
+            <div class="chat-head-proj-row">
+              <ProjectPickerDialog
+                v-model="pickerOpen"
+                :mode="activeId == null ? 'new' : 'existing'"
+                placement="bottom-start"
+                :current-workspace-id="activeId != null ? detail?.conversation?.workspaceId ?? null : draftProject?.workspaceId ?? null"
+                :projects="selectableProjects"
+                :loading="pickerLoading"
+                @select="chooseProject"
+                @unbind="unbindProject"
+              >
+                <ProjectContextBar
+                  :project="currentProject"
+                />
+              </ProjectPickerDialog>
+            </div>
           </div>
           <div class="header-actions">
             <!-- 操作组（设计图）：产物 / 刷新 / 分享 / 更多；模式与状态已上移到左侧标题区 -->
@@ -1521,16 +1537,20 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Loading, Connection, Delete, MagicStick, CopyDocument, CaretTop, CaretBottom, Refresh, MoreFilled, Plus, Search, Share, Download, Document, CircleClose, EditPen, Close, Check, CircleCheckFilled, Grid, TopRight, Histogram, Clock, Microphone, ArrowUp, WarningFilled } from '@element-plus/icons-vue'
 import { clarifyApi } from '@/api/clarify'
+import { projectApi } from '@/api/projects'
 import { promptEnhanceApi } from '@/api/promptEnhance'
 import { taskApi } from '@/api/task'
 import { skillApi, type ChatSkillOption } from '@/api/skill'
 import { streamCreateConversation, streamSendConversation } from '@/api/chatStream'
 import { fmtTime } from '@/utils/tableConfig'
 import { saveBlobResponse } from '@/utils/download'
+import { readPref, writePref } from '@/utils/prefs'
 import StructuredQuestionCard from './StructuredQuestionCard.vue'
 import WebSearchBar from './WebSearchBar.vue'
 import MarkdownView from '@/components/MarkdownView.vue'
-import type { ChatAttachmentItem, ClarifyArtifactRef, ClarifyAssistantPayload, ClarifyConversationDetail, ClarifySelection, ContextUsage, GitIntentAssessment, GitPreflightResult, PlannerOption, RequirementConversation, RequirementConversationStatus, RequirementMessage, LongId, RoundProcessTrace, WebSearchTrace } from '@/types'
+import ProjectContextBar from '@/components/project/ProjectContextBar.vue'
+import ProjectPickerDialog from '@/components/project/ProjectPickerDialog.vue'
+import type { ChatAttachmentItem, ClarifyArtifactRef, ClarifyAssistantPayload, ClarifyConversationDetail, ClarifySelection, ContextUsage, GitIntentAssessment, GitPreflightResult, PlannerOption, RequirementConversation, RequirementConversationStatus, RequirementMessage, LongId, RoundProcessTrace, SelectableProject, WebSearchTrace } from '@/types'
 import { sameId } from '@/utils/id'
 
 const route = useRoute()
@@ -1540,6 +1560,108 @@ const conversations = ref<RequirementConversation[]>([])
 const activeId = ref<LongId | null>(null)
 const detail = ref<ClarifyConversationDetail | null>(null)
 const conversation = computed(() => detail.value?.conversation ?? null)
+
+// ── 项目上下文（GT-14-F2 A7）：新会话草稿项目 + 可选项目列表 + 改绑弹层 ──
+// 记忆键与工作台共用（LAST_PROJECT_KEY）：工作台选过项目，进需求页新建会话也默认它。
+const LAST_PROJECT_KEY = 'helloai.workbench.lastProjectId'
+const selectableProjects = ref<SelectableProject[]>([])
+const selectableLoaded = ref(false)
+const draftProject = ref<SelectableProject | null>(null)
+const pickerOpen = ref(false)
+const pickerLoading = ref(false)
+
+function resolveDraftProject() {
+  // 列表未成功加载时不解析也不清记忆（避免首屏竞态把上次项目误清）
+  if (!selectableLoaded.value) return
+  const remembered = readPref(LAST_PROJECT_KEY)
+  const hit = remembered
+    ? selectableProjects.value.find(p => p.workspaceId != null && sameId(p.workspaceId, remembered)) ?? null
+    : null
+  draftProject.value = hit
+  if (remembered && !hit) writePref(LAST_PROJECT_KEY, null)
+}
+
+async function loadSelectableProjects() {
+  pickerLoading.value = true
+  try {
+    selectableProjects.value = await projectApi.selectable()
+    selectableLoaded.value = true
+    resolveDraftProject()
+  } catch {
+    // 列表拉取失败按空列表降级：chip 仍可用 detail 回显，不让首屏报错
+    selectableProjects.value = []
+  } finally {
+    pickerLoading.value = false
+  }
+}
+
+/** chip 展示数据：已有会话以服务端 detail 为准（含 F15 下架态）；新会话用草稿项目。 */
+const currentProject = computed<{ name: string; baseBranch?: string; retired?: boolean } | null>(() => {
+  if (activeId.value != null) {
+    const wsId = detail.value?.conversation?.workspaceId ?? null
+    if (wsId == null) return null
+    const hit = selectableProjects.value.find(p => p.workspaceId != null && sameId(p.workspaceId, wsId)) ?? null
+    // create/send 等同步返回的 detail 不带 workspaceProjectName（只有 detail 接口填充），
+    // 用可选项目列表按 workspaceId 回退，避免刚建会话/发送后被误判成「已下架」。
+    const name = detail.value?.workspaceProjectName ?? hit?.name ?? null
+    if (!name) {
+      // 可选列表尚未成功加载时不下结论（避免首屏竞态误报下架）
+      if (!selectableLoaded.value) return null
+      // F15：workspaceId 有值但项目名解析不到 ⇒ 所属项目已下架（不是未选择）
+      return { name: '所属项目已下架，点击重新选择', retired: true }
+    }
+    return { name, baseBranch: hit?.defaultBranch ?? undefined }
+  }
+  return draftProject.value
+    ? { name: draftProject.value.name, baseBranch: draftProject.value.defaultBranch ?? undefined }
+    : null
+})
+
+/** 取消分组：新会话清草稿与记忆（纯前端，立即生效）；已有会话调绑定端点传 null（批 1 A1 落地后生效） */
+function unbindProject() {
+  if (activeId.value == null) {
+    draftProject.value = null
+    writePref(LAST_PROJECT_KEY, null)
+    pickerOpen.value = false
+    ElMessage.success('已取消项目分组')
+    return
+  }
+  const convId = activeId.value
+  void clarifyApi.bindWorkspace(convId, null)
+    .then(async () => {
+      detail.value = await clarifyApi.detail(convId)
+      draftProject.value = null
+      writePref(LAST_PROJECT_KEY, null)
+      pickerOpen.value = false
+      ElMessage.success('已取消项目分组')
+    })
+    .catch(() => { /* 拦截器已弹错：保持原绑定与回显 */ })
+}
+
+function chooseProject(project: SelectableProject) {
+  if (project.workspaceId == null) {
+    ElMessage.warning('该项目暂无可用工作区，请先派发任务创建后再试')
+    return
+  }
+  if (activeId.value == null) {
+    // 新会话：只设草稿 + 写记忆，不发请求（首条消息随建会话落库）
+    draftProject.value = project
+    writePref(LAST_PROJECT_KEY, String(project.workspaceId))
+    pickerOpen.value = false
+    ElMessage.success(`已选择项目：${project.name}`)
+    return
+  }
+  const convId = activeId.value
+  void clarifyApi.bindWorkspace(convId, project.workspaceId)
+    .then(async () => {
+      detail.value = await clarifyApi.detail(convId)
+      draftProject.value = project
+      writePref(LAST_PROJECT_KEY, String(project.workspaceId))
+      pickerOpen.value = false
+      ElMessage.success(`已切换项目：${project.name}`)
+    })
+    .catch(() => { /* 拦截器已弹错：保持原绑定与回显 */ })
+}
 const packageSummary = computed(() => detail.value?.packageSummary ?? null)
 const selectedApproachText = computed(() => {
   const selected = packageSummary.value?.selectedApproach
@@ -3020,6 +3142,14 @@ async function selectConversation(id: LongId) {
 function startNew() {
   // RC-5：新会话没有在跑（sendingOf 目标为空恒 false），不拦
   closeEnhancePanel()
+  // GT-14-F2 A7（口径 ③）：当前会话已绑有效项目 ⇒ 新会话沿用当前项目；否则沿用 draftProject / 上次记忆。
+  // 「删除当前会话回到新会话占位」同样走本函数，一并享受该口径。
+  const boundWs = detail.value?.conversation?.workspaceId ?? null
+  if (boundWs != null && selectableLoaded.value) {
+    const hit = selectableProjects.value.find(p => p.workspaceId != null && sameId(p.workspaceId, boundWs)) ?? null
+    draftProject.value = hit
+    writePref(LAST_PROJECT_KEY, hit?.workspaceId != null ? String(hit.workspaceId) : null)
+  }
   // 新会话与上一个会话的技能进度无关：停表并清占位（否则气泡会留在新会话里）
   stopSkillPolling()
   skillRunId.value = null
@@ -3027,6 +3157,8 @@ function startNew() {
   activeId.value = null
   detail.value = null
   input.value = ''
+  // 新会话回到草稿项目：当前会话项目不在可选列表（下架/解绑）或本就是新会话态时，按记忆重解析
+  resolveDraftProject()
   // 新会话从零开始：清掉上一轮的临时批次、胶囊与排除态（避免把旧文件的「不参与」带进新需求）
   resetAttachmentState()
 }
@@ -3215,7 +3347,8 @@ async function sendSyncCreate(text: string, plannerId: string | null) {
   const existing = activeId.value
   const result = existing != null
     ? await clarifyApi.send(existing, text)
-    : await clarifyApi.create(text, plannerId, webSearchEnabled.value, clientToken.value)
+    : await clarifyApi.create(text, plannerId, webSearchEnabled.value, clientToken.value,
+      draftProject.value?.workspaceId ?? null)
   detail.value = result
   // SKX-13：技能执行已改为提交即返回 —— 拿到 runId 就开始轮询，不再等同步结果
   maybeStartSkillPolling(result)
@@ -3432,7 +3565,9 @@ async function streamSendOrCreate(text: string, plannerId: string | null,
         // 取值发生在调用瞬间，早于 onSession 回调里的 clientToken 清空。
         clientToken.value,
         // 第 7 参：本轮参与的附件 id（ATT-3）；null = 未指定，由后端按模型判定收窄
-        attachmentIds)
+        attachmentIds,
+        // 第 8 参（GT-14-F2 A7）：新会话绑定的工作区（项目上下文随首条消息落库）
+        draftProject.value?.workspaceId ?? null)
     }
   } finally {
     cs.streamAbort = null
@@ -3590,7 +3725,8 @@ async function handlePlannerCommand(extra: string) {
       // （旧版只在斜杠命令下暴露，技能入口上线后这条路径变成主入口，故一并修正）。
       const initMsg = extra || '请帮我整理一份技术方案'
       // 显式入口直接以 CLARIFY 建会话：不跑 CHAT 意图决策，避免「确认卡被 toClarify 绕过」
-      result = await clarifyApi.createClarify(initMsg, plannerId, webSearchEnabled.value)
+      result = await clarifyApi.createClarify(initMsg, plannerId, webSearchEnabled.value, null,
+        draftProject.value?.workspaceId ?? null)
       activeId.value = String(result.conversation.id)
       migratePlaceholderState(activeId.value)
     } else {
@@ -3851,6 +3987,8 @@ function autoRunSeedRound(d: ClarifyConversationDetail | null) {
 onMounted(() => {
   loadList()
   loadPlannerOptions()
+  // GT-14-F2 A7：项目列表与记忆项目首屏加载（新会话 chip 回显 / 弹层共用；失败静默降级）
+  void loadSelectableProjects()
   // 产出型技能清单必须**挂载即拉**：空态能力卡片（`welcomeCards`）与「＋」菜单同源，
   // 若只等首次展开菜单才加载，首屏卡片会少一张、点「＋」后凭空多出一张（数量与布局双跳）。
   void loadPackageSkills()
@@ -3996,6 +4134,12 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 6px;
   padding-top: 4px;
+  min-width: 0;
+}
+.chat-head-proj-row {
+  display: flex;
+  align-items: center;
+  padding-top: 6px;
   min-width: 0;
 }
 .chat-head-sub-icon {
@@ -5583,6 +5727,10 @@ onBeforeUnmount(() => {
 .composer-send-btn.is-stop {
   background: var(--ha-danger);
   box-shadow: 0 4px 12px rgba(239, 68, 68, 0.28);
+}
+/* 主色 hover 选择器优先级高于 .is-stop，必须显式覆盖：停止态悬停保持红色 */
+.composer-send-btn.is-stop:hover:not(:disabled) {
+  background: var(--ha-danger);
 }
 .composer-send-btn.is-busy {
   cursor: default;

@@ -164,7 +164,7 @@ public class RequirementConversationController {
         return streamSse(response, "流式新建会话",
                 () -> requirementClarifyService.streamCreateWithClientToken(req.getMessage(),
                         req.getPlannerAgentId(), req.getWebSearchEnabled(), req.getClientToken(),
-                        req.getAttachmentIds()));
+                        req.getAttachmentIds(), req.getWorkspaceId()));
     }
 
     /**
@@ -181,7 +181,8 @@ public class RequirementConversationController {
         return streamSse(response, "助理流式新建会话",
                 () -> assistantChatService.streamCreateConversation(req.getMessage(), req.getPlannerAgentId(),
                         new AssistantRoundInput(req.getWebSearchEnabled(), req.getSkill(),
-                                req.getAttachmentIds(), req.getClientToken(), req.getModelType())));
+                                req.getAttachmentIds(), req.getClientToken(), req.getModelType(),
+                                req.getWorkspaceId())));
     }
 
     /** 助理 SSE 流式追加一条消息（PA-11）：支持停止生成，事件协议与澄清链路一致。 */
@@ -193,7 +194,7 @@ public class RequirementConversationController {
         return streamSse(response, "助理流式对话(conversationId=" + id + ")",
                 () -> assistantChatService.streamSendMessage(id, req.getMessage(),
                         new AssistantRoundInput(req.getWebSearchEnabled(), req.getSkill(),
-                                req.getAttachmentIds(), null, req.getModelType())));
+                                req.getAttachmentIds(), null, req.getModelType(), null)));
     }
 
     /** 助理重新生成最后一条回复（PA-16）：取最后一条 user 消息重跑，替换原回复。 */
@@ -367,7 +368,8 @@ public class RequirementConversationController {
         // 且同步链 doRound 没有「本轮参与附件集」这一层参数。此处显式不传而非静默丢弃——
         // 需要精确控制附件参与范围请走 /streamCreate。
         return R.ok(requirementClarifyService.createWithClientToken(
-                req.getMessage(), req.getPlannerAgentId(), req.getWebSearchEnabled(), req.getClientToken()));
+                req.getMessage(), req.getPlannerAgentId(), req.getWebSearchEnabled(), req.getClientToken(),
+                req.getWorkspaceId()));
     }
 
     /**
@@ -377,7 +379,8 @@ public class RequirementConversationController {
     @PostMapping("/createClarify")
     public R<ClarifyConversationDetail> createClarify(@Valid @RequestBody ClarifyMessageRequest req) {
         return R.ok(requirementClarifyService.createClarify(
-                req.getMessage(), req.getPlannerAgentId(), req.getWebSearchEnabled(), req.getClientToken()));
+                req.getMessage(), req.getPlannerAgentId(), req.getWebSearchEnabled(), req.getClientToken(),
+                req.getWorkspaceId()));
     }
 
 
@@ -419,7 +422,7 @@ public class RequirementConversationController {
     public R<ClarifyConversationDetail> assistantCreate(@Valid @RequestBody ClarifyMessageRequest req) {
         return R.ok(assistantChatService.createConversation(req.getMessage(), req.getPlannerAgentId(),
                 new AssistantRoundInput(req.getWebSearchEnabled(), req.getSkill(), req.getAttachmentIds(),
-                        req.getClientToken(), req.getModelType())));
+                        req.getClientToken(), req.getModelType(), req.getWorkspaceId())));
     }
 
     /** 助理会话追加一条消息并跑一轮（PA-11）。 */
@@ -429,7 +432,7 @@ public class RequirementConversationController {
                                                       @Valid @RequestBody ClarifyMessageRequest req) {
         return R.ok(assistantChatService.sendMessage(id, req.getMessage(),
                 new AssistantRoundInput(req.getWebSearchEnabled(), req.getSkill(), req.getAttachmentIds(), null,
-                        req.getModelType())));
+                        req.getModelType(), null)));
     }
 
     /**

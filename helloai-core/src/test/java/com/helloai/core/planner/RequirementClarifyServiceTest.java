@@ -115,6 +115,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -128,6 +129,7 @@ import static org.mockito.Mockito.when;
 class RequirementClarifyServiceTest {
 
     private static final Long CONV_ID = 200L;
+    private static final Long WORKSPACE_ID = 9001L;
 
     @Mock
     private RequirementConversationService conversationService;
@@ -879,6 +881,168 @@ class RequirementClarifyServiceTest {
         verify(plannerAgentPicker).validateSelectable(9L);
         // 决策轮与主回复轮各 pick 一次（钉住的 Planner 跟随到两轮调用）
         verify(plannerAgentPicker, times(2)).pick(9L);
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    //  GT-14-F2：workspaceId 新建会话透传
+    // ══════════════════════════════════════════════════════════════
+
+    @Test
+    @DisplayName("orchestrator.createConversation：合法 workspaceId ⇒ 先校验一次再 save 且实体 workspaceId 命中")
+    void createConversationValidWorkspaceValidatesBeforeSave() {
+        when(conversationService.save(any(RequirementConversation.class))).thenAnswer(inv -> {
+            RequirementConversation c = inv.getArgument(0);
+            c.setId(CONV_ID);
+            return true;
+        });
+
+        orchestrator.createConversation("做一个报表", null, null, null, WORKSPACE_ID);
+
+        verify(conversationService).validateWorkspaceBindable(WORKSPACE_ID);
+        ArgumentCaptor<RequirementConversation> captor =
+                ArgumentCaptor.forClass(RequirementConversation.class);
+        verify(conversationService).save(captor.capture());
+        assertThat(captor.getValue().getWorkspaceId()).isEqualTo(WORKSPACE_ID);
+    }
+
+    @Test
+    @DisplayName("orchestrator.createConversation：null workspaceId ⇒ 不调校验、save 实体为 null")
+    void createConversationNullWorkspaceSkipsValidation() {
+        when(conversationService.save(any(RequirementConversation.class))).thenAnswer(inv -> {
+            RequirementConversation c = inv.getArgument(0);
+            c.setId(CONV_ID);
+            return true;
+        });
+
+        orchestrator.createConversation("做一个报表", null, null, null, null);
+
+        verify(conversationService, never()).validateWorkspaceBindable(any());
+        ArgumentCaptor<RequirementConversation> captor =
+                ArgumentCaptor.forClass(RequirementConversation.class);
+        verify(conversationService).save(captor.capture());
+        assertThat(captor.getValue().getWorkspaceId()).isNull();
+    }
+
+    @Test
+    @DisplayName("orchestrator.createConversation：非法 workspaceId ⇒ 抛 BizException 且 save 零调用")
+    void createConversationInvalidWorkspaceRejectsBeforeSave() {
+        doThrow(new BizException(400, "所属项目已下架，请重新选择项目"))
+                .when(conversationService).validateWorkspaceBindable(WORKSPACE_ID);
+
+        assertThatThrownBy(() -> orchestrator.createConversation(
+                "做一个报表", null, null, null, WORKSPACE_ID))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("所属项目已下架");
+
+        verify(conversationService, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("createWithClientToken：合法 workspaceId ⇒ 校验一次、save 实体 workspaceId 命中")
+    void createWithClientTokenValidWorkspaceSavesBinding() {
+        when(conversationService.save(any(RequirementConversation.class))).thenAnswer(inv -> {
+            RequirementConversation c = inv.getArgument(0);
+            c.setId(CONV_ID);
+            return true;
+        });
+        stubChatLlmRound("你好！");
+
+        clarifyService.createWithClientToken("你好", null, null, null, WORKSPACE_ID);
+
+        verify(conversationService).validateWorkspaceBindable(WORKSPACE_ID);
+        ArgumentCaptor<RequirementConversation> captor =
+                ArgumentCaptor.forClass(RequirementConversation.class);
+        verify(conversationService).save(captor.capture());
+        assertThat(captor.getValue().getWorkspaceId()).isEqualTo(WORKSPACE_ID);
+    }
+
+    @Test
+    @DisplayName("createWithClientToken：null workspaceId ⇒ 不调校验、save 实体为 null")
+    void createWithClientTokenNullWorkspaceSkipsValidation() {
+        when(conversationService.save(any(RequirementConversation.class))).thenAnswer(inv -> {
+            RequirementConversation c = inv.getArgument(0);
+            c.setId(CONV_ID);
+            return true;
+        });
+        stubChatLlmRound("你好！");
+
+        clarifyService.createWithClientToken("你好", null, null, null, null);
+
+        verify(conversationService, never()).validateWorkspaceBindable(any());
+        ArgumentCaptor<RequirementConversation> captor =
+                ArgumentCaptor.forClass(RequirementConversation.class);
+        verify(conversationService).save(captor.capture());
+        assertThat(captor.getValue().getWorkspaceId()).isNull();
+    }
+
+    @Test
+    @DisplayName("createWithClientToken：非法 workspaceId ⇒ 抛 BizException 且不 save、不进 LLM")
+    void createWithClientTokenInvalidWorkspaceRejectsBeforeSave() {
+        doThrow(new BizException(403, "无权绑定该项目工作区: projectId=12"))
+                .when(conversationService).validateWorkspaceBindable(WORKSPACE_ID);
+
+        assertThatThrownBy(() -> clarifyService.createWithClientToken(
+                "你好", null, null, null, WORKSPACE_ID))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("无权绑定该项目工作区");
+
+        verify(conversationService, never()).save(any());
+        verifyNoInteractions(platformAgentExecutionService);
+    }
+
+    @Test
+    @DisplayName("createClarify：合法 workspaceId ⇒ 校验一次、save 实体 workspaceId 命中并切 CLARIFY")
+    void createClarifyValidWorkspaceSavesBinding() {
+        when(conversationService.save(any(RequirementConversation.class))).thenAnswer(inv -> {
+            RequirementConversation c = inv.getArgument(0);
+            c.setId(CONV_ID);
+            return true;
+        });
+        when(conversationService.getById(CONV_ID)).thenReturn(activeConversation());
+        stubLlmRound("{\"type\":\"question\",\"message\":\"目标是什么？\"}");
+
+        clarifyService.createClarify("做一个报表", null, null, null, WORKSPACE_ID);
+
+        verify(conversationService).validateWorkspaceBindable(WORKSPACE_ID);
+        ArgumentCaptor<RequirementConversation> captor =
+                ArgumentCaptor.forClass(RequirementConversation.class);
+        verify(conversationService).save(captor.capture());
+        assertThat(captor.getValue().getWorkspaceId()).isEqualTo(WORKSPACE_ID);
+    }
+
+    @Test
+    @DisplayName("createClarify：null workspaceId ⇒ 不调校验、save 实体为 null")
+    void createClarifyNullWorkspaceSkipsValidation() {
+        when(conversationService.save(any(RequirementConversation.class))).thenAnswer(inv -> {
+            RequirementConversation c = inv.getArgument(0);
+            c.setId(CONV_ID);
+            return true;
+        });
+        when(conversationService.getById(CONV_ID)).thenReturn(activeConversation());
+        stubLlmRound("{\"type\":\"question\",\"message\":\"目标是什么？\"}");
+
+        clarifyService.createClarify("做一个报表", null, null, null, null);
+
+        verify(conversationService, never()).validateWorkspaceBindable(any());
+        ArgumentCaptor<RequirementConversation> captor =
+                ArgumentCaptor.forClass(RequirementConversation.class);
+        verify(conversationService).save(captor.capture());
+        assertThat(captor.getValue().getWorkspaceId()).isNull();
+    }
+
+    @Test
+    @DisplayName("createClarify：非法 workspaceId ⇒ 抛 BizException、不 save、不切模式")
+    void createClarifyInvalidWorkspaceRejectsBeforeSave() {
+        doThrow(new BizException(400, "工作区不存在或已下架，请重新选择项目: workspaceId=" + WORKSPACE_ID))
+                .when(conversationService).validateWorkspaceBindable(WORKSPACE_ID);
+
+        assertThatThrownBy(() -> clarifyService.createClarify(
+                "做一个报表", null, null, null, WORKSPACE_ID))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("工作区不存在或已下架");
+
+        verify(conversationService, never()).save(any());
+        verify(conversationService, never()).lambdaUpdate();
     }
 
     @Test
@@ -2892,6 +3056,80 @@ class RequirementClarifyServiceTest {
         verify(conversationService).save(any(RequirementConversation.class));
         verify(messageService).addMessage(anyLong(), eq("user"), eq("最近的AI技术新闻么？"), isNull());
         verify(messageService).addMessage(anyLong(), eq("assistant"), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("streamCreateWithClientToken：合法 workspaceId ⇒ 先校验、首帧 SESSION、save 实体 workspaceId 命中")
+    void streamCreateWithClientTokenValidWorkspaceEmitsSession() {
+        when(plannerAgentPicker.pick(isNull())).thenReturn(llmPlanner());
+        doAnswer(inv -> {
+            ((RequirementConversation) inv.getArgument(0)).setId(CONV_ID);
+            return true;
+        }).when(conversationService).save(any(RequirementConversation.class));
+        stubDecisionRound(DECISION_CHAT_NO_SEARCH);
+        when(platformAgentExecutionService.executeStream(anyLong(), nullable(String.class), any(AgentTask.class)))
+                .thenReturn(Flux.just(
+                        com.helloai.core.agent.chat.LlmStreamChunk.content("回复"),
+                        com.helloai.core.agent.chat.LlmStreamChunk.content("内容")));
+
+        List<RequirementClarifyService.ChatStreamEvent> events =
+                clarifyService.streamCreateWithClientToken("你好", null, false, null, null, WORKSPACE_ID)
+                        .collectList().block();
+
+        assertThat(events).isNotNull();
+        assertThat(events.get(0).type())
+                .isEqualTo(RequirementClarifyService.ChatStreamEvent.Type.SESSION);
+        assertThat(events.get(events.size() - 1).type())
+                .isEqualTo(RequirementClarifyService.ChatStreamEvent.Type.DONE);
+        verify(conversationService).validateWorkspaceBindable(WORKSPACE_ID);
+        ArgumentCaptor<RequirementConversation> captor =
+                ArgumentCaptor.forClass(RequirementConversation.class);
+        verify(conversationService).save(captor.capture());
+        assertThat(captor.getValue().getWorkspaceId()).isEqualTo(WORKSPACE_ID);
+    }
+
+    @Test
+    @DisplayName("streamCreateWithClientToken：null workspaceId ⇒ 不调校验、save 实体为 null")
+    void streamCreateWithClientTokenNullWorkspaceSkipsValidation() {
+        when(plannerAgentPicker.pick(isNull())).thenReturn(llmPlanner());
+        doAnswer(inv -> {
+            ((RequirementConversation) inv.getArgument(0)).setId(CONV_ID);
+            return true;
+        }).when(conversationService).save(any(RequirementConversation.class));
+        stubDecisionRound(DECISION_CHAT_NO_SEARCH);
+        when(platformAgentExecutionService.executeStream(anyLong(), nullable(String.class), any(AgentTask.class)))
+                .thenReturn(Flux.just(com.helloai.core.agent.chat.LlmStreamChunk.content("回复")));
+
+        List<RequirementClarifyService.ChatStreamEvent> events =
+                clarifyService.streamCreateWithClientToken("你好", null, false, null, null, null)
+                        .collectList().block();
+
+        assertThat(events).isNotNull();
+        assertThat(events.get(0).type())
+                .isEqualTo(RequirementClarifyService.ChatStreamEvent.Type.SESSION);
+        verify(conversationService, never()).validateWorkspaceBindable(any());
+        ArgumentCaptor<RequirementConversation> captor =
+                ArgumentCaptor.forClass(RequirementConversation.class);
+        verify(conversationService).save(captor.capture());
+        assertThat(captor.getValue().getWorkspaceId()).isNull();
+    }
+
+    @Test
+    @DisplayName("streamCreateWithClientToken：非法 workspaceId ⇒ 仅 error 帧、无 save、无 LLM 调用")
+    void streamCreateWithClientTokenInvalidWorkspaceEmitsOnlyError() {
+        doThrow(new BizException(400, "所属项目已下架，请重新选择项目"))
+                .when(conversationService).validateWorkspaceBindable(WORKSPACE_ID);
+
+        List<RequirementClarifyService.ChatStreamEvent> events =
+                clarifyService.streamCreateWithClientToken("你好", null, false, null, null, WORKSPACE_ID)
+                        .collectList().block();
+
+        assertThat(events).hasSize(1);
+        assertThat(events.get(0).type())
+                .isEqualTo(RequirementClarifyService.ChatStreamEvent.Type.ERROR);
+        assertThat(events.get(0).data()).contains("所属项目已下架");
+        verify(conversationService, never()).save(any());
+        verifyNoInteractions(platformAgentExecutionService, plannerAgentPicker);
     }
 
     @Test

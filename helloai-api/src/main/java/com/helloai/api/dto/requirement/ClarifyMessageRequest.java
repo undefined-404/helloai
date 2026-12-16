@@ -81,4 +81,12 @@ public class ClarifyMessageRequest {
      * 于是用户把附件全部点掉反而得到全部注入（语义完全反转）。</p>
      */
     private java.util.List<Long> attachmentIds;
+
+    /**
+     * GT-14-F2：新会话绑定的项目工作区（仅新建会话端点消费；发送/追加/重新生成接口忽略）。
+     *
+     * <p>取值来自 {@code GET /api/projects/selectable} 的 {@code workspaceId}；服务端不信任前端，
+     * 按 {@code validateWorkspaceBindable} 复核。null = 不绑定（未选项目）。</p>
+     */
+    private Long workspaceId;
 }

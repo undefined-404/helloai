@@ -23,11 +23,15 @@ import org.springframework.ai.content.Media;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.util.MimeTypeUtils;
+import reactor.core.publisher.Flux;
 
+import java.net.SocketException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -90,6 +94,39 @@ class AgentChatClientServiceTest {
 
         assertThat(joined).isEqualTo(sync.getResult().getOutput().getText());
         assertThat(joined).contains("[mock-executor]");
+    }
+
+    @Test
+    @DisplayName("流式传输在首个分片前被重置：自动重试一次并正常产出")
+    void shouldRetryStreamOnceWhenTransportFailsBeforeFirstChunk() {
+        FlakyStreamChatModel model = new FlakyStreamChatModel(true);
+        AgentChatClientService service = newServiceWithModel(model, null);
+
+        String joined = service.generateStream(agent("v", "deepseek:deepseek-flash"), "sys", "hi",
+                        TEST_PROVIDER, TEST_API_KEY)
+                .collectList()
+                .block()
+                .stream()
+                .filter(chunk -> chunk.type() == LlmStreamChunk.Type.CONTENT)
+                .map(LlmStreamChunk::text)
+                .reduce("", String::concat);
+
+        assertThat(joined).isEqualTo("retry-ok");
+        assertThat(model.attempts()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("流式传输在已输出分片后中断：不重试，避免重复输出")
+    void shouldNotRetryStreamAfterChunkEmitted() {
+        FlakyStreamChatModel model = new FlakyStreamChatModel(false);
+        AgentChatClientService service = newServiceWithModel(model, null);
+
+        assertThatThrownBy(() -> service.generateStream(agent("v", "deepseek:deepseek-flash"), "sys", "hi",
+                        TEST_PROVIDER, TEST_API_KEY)
+                .collectList()
+                .block())
+                .hasRootCauseInstanceOf(SocketException.class);
+        assertThat(model.attempts()).isEqualTo(1);
     }
 
     // ---------- VU-9：三态判据（不变量 I-2 / I-4） ----------
@@ -311,6 +348,48 @@ class AgentChatClientServiceTest {
                 }
             }
             return result;
+        }
+    }
+
+    /**
+     * 第一次订阅以传输异常中断（可配置是否先吐一个分片），第二次正常返回。
+     * 异常结构复刻真实链路：外层包装异常 + 根因 SocketException。
+     */
+    private static final class FlakyStreamChatModel implements ChatModel {
+
+        private final boolean failBeforeChunk;
+        private final AtomicInteger attempts = new AtomicInteger();
+
+        private FlakyStreamChatModel(boolean failBeforeChunk) {
+            this.failBeforeChunk = failBeforeChunk;
+        }
+
+        @Override
+        public ChatResponse call(Prompt prompt) {
+            return ok("retry-ok");
+        }
+
+        @Override
+        public Flux<ChatResponse> stream(Prompt prompt) {
+            int attempt = attempts.incrementAndGet();
+            if (attempt == 1) {
+                RuntimeException reset = new RuntimeException("Connection reset",
+                        new SocketException("Connection reset"));
+                if (failBeforeChunk) {
+                    return Flux.error(reset);
+                }
+                return Flux.concat(Flux.just(ok("partial")), Flux.error(reset));
+            }
+            return Flux.just(ok("retry-ok"));
+        }
+
+        private static ChatResponse ok(String text) {
+            return new ChatResponse(List.of(new Generation(
+                    new org.springframework.ai.chat.messages.AssistantMessage(text))), null);
+        }
+
+        int attempts() {
+            return attempts.get();
         }
     }
 }

@@ -53,10 +53,10 @@
           AND deleted = 0
     </update>
 
-    <!-- GT-14-F2：会话绑定工作区（单列定点写入，唯一写点）。 -->
+    <!-- GT-14-F2：会话绑定工作区（写列共三处，均不旁路 updateById：bindWorkspace / 新建会话 save / 转任务复制）。 -->
     <update id="updateWorkspaceId">
         UPDATE requirement_conversation
-        SET workspace_id = #{workspaceId},
+        SET workspace_id = #{workspaceId,jdbcType=BIGINT},
             update_time = now()
         WHERE id = #{conversationId}
           AND deleted = 0

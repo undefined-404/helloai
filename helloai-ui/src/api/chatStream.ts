@@ -66,7 +66,9 @@ export async function streamCreateConversation(
   handlers: ChatStreamHandlers,
   signal?: AbortSignal,
   clientToken?: string | null,
-  attachmentIds?: (string | number)[] | null
+  attachmentIds?: (string | number)[] | null,
+  /** GT-14-F2：新会话绑定的工作区（项目上下文随首条消息落库） */
+  workspaceId?: LongId | null
 ): Promise<void> {
   return consumeSse(
     `/api${paths.clarifications.streamCreate}`,
@@ -76,7 +78,8 @@ export async function streamCreateConversation(
       plannerAgentId,
       webSearchEnabled,
       clientToken: clientToken ?? null,
-      attachmentIds: attachmentIds?.length ? attachmentIds : null
+      attachmentIds: attachmentIds?.length ? attachmentIds : null,
+      workspaceId: workspaceId ?? null
     },
     handlers,
     signal
@@ -100,7 +103,9 @@ export async function streamAssistantCreate(
   clientToken?: string | null,
   attachmentIds?: (string | number)[] | null,
   /** 本轮钉住的模型（`provider:model`）；null = 沿用 Planner Agent 绑定模型 */
-  modelType?: string | null
+  modelType?: string | null,
+  /** GT-14-F2：新会话绑定的工作区（项目上下文随首条消息落库） */
+  workspaceId?: LongId | null
 ): Promise<void> {
   return consumeSse(
     `/api${paths.clarifications.assistantStreamCreate}`,
@@ -111,7 +116,8 @@ export async function streamAssistantCreate(
       skill: skill ?? null,
       clientToken: clientToken ?? null,
       attachmentIds: attachmentIds?.length ? attachmentIds : null,
-      modelType: modelType ?? null
+      modelType: modelType ?? null,
+      workspaceId: workspaceId ?? null
     },
     handlers,
     signal

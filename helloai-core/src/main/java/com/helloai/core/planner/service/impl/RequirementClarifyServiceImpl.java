@@ -220,6 +220,15 @@ public class RequirementClarifyServiceImpl implements RequirementClarifyService 
                 clientToken, attachmentIds);
     }
 
+    @Override
+    public Flux<ChatStreamEvent> streamCreateWithClientToken(String message, Long plannerAgentId,
+                                                             Boolean webSearchEnabled, String clientToken,
+                                                             java.util.List<Long> attachmentIds,
+                                                             Long workspaceId) {
+        return streamService.streamCreateWithClientToken(message, plannerAgentId, webSearchEnabled,
+                clientToken, attachmentIds, workspaceId);
+    }
+
     /**
      * 新建会话 + 认领首句前上传的附件：建会话（含 claim）后跑首轮，与 {@link #create} 同构，
      * 差别只在 {@code clientToken} 会随建会一起把附件挂到新会话上。
@@ -233,10 +242,34 @@ public class RequirementClarifyServiceImpl implements RequirementClarifyService 
     }
 
     @Override
+    public ClarifyConversationDetail createWithClientToken(String firstMessage, Long plannerAgentId,
+                                                           Boolean webSearchEnabled, String clientToken,
+                                                           Long workspaceId) {
+        RequirementConversation conversation = orchestrator.createConversation(
+                firstMessage, plannerAgentId, webSearchEnabled, clientToken, workspaceId);
+        return orchestrator.doRound(conversation, firstMessage.trim());
+    }
+
+    @Override
     public ClarifyConversationDetail createClarify(String firstMessage, Long plannerAgentId,
                                                    Boolean webSearchEnabled, String clientToken) {
         RequirementConversation conversation =
                 orchestrator.createConversation(firstMessage, plannerAgentId, webSearchEnabled, clientToken);
+        conversationService.lambdaUpdate()
+                .eq(RequirementConversation::getId, conversation.getId())
+                .set(RequirementConversation::getMode, RequirementClarifyService.MODE_CLARIFY)
+                .set(RequirementConversation::getPendingClarifyConfirm, 0)
+                .set(RequirementConversation::getClarifyDeclined, 0)
+                .update();
+        return orchestrator.sendMessage(conversation.getId(), firstMessage.trim(), null);
+    }
+
+    @Override
+    public ClarifyConversationDetail createClarify(String firstMessage, Long plannerAgentId,
+                                                   Boolean webSearchEnabled, String clientToken,
+                                                   Long workspaceId) {
+        RequirementConversation conversation = orchestrator.createConversation(
+                firstMessage, plannerAgentId, webSearchEnabled, clientToken, workspaceId);
         conversationService.lambdaUpdate()
                 .eq(RequirementConversation::getId, conversation.getId())
                 .set(RequirementConversation::getMode, RequirementClarifyService.MODE_CLARIFY)

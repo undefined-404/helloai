@@ -98,10 +98,9 @@ public class TaskWorkspaceQueueServiceImpl implements TaskWorkspaceQueueService 
             // 任务行读不到时不制造第二套失败语义：交给后续链路按「任务不存在」处理
             return true;
         }
-        if (task.getWorkspaceId() == null) {
-            // 建档可能落文件系统（目录 / 仓库登记），不进 DB 事务，先补齐绑定再开事务
-            ensureWorkspaceBinding(task);
-        }
+        // 建档/校正绑定：workspaceId 非空也要走一遍——历史错绑（先选 A 项目、后确认 B 仓库）
+        // 需要在这里改绑，不能因为「已有 workspace」就跳过；无 workspaceAuto 标记的任务直接返回。
+        ensureWorkspaceBinding(task);
         Boolean admitted = txTemplate().execute(status -> {
             Task current = taskMapper.selectById(taskId);
             if (current == null) {
@@ -388,11 +387,11 @@ public class TaskWorkspaceQueueServiceImpl implements TaskWorkspaceQueueService 
      * 拿不到 workspaceId ⇒ 按非项目任务放行。</p>
      */
     private Long ensureWorkspaceBinding(Task task) {
-        moveDeliveryStateQuietly(task.getId(), DeliveryState.PREPARING, "workspace_binding");
         Map<String, Object> context = task.getContext();
         if (context == null || !Boolean.TRUE.equals(context.get(RepoDeclaration.KEY_WORKSPACE_AUTO))) {
             return null;
         }
+        moveDeliveryStateQuietly(task.getId(), DeliveryState.PREPARING, "workspace_binding");
         try {
             String repoUrl = textOf(context.get(RepoDeclaration.KEY_REPO_URL));
             String branch = textOf(context.get(RepoDeclaration.KEY_BRANCH_NAME));
@@ -400,7 +399,17 @@ public class TaskWorkspaceQueueServiceImpl implements TaskWorkspaceQueueService 
             Long conversation = conversationId instanceof Number number ? number.longValue() : null;
             WorkspaceProvisioner.Result result =
                     workspaceProvisioner.ensure(task.getId(), repoUrl, branch, conversation);
+            if (!result.bound() && task.getWorkspaceId() != null) {
+                // 任务已绑旧工作区但按声明仓库校正失败（如凭证缺失 / 地址非法）：不能沿用旧绑定
+                // 放行确认，否则任务带着错误仓库进入派发。首次建档失败（workspaceId 为空）仍按
+                // 原口径放行，由派发前置 fail-close 留理由。
+                log.warn("确认草案时工作区绑定校正失败（拒绝确认）: taskId={}, workspaceId={}, reason={}",
+                        task.getId(), task.getWorkspaceId(), result.message());
+                throw new BizException(400, "任务绑定的工作区与声明仓库不一致，且校正失败: " + result.message());
+            }
             return result.bound() ? result.workspaceId() : null;
+        } catch (BizException e) {
+            throw e;
         } catch (Exception e) {
             log.warn("确认草案时项目工作区建档失败（按非项目任务放行，派发前置会 fail-close）: "
                     + "taskId={}, err={}", task.getId(), e.getMessage());
