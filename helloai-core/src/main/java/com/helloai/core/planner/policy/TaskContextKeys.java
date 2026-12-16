@@ -47,7 +47,7 @@ public final class TaskContextKeys {
      * 期望的子任务条数（Integer，可选）。
      *
      * <p>`TD-3` 只做**渲染层支持**：传了就在提示词里渲染成「必须恰好 N 个」，
-     * 没传就渲染默认的 3~10 区间。**本键不改变数量决策链路**（谁来决定 N 属于
+     * 没传则由交付物决定数量——不设下限，简单需求允许 1 条。**本键不改变数量决策链路**（谁来决定 N 属于
      * `G-010` 粒度范围，不在本轮）。当前无业务写入方，供人工 / 运维按需注入。</p>
      */
     public static final String SUBTASK_COUNT = "subtaskCount";
@@ -72,6 +72,24 @@ public final class TaskContextKeys {
      * 也要写这个键，若常量只在这里，{@code task → planner} 是反向依赖。见该常量的注释。</p>
      */
     public static final String EXECUTION_ENV = com.helloai.common.util.ExecutionEnv.CONTEXT_KEY;
+
+    /**
+     * 需求规格快照（`RT-2`：{@code RequirementSpec} 的 JSON 值，带稳定 ID）。
+     *
+     * <p>写入：{@code PlannerDecomposeAsyncServiceImpl} 拆解成功后按任务写入；读取：后续
+     * PlanCheck / 草案页展示。它是 `requirementPackage` 的派生快照，不替换终稿事实源；
+     * 缺键 = 存量 / 未生成规格，不报错。</p>
+     */
+    public static final String REQUIREMENT_SPEC = "requirementSpec";
+
+    /**
+     * Plan 快照（`RT-5`：{@code PlanSnapshot} 的 JSON 值，含 specSource / planVersion /
+     * evidence 摘要 / 方案本体与 openDecisions）。
+     *
+     * <p>写入：拆解成功后由 {@code PlannerDecomposeAsyncServiceImpl} 落库；读取：后续
+     * TaskGraph / PlanCheck / 草案页展示。它是规划输入快照，不是 Plan 实体；失败时不落库。</p>
+     */
+    public static final String CHANGE_PLAN = "changePlan";
 
     private TaskContextKeys() {
     }

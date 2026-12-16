@@ -54,6 +54,18 @@ public final class SubTaskContextKeys {
     public static final String FILE_SCOPE = "fileScope";
 
     /**
+     * 任务覆盖的需求 ID（`RT-2`）：{@code String[]}，元素为当前 `RequirementSpec` 的
+     * `R-xxx` / `AC-xxx`。缺失 = 旧草案 / 模型未声明；支撑类任务可空数组 + enablingReason。
+     */
+    public static final String COVERS = "covers";
+
+    /** 支撑类任务的 enabling 说明（`RT-2`）：{@code String}，无直接 covers 时必填。 */
+    public static final String ENABLING_REASON = "enablingReason";
+
+    /** 任务技术判断引用的证据 ID（`RT-2` 预留 / `RT-4` 使用）：{@code String[]}。 */
+    public static final String EVIDENCE_REFS = "evidenceRefs";
+
+    /**
      * 执行期重构轮次（{@code Integer}，每次进入 {@code RESTRUCTURING} 递增，`ADR-008` §12.3）。
      *
      * <p>与 {@code reworkCount} 正交：后者是「被驳回次数」的事实记录，改需求不等于驳回被撤销，

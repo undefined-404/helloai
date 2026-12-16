@@ -9,6 +9,8 @@ import com.helloai.common.util.DraftGateChecker;
 import com.helloai.core.task.port.SubTaskView;
 import com.helloai.core.task.service.TaskTimelineService;
 import com.helloai.core.task.support.SubTaskGateFindingsStore;
+import com.helloai.core.planner.policy.PlanCheckContext;
+import com.helloai.core.planner.policy.PlanCheckEvaluator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -111,7 +113,22 @@ public class PlanGateRunner {
      * 那与 {@code TaskArchetype.parse} 的回落一致，不是「不判」。</p>
      */
     public DraftGateChecker.Result evaluate(List<SubTaskView> drafts, TaskArchetype archetype) {
-        return DraftGateChecker.check(snapshots(drafts), maxDepthOf(archetype));
+        return evaluate(drafts, archetype, null);
+    }
+
+    /**
+     * `RT-7`：规则闸 + PlanCheck（覆盖 / 边界 / 证据 / 未决项 / G5 形态）。
+     *
+     * <p>没有上下文时退化为旧规则闸（仅 G1~G3），供存量调用 / 单测兼容；新链的拆解与
+     * 确认前复核必须显式传入上下文，不能悄悄跳过 PlanCheck。</p>
+     */
+    public DraftGateChecker.Result evaluate(List<SubTaskView> drafts, TaskArchetype archetype,
+                                            PlanCheckContext checkContext) {
+        DraftGateChecker.Result base = DraftGateChecker.check(snapshots(drafts), maxDepthOf(archetype));
+        if (checkContext == null) {
+            return base;
+        }
+        return merge(base, PlanCheckEvaluator.evaluate(drafts, checkContext));
     }
 
     /** 按 archetype 取展开上限（{@code null} 走 {@code BUILD} 口径，与解析回落一致）。 */

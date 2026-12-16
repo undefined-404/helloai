@@ -8,6 +8,7 @@ import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
+import java.time.OffsetDateTime;
 import java.util.List;
 
 /**
@@ -45,6 +46,62 @@ public interface WorkspaceMapper extends BaseMapper<Workspace> {
      */
     @Select("SELECT * FROM workspace WHERE project_id = #{projectId} AND deleted = 0")
     List<Workspace> selectLiveByProjectId(@Param("projectId") Long projectId);
+
+    /**
+     * `RT-3`：认领一次工作区同步（CAS）。
+     *
+     * <p>只有非 SYNCING，或 SYNCING 已超过 staleBefore 的行才能被认领。认领时把
+     * {@code sync_attempted_at} 写成调用方给的 claimAt，后续完成写以此做 fencing：
+     * 被回收的旧 syncer 即使跑完，也写不回新认领结果。</p>
+     *
+     * @return 1 = 本次认领成功；0 = 另有 syncer 正在持有且未过期
+     */
+    @Update("""
+            UPDATE workspace
+            SET sync_status = 'SYNCING',
+                sync_error_code = NULL,
+                sync_error = NULL,
+                sync_attempted_at = #{claimAt},
+                update_time = now()
+            WHERE id = #{workspaceId} AND deleted = 0
+              AND (sync_status IS NULL OR sync_status <> 'SYNCING'
+                   OR sync_attempted_at IS NULL OR sync_attempted_at < #{staleBefore})
+            """)
+    int claimSync(@Param("workspaceId") Long workspaceId,
+                  @Param("claimAt") OffsetDateTime claimAt,
+                  @Param("staleBefore") OffsetDateTime staleBefore);
+
+    /** `RT-3`：完成写；仅当仍是本次认领且状态为 SYNCING 时生效。 */
+    @Update("""
+            UPDATE workspace
+            SET sync_status = 'READY',
+                sync_head_sha = #{headSha},
+                sync_error_code = NULL,
+                sync_error = NULL,
+                update_time = now()
+            WHERE id = #{workspaceId} AND deleted = 0
+              AND sync_status = 'SYNCING'
+              AND sync_attempted_at = #{claimAt}
+            """)
+    int markSyncReady(@Param("workspaceId") Long workspaceId,
+                      @Param("headSha") String headSha,
+                      @Param("claimAt") OffsetDateTime claimAt);
+
+    /** `RT-3`：失败写；仅当仍是本次认领且状态为 SYNCING 时生效。 */
+    @Update("""
+            UPDATE workspace
+            SET sync_status = 'FAILED',
+                sync_error_code = #{errorCode},
+                sync_error = #{error},
+                update_time = now()
+            WHERE id = #{workspaceId} AND deleted = 0
+              AND sync_status = 'SYNCING'
+              AND sync_attempted_at = #{claimAt}
+            """)
+    int markSyncFailed(@Param("workspaceId") Long workspaceId,
+                       @Param("errorCode") String errorCode,
+                       @Param("error") String error,
+                       @Param("claimAt") OffsetDateTime claimAt);
 
     /**
      * 按 id 读工作区行，<b>不过滤 {@code deleted}</b>——回收扫描必须区分三种情形：

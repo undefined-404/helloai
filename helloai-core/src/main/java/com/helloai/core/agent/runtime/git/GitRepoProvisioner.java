@@ -493,6 +493,14 @@ public class GitRepoProvisioner {
     }
 
     /**
+     * 同包协作入口：把任务级凭证解析结果交给 {@link WorkspaceRepoGateway}，
+     * 让拆解前 fetch 与 clone 使用同一套「会话级优先、全局兜底」规则。
+     */
+    CredentialsProvider taskCredentials(Long taskId, String repoUrl) {
+        return boundProvider(taskId, repoUrl);
+    }
+
+    /**
      * 把 HEAD 锁到声明的基线 sha。
      *
      * @return 生效的 HEAD sha

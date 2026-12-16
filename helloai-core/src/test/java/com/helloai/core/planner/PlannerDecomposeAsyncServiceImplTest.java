@@ -15,6 +15,10 @@ import com.helloai.common.constant.TaskStatus;
 import com.helloai.core.agent.domain.AgentResult;
 import com.helloai.core.agent.domain.AgentTask;
 import com.helloai.core.agent.port.AgentProfileSnapshot;
+import com.helloai.core.agent.runtime.git.RepoDeclaration;
+import com.helloai.core.agent.runtime.recon.EvidencePack;
+import com.helloai.core.agent.runtime.recon.RepoReconService;
+import com.helloai.core.agent.runtime.workspace.WorkspaceSyncService;
 import com.helloai.core.agent.service.AgentService;
 import com.helloai.core.agent.service.PlatformAgentExecutionService;
 import com.helloai.core.agent.skill.AgentSkillSpecService;
@@ -29,6 +33,7 @@ import com.helloai.common.util.AcceptanceCommand;
 import com.helloai.common.util.DraftGateChecker;
 import com.helloai.common.util.ExecutionEnv;
 import com.helloai.core.planner.policy.RequirementPackageParser;
+import com.helloai.core.planner.policy.ChangePlan;
 import com.helloai.core.planner.policy.TaskContextKeys;
 import com.helloai.core.planner.port.PlanDraftView;
 import com.helloai.core.planner.service.PlanAttemptService;
@@ -38,6 +43,7 @@ import com.helloai.core.planner.service.PlannerAnalysisService;
 import com.helloai.core.planner.service.impl.PlannerDecomposeAsyncServiceImpl;
 import com.helloai.core.planner.support.PlanDraftFindingsStore;
 import com.helloai.core.planner.support.PlanGateRunner;
+import com.helloai.core.planner.support.PlannerChangePlanGenerator;
 import com.helloai.core.task.support.SubTaskGateFindingsStore;
 import com.helloai.core.task.port.ConstraintRefDraft;
 import com.helloai.core.task.port.SubTaskDraft;
@@ -150,6 +156,15 @@ class PlannerDecomposeAsyncServiceImplTest {
     @Mock
     private ConstraintDocCatalog constraintDocCatalog;
 
+    @Mock
+    private WorkspaceSyncService workspaceSyncService;
+
+    @Mock
+    private RepoReconService repoReconService;
+
+    @Mock
+    private PlannerChangePlanGenerator plannerChangePlanGenerator;
+
     /** 展开深度分档（设计 §7）：用真实实例——分档表本身就是被测语义，mock 掉断言会退化。 */
     private final com.helloai.common.config.PlannerDecomposeProperties plannerDecomposeProperties =
             new com.helloai.common.config.PlannerDecomposeProperties();
@@ -194,7 +209,8 @@ class PlannerDecomposeAsyncServiceImplTest {
                 transactionManager, planAttemptService,
                 org.mockito.Mockito.mock(com.helloai.core.planner.support.DecomposeLeaseRenewer.class),
                 planDraftRoundService, planDraftMapper,
-                planDraftService, new PlanDraftFindingsStore(planDraftMapper), constraintDocCatalog);
+                planDraftService, new PlanDraftFindingsStore(planDraftMapper), constraintDocCatalog,
+                workspaceSyncService, repoReconService, plannerChangePlanGenerator);
 
         // 暂存区 findings 存储用真实实现（写/清同源是被测语义）；mapper 用最小内存桩承接读改写
         lenient().when(planDraftMapper.selectById(anyLong())).thenAnswer(inv -> {
@@ -223,7 +239,28 @@ class PlannerDecomposeAsyncServiceImplTest {
         lenient().when(taskService.casStatusForAttempt(anyLong(),
                         eq(TaskStatus.PLANNING), eq(TaskStatus.AWAITING_PLAN_CONFIRM), anyString()))
                 .thenReturn(true);
+        // `RT-5`：FINAL 任务在 TaskGraph 前会生成 Plan；既有 FINAL 用例不关心方案内容，给最小合法方案。
+        lenient().when(plannerChangePlanGenerator.generate(any(), any(), any(), any(), any(), any()))
+                .thenReturn(sampleChangePlan());
 
+    }
+
+    private static ChangePlan sampleChangePlan() {
+        return new ChangePlan(
+                "商品导入发布",
+                List.of("不做 UI 改造"),
+                "复用现有导入入口并补齐发布 / 下架",
+                List.of(new ChangePlan.ImpactedModule("trade-mall", "新增导入接口",
+                        "abc123:pom.xml:1"),
+                        new ChangePlan.ImpactedModule("trade-ui", "管理端导入 / 发布 / 下架入口",
+                                "abc123:trade-ui/package.json:1")),
+                List.of(new ChangePlan.ContractChange("API", "新增导入接口",
+                        "abc123:OrderController.java:1"),
+                        new ChangePlan.ContractChange("DATA", "商品状态字段",
+                                "abc123:V1__order.sql:2")),
+                List.of(new ChangePlan.Risk("导入失败事务回滚", "事务包裹", null)),
+                "运行导入测试并检查商城查询",
+                List.of(new ChangePlan.OpenDecision("是否需要缓存", "MEDIUM", "UNK-001")));
     }
 
     private TaskView planningTask() {
@@ -1366,6 +1403,323 @@ class PlannerDecomposeAsyncServiceImplTest {
         assertThat(captureUserPrompt())
                 .contains("（本任务未经过澄清链路，无结构化需求包——按任务描述拆解）")
                 .doesNotContain("{{REQUIREMENT_PACKAGE}}");
+    }
+
+    @Test
+    @DisplayName("RT-6：未钉死数量时不设下限、简单需求允许 1 条，不再渲染 3~10 区间")
+    void shouldRenderCountRuleWithoutLowerBoundByDefault() {
+        when(taskService.getView(TASK_ID)).thenReturn(planningTask());
+        when(plannerAgentPicker.pickForTask(TASK_ID)).thenReturn(llmPlanner());
+        when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class))).thenReturn(
+                AgentResult.success("""
+                        [{"title":"第一步","content":"c","deliverable":"交付物说明文档清单","acceptance":"验收判据说明文字内容"}]
+                        """, "stop", "llm", 100));
+        staged(draft(11L));
+
+        asyncService.executeDecompose(TASK_ID, "attempt-test", 1);
+
+        assertThat(captureUserPrompt())
+                .contains("子任务数量由交付物决定")
+                .contains("不设数量下限")
+                .contains("简单需求允许 1 条")
+                .doesNotContain("3~10");
+    }
+
+    @Test
+    @DisplayName("RT-6：task.context.subtaskCount 被显式钉死时仍渲染「恰好 N 个」")
+    void shouldKeepPinnedCountRule() {
+        TaskView task = new TaskView(TASK_ID, "搭建报表模块", "需要一个日报统计模块", null, null, null, null, null,
+                TaskStatus.PLANNING, null, null, Map.of(TaskContextKeys.SUBTASK_COUNT, 2),
+                null, null, null, null);
+        when(taskService.getView(TASK_ID)).thenReturn(task);
+        when(plannerAgentPicker.pickForTask(TASK_ID)).thenReturn(llmPlanner());
+        when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class))).thenReturn(
+                AgentResult.success("""
+                        [{"title":"第一步","content":"c","deliverable":"交付物说明文档清单","acceptance":"验收判据说明文字内容"}]
+                        """, "stop", "llm", 100));
+        staged(draft(11L));
+
+        asyncService.executeDecompose(TASK_ID, "attempt-test", 1);
+
+        assertThat(captureUserPrompt())
+                .contains("子任务数量必须恰好 2 个")
+                .doesNotContain("3~10");
+    }
+
+    @Test
+    @DisplayName("RT-7：平台级内联约束被复制进 constraints 时剥离，任务特有约束保留")
+    void shouldStripPlatformInlineConstraintsFromDrafts() {
+        when(taskService.getView(TASK_ID)).thenReturn(planningTask());
+        when(plannerAgentPicker.pickForTask(TASK_ID)).thenReturn(llmPlanner());
+        when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class))).thenReturn(
+                AgentResult.success("""
+                        [{"title":"第一步","content":"c","deliverable":"交付物说明文档清单",
+                          "acceptance":"验收判据说明文字内容",
+                          "constraints":"任务特有约束：不要改接口；验收命令不得包含 git（执行沙箱无 git），只断言文件与内容。"}]
+                        """, "stop", "llm", 100));
+        staged(draft(11L));
+
+        asyncService.executeDecompose(TASK_ID, "attempt-test", 1);
+
+        assertThat(savedDrafts()).singleElement().satisfies(d -> assertThat(d.constraints())
+                .contains("任务特有约束：不要改接口")
+                .doesNotContain("验收命令不得包含 git"));
+        verify(taskTimelineService).recordEvent(
+                eq(TASK_ID), isNull(), eq("task_plan_inline_constraint_stripped"),
+                eq(AgentRole.PLANNER), isNull(), anyMap());
+    }
+
+    @Test
+    @DisplayName("RT-2：需求规格稳定 ID 注入 prompt；covers 只保留合法 ID，支撑理由与证据引用落上下文")
+    void shouldRenderRequirementSpecIdsAndPersistCovers() {
+        TaskView task = taskWithRequirementPackage(Map.of(
+                "goal", "商品导入发布",
+                "scope", List.of("导入商品"),
+                "acceptanceCriteria", List.of("导入成功后商城可见")));
+        when(taskService.getView(TASK_ID)).thenReturn(task);
+        when(plannerAgentPicker.pickForTask(TASK_ID)).thenReturn(llmPlanner());
+        when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class))).thenReturn(
+                AgentResult.success("""
+                        [{"title":"商品导入","content":"实现商品导入并通过商城查询可见",
+                          "deliverable":"导入接口与查询过滤代码",
+                          "acceptance":"运行导入测试输出 ACCEPTANCE_OK 且商城查询命中已发布商品",
+                          "covers":["R-001","AC-001","R-999"],
+                          "enablingReason":"","evidenceRefs":["recon:1"]},
+                         {"title":"环境准备","content":"准备测试依赖",
+                          "deliverable":"测试环境配置说明",
+                          "acceptance":"配置清单逐项核对并留存记录",
+                          "covers":[],"enablingReason":"该任务不直接覆盖业务需求，但为导入测试提供依赖"}]
+                        """, "stop", "llm", 100));
+        staged(draft(11L), draft(12L));
+
+        asyncService.executeDecompose(TASK_ID, "attempt-test", 1);
+
+        String prompt = captureUserPrompt();
+        assertThat(prompt)
+                .contains("[R-001] 导入商品")
+                .contains("[AC-001] 导入成功后商城可见")
+                .contains("covers")
+                .doesNotContain("{{REQUIREMENT_PACKAGE}}");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<SubTaskDraft>> captor = ArgumentCaptor.forClass(List.class);
+        verify(planDraftRoundService).writeDrafts(eq(TASK_ID), eq("attempt-test"),
+                nullable(OffsetDateTime.class), captor.capture());
+        assertThat(captor.getValue()).hasSize(2);
+        assertThat(captor.getValue().get(0).context())
+                .containsEntry(SubTaskContextKeys.COVERS, List.of("R-001", "AC-001"))
+                .containsEntry(SubTaskContextKeys.EVIDENCE_REFS, List.of("recon:1"));
+        assertThat(captor.getValue().get(1).context())
+                .containsEntry(SubTaskContextKeys.COVERS, List.of())
+                .containsEntry(SubTaskContextKeys.ENABLING_REASON,
+                        "该任务不直接覆盖业务需求，但为导入测试提供依赖");
+        verify(taskService).updateContextInNewTx(eq(TASK_ID),
+                argThat(map -> map != null && map.containsKey(TaskContextKeys.REQUIREMENT_SPEC)));
+    }
+
+    @Test
+    @DisplayName("RT-3：工作区同步失败 → 不调用 Planner LLM，并按既有失败路径回退 PENDING")
+    void shouldNotCallPlannerLlmWhenWorkspaceSyncFails() {
+        Map<String, Object> context = new HashMap<>();
+        context.put(RequirementPackageParser.CONTEXT_KEY_REQUIREMENT_PACKAGE,
+                Map.of("goal", "商品导入发布"));
+        context.put(RepoDeclaration.KEY_REPO_URL, "https://github.com/acme/repo");
+        context.put(RepoDeclaration.KEY_WORKSPACE_AUTO, true);
+        context.put(TaskContextKeys.CONVERSATION_ID, 42L);
+        TaskView task = new TaskView(TASK_ID, "商品导入发布", "需要同步仓库", null, null, null, null, null,
+                TaskStatus.PLANNING, null, null, context, null, null, null, null);
+        when(taskService.getView(TASK_ID)).thenReturn(task);
+        when(workspaceSyncService.ensureSynced(eq(TASK_ID), any(RepoDeclaration.class),
+                eq(42L), eq(true))).thenReturn(new WorkspaceSyncService.Result(
+                WorkspaceSyncService.Status.FAILED, 7L, null, "FETCH_FAILED", "远端不可用"));
+
+        asyncService.executeDecompose(TASK_ID, "attempt-test", 1);
+
+        verify(platformAgentExecutionService, never()).executeSync(anyLong(), any(AgentTask.class));
+        verify(taskService).casStatusForAttempt(TASK_ID, TaskStatus.PLANNING,
+                TaskStatus.PENDING, "attempt-test");
+    }
+
+    @Test
+    @DisplayName("RT-4：GIT 终稿任务把仓库证据摘要注入 prompt（表结构 / 证据引用可见）")
+    void shouldInjectRepoEvidenceSummaryIntoPrompt() {
+        Map<String, Object> context = new HashMap<>();
+        context.put(RequirementPackageParser.CONTEXT_KEY_REQUIREMENT_PACKAGE,
+                Map.of("goal", "商品导入发布"));
+        context.put(RepoDeclaration.KEY_REPO_URL, "https://github.com/acme/repo");
+        context.put(RepoDeclaration.KEY_WORKSPACE_AUTO, true);
+        context.put(TaskContextKeys.CONVERSATION_ID, 42L);
+        TaskView task = new TaskView(TASK_ID, "商品导入发布", "需要同步仓库", null, null, null, null, null,
+                TaskStatus.PLANNING, null, null, context, null, null, null, null);
+        when(taskService.getView(TASK_ID)).thenReturn(task);
+        when(workspaceSyncService.ensureSynced(eq(TASK_ID), any(RepoDeclaration.class),
+                eq(42L), eq(true))).thenReturn(new WorkspaceSyncService.Result(
+                WorkspaceSyncService.Status.READY, 7L, "abc123", null, "ok"));
+        EvidencePack pack = new EvidencePack("abc123", "PARTIAL",
+                List.of("未发现测试 / 构建命令"), List.of(),
+                List.of(new EvidencePack.TableFact("order_info",
+                        List.of(new EvidencePack.ColumnFact("id", "bigint", false, true)),
+                        List.of("id"), List.of(), "abc123:db/V1__order.sql:1")),
+                List.of(), List.of(), List.of(), List.of(), List.of(), List.of());
+        when(repoReconService.ensureRecon(7L, "abc123")).thenReturn(pack);
+        when(plannerAgentPicker.pickForTask(TASK_ID)).thenReturn(llmPlanner());
+        when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class))).thenReturn(
+                AgentResult.success("""
+                        [{"title":"商品导入","content":"c","deliverable":"交付物说明文档清单","acceptance":"验收判据说明文字内容"}]
+                        """, "stop", "llm", 100));
+        staged(draft(11L));
+
+        asyncService.executeDecompose(TASK_ID, "attempt-test", 1);
+
+        assertThat(captureUserPrompt())
+                .contains("## 仓库证据包（只读勘查）")
+                .contains("status：PARTIAL")
+                .contains("order_info")
+                .contains("id:bigint PK")
+                .contains("abc123:db/V1__order.sql:1")
+                .contains("未发现测试 / 构建命令");
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> evidence = (Map<String, Object>) changePlanSnapshot().get("evidence");
+        assertThat(evidence)
+                .containsEntry("baseSha", "abc123")
+                .containsEntry("status", "PARTIAL");
+    }
+
+    @Test
+    @DisplayName("RT-5：FINAL 任务先生成 ChangePlan，方案注入 TaskGraph Prompt 并落规划输入快照")
+    void shouldGenerateChangePlanPersistSnapshotAndInjectIntoPrompt() {
+        TaskView task = taskWithRequirementPackage(Map.of(
+                "goal", "商品导入发布",
+                "scope", List.of("导入商品"),
+                "acceptanceCriteria", List.of("导入成功后商城可见")));
+        when(taskService.getView(TASK_ID)).thenReturn(task);
+        when(plannerAgentPicker.pickForTask(TASK_ID)).thenReturn(llmPlanner());
+        ChangePlan plan = new ChangePlan(
+                "商品导入发布",
+                List.of("不做 UI 改造"),
+                "复用现有导入入口并补齐发布 / 下架",
+                List.of(new ChangePlan.ImpactedModule("trade-mall", "新增导入接口",
+                        "abc123:pom.xml:1"),
+                        new ChangePlan.ImpactedModule("trade-ui", "管理端导入 / 发布 / 下架入口",
+                                "abc123:trade-ui/package.json:1")),
+                List.of(new ChangePlan.ContractChange("API", "新增导入接口",
+                        "abc123:OrderController.java:1"),
+                        new ChangePlan.ContractChange("DATA", "商品状态字段",
+                                "abc123:V1__order.sql:2")),
+                List.of(new ChangePlan.Risk("导入失败事务回滚", "事务包裹", "")),
+                "运行导入测试并检查商城查询",
+                List.of(new ChangePlan.OpenDecision("是否需要缓存", "HIGH", "UNK-001")));
+        when(plannerChangePlanGenerator.generate(any(), any(), any(), any(), any(), any()))
+                .thenReturn(plan);
+        when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class))).thenReturn(
+                AgentResult.success("""
+                        [{"title":"商品导入","content":"c","deliverable":"交付物说明文档清单","acceptance":"验收判据说明文字内容"}]
+                        """, "stop", "llm", 100));
+        staged(draft(11L));
+
+        asyncService.executeDecompose(TASK_ID, "attempt-test", 1);
+
+        String prompt = captureUserPrompt();
+        assertThat(prompt)
+                .contains("## 方案层（ChangePlan）")
+                .contains("复用现有导入入口并补齐发布 / 下架")
+                .contains("不做 UI 改造")
+                .contains("trade-mall：新增导入接口（证据：abc123:pom.xml:1）")
+                .contains("trade-ui：管理端导入 / 发布 / 下架入口")
+                .contains("[API] 新增导入接口")
+                .contains("[DATA] 商品状态字段")
+                .contains("运行导入测试并检查商城查询")
+                .contains("是否需要缓存")
+                .doesNotContain("{{CHANGE_PLAN}}");
+        verify(plannerChangePlanGenerator).generate(eq(task), any(), anyString(), anyString(),
+                anyString(), eq(llmPlanner()));
+
+        Map<String, Object> snapshot = changePlanSnapshot();
+        assertThat(snapshot)
+                .containsEntry("specSource", "FINAL")
+                .containsEntry("planVersion", 1);
+        assertThat((Map<String, Object>) snapshot.get("evidence"))
+                .containsEntry("status", "NONE");
+        Map<String, Object> planMap = (Map<String, Object>) snapshot.get("plan");
+        assertThat(planMap)
+                .containsEntry("goal", "商品导入发布")
+                .containsEntry("approach", "复用现有导入入口并补齐发布 / 下架");
+        assertThat((List<?>) planMap.get("openDecisions")).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("RT-5：RAW 任务不启动方案层 LLM，Prompt 用显式占位，旧链路不变")
+    void shouldNotGenerateChangePlanForRawTask() {
+        when(taskService.getView(TASK_ID)).thenReturn(planningTask());
+        when(plannerAgentPicker.pickForTask(TASK_ID)).thenReturn(llmPlanner());
+        when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class))).thenReturn(
+                AgentResult.success("""
+                        [{"title":"第一步","content":"c","deliverable":"交付物说明文档清单","acceptance":"验收判据说明文字内容"}]
+                        """, "stop", "llm", 100));
+        staged(draft(11L));
+
+        asyncService.executeDecompose(TASK_ID, "attempt-test", 1);
+
+        verify(plannerChangePlanGenerator, never()).generate(any(), any(), any(), any(), any(), any());
+        assertThat(captureUserPrompt())
+                .contains("本任务未启用方案层")
+                .doesNotContain("{{CHANGE_PLAN}}");
+        verify(taskService).updateContextInNewTx(eq(TASK_ID),
+                argThat(map -> map != null && map.containsKey(TaskContextKeys.REQUIREMENT_SPEC)
+                        && !map.containsKey(TaskContextKeys.CHANGE_PLAN)));
+    }
+
+    @Test
+    @DisplayName("RT-5：Plan 生成失败 → 不调用 TaskGraph LLM，回退 PENDING，不落半份 Plan")
+    void shouldNotCallTaskGraphLlmWhenPlanGenerationFails() {
+        TaskView task = taskWithRequirementPackage(Map.of(
+                "goal", "商品导入发布", "scope", List.of("导入商品")));
+        when(taskService.getView(TASK_ID)).thenReturn(task);
+        when(plannerAgentPicker.pickForTask(TASK_ID)).thenReturn(llmPlanner());
+        when(plannerChangePlanGenerator.generate(any(), any(), any(), any(), any(), any()))
+                .thenThrow(new BizException("方案生成失败"));
+
+        asyncService.executeDecompose(TASK_ID, "attempt-test", 1);
+
+        verify(platformAgentExecutionService, never()).executeSync(anyLong(), any(AgentTask.class));
+        verify(taskService).casStatusForAttempt(TASK_ID, TaskStatus.PLANNING,
+                TaskStatus.PENDING, "attempt-test");
+        verify(taskService, never()).updateContextInNewTx(anyLong(), anyMap());
+    }
+
+    @Test
+    @DisplayName("RT-5：再次生成 Plan 时 planVersion 递增")
+    void shouldIncrementPlanVersionWhenPlanSnapshotExists() {
+        Map<String, Object> context = new HashMap<>();
+        context.put(RequirementPackageParser.CONTEXT_KEY_REQUIREMENT_PACKAGE,
+                Map.of("goal", "商品导入发布"));
+        context.put(TaskContextKeys.CHANGE_PLAN, Map.of("planVersion", 2));
+        TaskView task = new TaskView(TASK_ID, "商品导入发布", "需要方案", null, null, null, null, null,
+                TaskStatus.PLANNING, null, null, context, null, null, null, null);
+        when(taskService.getView(TASK_ID)).thenReturn(task);
+        when(plannerAgentPicker.pickForTask(TASK_ID)).thenReturn(llmPlanner());
+        when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class))).thenReturn(
+                AgentResult.success("""
+                        [{"title":"商品导入","content":"c","deliverable":"交付物说明文档清单","acceptance":"验收判据说明文字内容"}]
+                        """, "stop", "llm", 100));
+        staged(draft(11L));
+
+        asyncService.executeDecompose(TASK_ID, "attempt-test", 1);
+
+        assertThat(changePlanSnapshot()).containsEntry("planVersion", 3);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> changePlanSnapshot() {
+        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(taskService, org.mockito.Mockito.atLeastOnce())
+                .updateContextInNewTx(eq(TASK_ID), captor.capture());
+        return captor.getAllValues().stream()
+                .filter(map -> map != null && map.containsKey(TaskContextKeys.CHANGE_PLAN))
+                .map(map -> (Map<String, Object>) map.get(TaskContextKeys.CHANGE_PLAN))
+                .findFirst()
+                .orElseThrow();
     }
 
     // ══════════════════════════════════════════════════════════════

@@ -193,6 +193,22 @@ public interface PlannerAnalysisService {
         private JsonNode fileScopeNode;
 
         /**
+         * 任务覆盖的需求 ID（`RT-2`，可选）：{@code R-xxx} / {@code AC-xxx} 字符串数组。
+         * 用 JsonNode 承接，非法形态由拆解侧归一化；缺失 / 空数组按「没有直接覆盖」处理，
+         * 是否合法由后续 PlanCheck 判定，不在解析期击穿整批拆解。
+         */
+        @JsonProperty("covers")
+        private JsonNode coversNode;
+
+        /** 支撑类任务没有直接 covers 时的存在理由（`RT-2`，可选）。 */
+        @JsonProperty("enablingReason")
+        private JsonNode enablingReasonNode;
+
+        /** 任务技术判断依赖的证据引用（`RT-2` 预留，`RT-4` 消费）：字符串数组，可为空。 */
+        @JsonProperty("evidenceRefs")
+        private JsonNode evidenceRefsNode;
+
+        /**
          * 本子任务引用的会话附件序号（`G-042`，可选）：元素为「拆解期附件清单」里的 1-based 序号。
          *
          * <p>用 JsonNode 承接（同 {@code uncertaintiesNode} / {@code constraintRefsNode} 防御模式）：

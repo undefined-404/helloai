@@ -1,10 +1,12 @@
 # Planner 任务拆解 Prompt 模板
 <!--
   由 PlannerDecomposeAsyncServiceImpl 加载渲染（classpath:prompts/planner-decompose.md）。
-  占位符（共 15 项，由服务端替换）：
+  占位符（共 17 项，由服务端替换）：
     {{TASK_TITLE}} / {{TASK_DESCRIPTION}} / {{TASK_ARCHETYPE}} / {{TASK_REQUIRED_SKILLS}} /
     {{SKILL_CATALOG}} / {{EXECUTOR_PROFILE}} / {{TASK_DIFFICULTY}} / {{GRANULARITY}} /
-    {{REQUIREMENT_PACKAGE}} / {{TASK_CONTEXT_SNAPSHOT}} / {{EXECUTION_ENV}} / {{SUBTASK_COUNT_RULE}} /
+    {{REQUIREMENT_PACKAGE}} / {{EVIDENCE_PACK}} / {{CHANGE_PLAN}} / {{TASK_CONTEXT_SNAPSHOT}} /
+    {{EXECUTION_ENV}} /
+    {{SUBTASK_COUNT_RULE}} /
     {{CONSTRAINT_DOC_CATALOG}}（G-037：类型化约束文档目录，可声明给子任务）/
     {{CONSTRAINT_DEFAULT_SET}}（G-037：平台按任务类型预选的默认契约集骨架，LLM 只做 scope 裁剪）/
     {{PLATFORM_INLINE_CONSTRAINTS}}（SP-4：平台级内联约束正文，逐字注入、不得改写）
@@ -38,6 +40,27 @@
 > 本任务未经过澄清链路时渲染占位文案（按任务描述拆解）。acceptanceCriteria 是用户视角的任务级
 > 验收条目（封闭集合）——拆解时须按下文「任务级验收覆盖」逐条落实；openQuestions 是「经人工确认的
 > 待确认缺口」，assumptions 是「已申报的推断项」——拆解时两者必须按下文第 10 条继承规则逐条评估。
+> 来自终稿需求包的条目会带稳定 ID：范围 `[R-xxx]`、验收 `[AC-xxx]`、排除 `[OOS-xxx]`、
+> 反目标 `[AG-xxx]`、假设 `[ASM-xxx]`、决策 `[DEC-xxx]`、未决 `[UNK-xxx]`。每条任务必须用
+> `covers` 引用它直接覆盖的 `R-/AC-` ID；不要引用不存在的 ID。
+
+## 仓库证据包（只读勘查）
+
+{{EVIDENCE_PACK}}
+
+> 证据包来自 base commit 的 Git 对象库，不 checkout、不写工作树；每条事实带
+> `commit:path:line` 形式的 `evidenceRef`。`status=PARTIAL` 时缺失项已明确列出——
+> 不要把缺失写成既有事实；需要推断时标注为待确认 / 待查。`.env`、证书、密钥、凭据类文件
+> 已被排除，`application*.yml` 只含白名单非敏感键。
+
+## 方案层（ChangePlan）
+
+{{CHANGE_PLAN}}
+
+> 若上方给出了 ChangePlan，子任务必须从该方案派生：优先落实 `impactedModules` / `contractChanges` /
+> `verificationStrategy`；不得把 `nonGoals` 写进任务目标；`openDecisions` 未被用户决定时不得静默假设，
+> 需在 uncertainties 中申报。Plan 不是任务列表，本段只约束「怎么做」，任务拆分仍按本模板规则。
+> 无需求包 / 存量任务可能没有 ChangePlan，此时保持既有拆解方式。
 
 ## 上下文快照（平台内已有哪些材料）
 
@@ -94,7 +117,7 @@
 
 ### 粒度指令（严格遵守）
 
-- [FINE]  content 必须给出有序步骤，每步含动作与预期中间产物；逐步指派 requiredSkills；acceptance 每步至少一个可检查验证点；多模块协作必须评估契约先行（契约子任务仅 BUILD 原型适用）。
+- [FINE]  content 必须给出有序步骤，每步含动作与预期中间产物；逐步指派 requiredSkills；acceptance 每步至少一个可检查验证点；只有多个独立执行者 / 需要先对齐接口才能并行的边界才评估契约子任务（仅 BUILD 原型适用）。
 - [STANDARD] 按下方四要素拆解（现状规则，不额外加细）。
 - [COARSE] 只拆目标与边界，禁止步骤级拆分；constraints 必填（列出不许改动/不许越界的事项）；acceptance 必含止损回退动作与幂等性要求（如「重复执行不得产生重复副作用」），以及与交付物的可观察判定方式（判定动作 + 预期结果）。
 
@@ -107,7 +130,7 @@
    - **含中文正文的交付物（文档 / 报告 / 说明等）**：acceptance 必须补一条可检查的编码断言——「正文为 UTF-8，且不出现替换字符（U+FFFD）、私用区字符或 GBK / CP1252 双重解码乱码串（如 `瀹炴祴`）」。纯代码 / 纯 ASCII 交付不加此条。
 4. **优先级（priority）**：HIGH / MEDIUM / LOW 之一；被其他子任务依赖的前置工作优先级更高。
 5. **依赖（dependsOn）**：本子任务开工前必须先完成的前置子任务序号数组（从 1 开始，指向本数组中更早的元素）；无前置依赖时为空数组 []。
-6. **契约（contract）**：本子任务是否为「契约定义」子任务（true / false）。契约定义子任务的 deliverable 是接口签名 / 数据模型 / 错误码表等跨子任务契约文档，其产出会全局注入所有下游子任务的执行上下文，因此必须排在整个 DAG 的最上游（第 1 位、无前置依赖），且一个任务至多 1 个。**仅 BUILD 原型允许出现 true**，其余原型一律 false。
+6. **契约（contract）**：本子任务是否为「契约定义」子任务（true / false）。**只有多个独立执行者 / 仓库需要先对齐接口才能并行时**才允许单列契约子任务，deliverable 是接口签名 / 数据模型 / 错误码表等跨子任务契约；契约子任务必须排在整个 DAG 的最上游（第 1 位、无前置依赖），且一个任务至多 1 个。同仓串行全栈不单列契约文档任务；普通单模块任务不需要契约子任务（全部 false 或缺省）。**仅 BUILD 原型允许出现 true**，其余原型一律 false。
 7. **技能对齐（仅当任务技能要求非空）**：任务声明了技能要求时，子任务的规划内容与验收标准必须与对应技能规范对齐（例如声明 eng-doc-standard 时产出须符合文档规范、声明 eng-verification 时验收须含可复现验证证据）；平台会按同一技能清单在执行侧注入规范、审查侧核验，拆解侧必须与之一致。
 8. **技能指派（requiredSkills，G-010）**：本子任务需要什么平台技能（只能取「平台技能目录」内已登记标签）；FINE 粒度逐步指派、STANDARD/COARSE 可空。声明了 requiredSkills 的子任务，执行侧会按该技能注入规范、审查侧按同一清单核验。
 9. **约束（constraints，G-010）与约束文档引用（constraintRefs，G-037）**：
@@ -214,15 +237,27 @@
     > 为什么必须由你判：执行期每个子任务只有一次模型调用预算，把整场会话的图都塞进去，
     > 模型就会把 A 图上的要求当成 B 子任务的要求。这个判断只有拆解时看得见全貌的你能做。
 
+14. **需求覆盖（covers，RT-2）**：`scope` 的 `R-xxx` 与 `acceptanceCriteria` 的 `AC-xxx`
+    是任务覆盖目标。每条任务必须输出 `covers` 数组，列出它**直接覆盖**的 `R-/AC-` ID：
+    - 一条任务可以覆盖多个 ID；同一 ID 可以被多条任务覆盖（但请优先由真正交付它的任务认领）；
+    - 环境准备 / 脚手架 / 汇总等支撑任务可填 `covers: []`，但必须用 `enablingReason` 写明
+      「为什么它不直接覆盖需求但必须存在」；不能无理由空着；
+    - `covers` 只能引用上面需求规格中真实存在的 ID，越界 / 编造 ID 会被平台丢弃；
+    - 不能为了凑覆盖数把同一需求复制成空泛任务；`covers` 表示任务真的交付该需求的结果；
+    - `evidenceRefs` 填本任务技术断言依赖的证据引用（可复用上方 ChangePlan / 证据包中的真实引用）；
+      目标 / content / acceptance 中的仓库事实必须能回溯到引用；没有证据包或无法证实时填 `[]`，
+      并在文本中标「未知 / 待查」，不得编造。
+
 ## 拆解原则（所有交付物类型通用）
 
 - {{SUBTASK_COUNT_RULE}}
-- 每个子任务必须是**最小可独立评审单元**：一名执行者能独立完成，且评审能单独驳回/放行它而不影响相邻项；环境准备 / 脚手架 / 配置 / 汇总说明折入真正需要它们的交付任务，不单独成项。
+- **从 Plan 派生（有 ChangePlan 时）**：任务只承接 Plan 的当前可执行范围；优先落实 `impactedModules` / `contractChanges` / `verificationStrategy`；Plan 未覆盖的内容不凭空新增；`nonGoals` 不写成任务目标，`openDecisions` 未决时不得静默假设。
+- 每个子任务必须是**最小可独立交付、可独立评审单元**：一名执行者能独立交付并完成评审，且评审能单独驳回/放行它而不影响相邻项；setup / scaffold / 配置 / 文档 / 测试折入真正需要它们的交付任务，不单独成项（除这些本身就是独立交付物）。
 - **git 任务子任务边界**：声明 `repoUrl` 的任务，每个子任务必须自包含「写文件 → git add → git commit → git push 到执行者分支」；**变更集纯净性 / 提交完整性 / 基线核对由平台 diff 审计与评审覆盖**，不得拆成「只读核验 / 变更集纯净性审查 / 复核 / 取证」子任务，相应判据并入写入子任务的 acceptance。**同一交付物只对应一条子任务**：不得在写入子任务之后再拆出「终检 / 编码校验 / 远端同源核对 / 幂等复核」等只修改前序已创建文件的续拆子任务，这些判据一律写进创建者的 acceptance。
 - 按建议执行顺序排列（前置依赖在前）：dependsOn 只能引用比当前序号更小的元素。
 - 依赖关系不得成环，也不得引用不存在的序号或自身。
 - 每条验收标准必须至少含一个可观察验证点（判定动作 + 预期结果），与 VERIFICATION 围栏形成拆解侧 / 审查侧闭环。
-- 不要生成"测试一下""收尾"这类无具体交付物的空泛子任务。
+- **测试不单列**：测试 / 验收并入产生它的任务；不要生成"测试一下""收尾"这类无具体交付物的空泛子任务。
 - **汇总/整合类子任务引用上游产出，不重传副本**：当某子任务的实质是把上游多个子任务的成果合并成一份产出（deliverable 形如"整合报告""汇总清单""对比矩阵""最终方案"）时，必须在 constraints 中明确要求执行者**直接登记引用上游子任务已有的产出附件（复用其 storageUrl）**，不要把上游文件内容重新上传一份副本——同一份内容在产物存储里存两份既浪费空间，也让"哪一份是权威版本"变得含糊；需要二次加工的，只上传加工后的成果，不搬运原件。
   同时在 acceptance 中加一条可检查的验证点，例如"交付物附件中，凡内容来自上游子任务的条目，其存储地址与上游对应附件一致（引用而非新上传），本子任务新增上传的附件仅限二次加工产物"。
 - **边界硬约束（G-011）**：需求包 outOfScope 内条目不得出现在任何子任务的目标、内容或交付物中（明确排除项绝不拆进来）。
@@ -250,12 +285,12 @@
 <!-- ARCHETYPE:BUILD -->
 **`BUILD` —— 交付可运行的系统 / 功能 / 修复（代码、配置、部署、脚本）**
 
-- **拆分维度**：模块 / 层（presentation / application / domain / infrastructure）。
-- **终止锚**：覆盖所有待改动点（没有「还剩哪些没改」说不清的地方）。
-- **验收锚**：编译 / 测试 / lint 能给出客观裁判 —— 默认 `AUTOMATED`，涉及改稿评审用 `REVIEWED`。
-- **契约先行**：任务涉及多模块接口 / 多组件协作（如"前后端联调""服务间对接""库表 + 接口 + 页面联合交付"）时，必须把最上游子任务指定为「契约定义」子任务（`"contract": true`）：deliverable 写清要产出哪些契约（接口签名 / 数据模型 / 错误码表），acceptance 必须含"契约内容明确到下游可直接照做实现"的可检查验证点。普通单模块任务不需要契约子任务（全部 `"contract": false` 或缺省）。
-- **依赖锚**：接口签名 → 实现 → 调用方。
-- **禁止**：把「写测试」和「测一下」拆成两条（测试的验收并入同一子任务的 acceptance）。
+- **拆分维度**：按**业务能力 / 用户旅程**切成可独立交付的垂直切片（vertical slice）——一条任务能跑通一个用户可观察结果或一段跨层业务能力；不按 controller / service / mapper / 页面等**技术层**拆。
+- **终止锚**：每个切片能独立交付、演示和验收；全部切片合起来覆盖 Plan 的当前可执行范围（不是覆盖所有文件）。
+- **验收锚**：优先行为级编译 / 测试 / 可观察断言，静态检查 / grep / 文件存在只能补充 —— 默认 `AUTOMATED`，涉及改稿评审用 `REVIEWED`。
+- **契约单列例外**：只有多个独立执行者 / 仓库需要先对齐接口才能并行时，才允许独立契约子任务（`contract: true`），排 DAG 最上游、全任务至多 1 个；**同仓串行全栈不单列契约文档任务**，接口细节写进首条实现任务的输入 / 输出与验收。
+- **依赖锚**：依赖来自真实输入 / 产出与接口关系（上游产出是下游必需输入）；同仓串行任务不为了"看起来有序"制造伪依赖。
+- **禁止**：按层拆；把 setup / scaffold / 配置 / 文档 / 测试拆成独立任务（除非本身就是独立交付物）；把「写测试」和「测一下」拆成两条。
 <!-- /ARCHETYPE -->
 
 <!-- ARCHETYPE:DOCUMENT -->
@@ -337,6 +372,9 @@
     "requiredSkills": ["eng-doc-standard"],
     "constraints": "不得修改对外接口签名；失败时停止并上报，不得自动重试写操作",
     "constraintRefs": [{"kind": "DOCUMENT", "ref": "code-style", "scope": ["s5", "s6"]}],
+    "covers": ["R-001", "AC-001"],
+    "enablingReason": "",
+    "evidenceRefs": [],
     "attachmentRefs": [1, 3],
     "uncertainties": [{"kind": "UNCONFIRMED", "note": "该接口是否有存量调用方未确认", "ref": "U1", "blockedBy": [2, 3], "impact": "HIGH"}],
     "fileScope": {"create": ["exact/path/NewFile.java"], "modify": ["exact/path/Existing.java"]}
@@ -347,7 +385,7 @@
   ]
 }
 
-`drafts` 元素字段全部必填；acceptanceKind 只能取 AUTOMATED / STRUCTURAL / REVIEWED / ATTESTED，且必须与 acceptance 的写法一致（见第 11 条表格）；priority 只能取 HIGH / MEDIUM / LOW；dependsOn 是整数数组（前置子任务序号，无依赖填 []）；contract 只能取 true / false（契约定义子任务，全任务至多 1 个且必须排第 1 位；仅 BUILD 原型可为 true）；requiredSkills 只能取「平台技能目录」内已登记标签（无则填 []）；constraints 仅 COARSE 粒度必填、其余档位可空；constraintRefs 数组（**默认取「平台默认契约集」骨架并按子任务裁剪，不得输出空数组**——若 constraints 写了 code-style 的适用章节，此处必须给出同 scope 的 code-style 条目；仅在完全不涉及任何产物质量判定时省略，并在 constraints 首句写 `【无契约引用】` + 理由；kind 只能取 TEXT / DOCUMENT / SKILL——本平台现支持 DOCUMENT，每条的 ref 必须命中「平台约束文档目录」，scope 为章节 id 数组、可省略表示整文档、省略字段将被平台丢弃）；uncertainties 可空数组（无不确定性时填 []，kind 只能取 ASSUMPTION / UNCONFIRMED / TO_LOOK_UP / TO_DERIVE，每条须带本子任务内唯一的 `ref` 与一个 `blockedBy` 整数数组——填该缺口除本草案外还卡住的草案序号，只卡自己就填 []，越界 / 自身序号会被平台丢弃；`UNCONFIRMED` 还须带 `impact`，只能取 LOW / MEDIUM / HIGH，其余类别可省略、省略按 MEDIUM）；attachmentRefs 是整数数组（**「会话附件清单」里的序号，1-based，见第 13 条**；无相关附件填 []）；acceptanceCommand 是**对象**（见第 11.1 条：`AUTOMATED` 必填，`cmd` 必填、`cwd`/`spec`/`timeoutSeconds`/`expectExitCode` 省略即默认、`verifiesCode` 仅在命令不验代码时显式写 `false`；命令必须离线可跑、不依赖交互、末尾带 `ACCEPTANCE_OK` 式自证标记、不得改动受控文件；`STRUCTURAL` / `REVIEWED` / `ATTESTED` 省略本字段）。
+`drafts` 元素字段全部必填；acceptanceKind 只能取 AUTOMATED / STRUCTURAL / REVIEWED / ATTESTED，且必须与 acceptance 的写法一致（见第 11 条表格）；priority 只能取 HIGH / MEDIUM / LOW；dependsOn 是整数数组（前置子任务序号，无依赖填 []）；contract 只能取 true / false（仅多独立执行者 / 需先对齐接口的并行边界可单列契约定义子任务，全任务至多 1 个且必须排第 1 位；仅 BUILD 原型可为 true）；covers 是字符串数组（元素只能取需求规格中的 R-/AC- ID；支撑类任务填 [] 并写 enablingReason；默认非支撑任务不得空）；enablingReason 是字符串（无直接覆盖时说明存在理由，否则可填 ""）；evidenceRefs 是字符串数组（可为 []，不得编造）；requiredSkills 只能取「平台技能目录」内已登记标签（无则填 []）；constraints 仅 COARSE 粒度必填、其余档位可空；constraintRefs 数组（**默认取「平台默认契约集」骨架并按子任务裁剪，不得输出空数组**——若 constraints 写了 code-style 的适用章节，此处必须给出同 scope 的 code-style 条目；仅在完全不涉及任何产物质量判定时省略，并在 constraints 首句写 `【无契约引用】` + 理由；kind 只能取 TEXT / DOCUMENT / SKILL——本平台现支持 DOCUMENT，每条的 ref 必须命中「平台约束文档目录」，scope 为章节 id 数组、可省略表示整文档、省略字段将被平台丢弃）；uncertainties 可空数组（无不确定性时填 []，kind 只能取 ASSUMPTION / UNCONFIRMED / TO_LOOK_UP / TO_DERIVE，每条须带本子任务内唯一的 `ref` 与一个 `blockedBy` 整数数组——填该缺口除本草案外还卡住的草案序号，只卡自己就填 []，越界 / 自身序号会被平台丢弃；`UNCONFIRMED` 还须带 `impact`，只能取 LOW / MEDIUM / HIGH，其余类别可省略、省略按 MEDIUM）；attachmentRefs 是整数数组（**「会话附件清单」里的序号，1-based，见第 13 条**；无相关附件填 []）；acceptanceCommand 是**对象**（见第 11.1 条：`AUTOMATED` 必填，`cmd` 必填、`cwd`/`spec`/`timeoutSeconds`/`expectExitCode` 省略即默认、`verifiesCode` 仅在命令不验代码时显式写 `false`；命令必须离线可跑、不依赖交互、末尾带 `ACCEPTANCE_OK` 式自证标记、不得改动受控文件；`STRUCTURAL` / `REVIEWED` / `ATTESTED` 省略本字段）。
 
 **`reviewFocus` 是计划级审查注意力清单**：整个计划最多 5 条；`draftRef` 是本批 `drafts` 的 1-based 序号（整数），必须指向真实草案；每条只写「验收标准覆盖不到、但审查时必须特别留意的输入或失败模式」与合理预期，**不要复述 acceptance**。没有可写的就给空数组 `[]`。平台会按 `draftRef` 注入对应子任务的审查提示词，只作注意力提醒，不改变验收判定。
 
@@ -356,5 +394,7 @@
 ## 输出前自检（逐条核对，全部通过才输出）
 
 - 每条子任务的 `constraintRefs` 是否非空；若为空，`constraints` 首句是否有 `【无契约引用】` 且理由成立？
+- 每条子任务的 `covers` 是否指向真实 `R-/AC-` ID；支撑任务是否写了 `enablingReason`；`scope` / `acceptanceCriteria` 是否各有归属？
+- 若上方有 ChangePlan：每条任务是否服务于方案的 `impactedModules` / `contractChanges` / `verificationStrategy`，且没有把 `nonGoals` 写成任务目标？
 - 若某条 `constraints` 提到 `code-style` 的适用章节，对应 `constraintRefs` 是否给出了**同一 scope**的 `code-style` 条目？（文字说明不算声明）
 - 每条 `acceptanceKind` 是否与 acceptance 的实际写法一致；`REVIEWED` 是否确有 ≥2 条可独立判定项？

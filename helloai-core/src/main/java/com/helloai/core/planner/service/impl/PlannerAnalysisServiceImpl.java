@@ -21,6 +21,8 @@ import com.helloai.core.planner.service.PlanDraftRoundService;
 import com.helloai.core.planner.service.PlanDraftService;
 import com.helloai.core.planner.support.PlanDraftFindingsStore;
 import com.helloai.core.planner.support.PlanDraftViewMapper;
+import com.helloai.core.planner.support.PlanCheckContextProvider;
+import com.helloai.core.planner.policy.PlanCheckContext;
 import com.helloai.core.planner.service.PlannerAnalysisService;
 import com.helloai.core.planner.service.PlannerDecomposeAsyncService;
 import com.helloai.core.planner.service.RequirementConversationService;
@@ -142,6 +144,9 @@ public class PlannerAnalysisServiceImpl implements PlannerAnalysisService {
      * <p>放在 planner 侧而非 task 域：task(2) → planner(0) 是反向依赖，task 域不能反查会话。</p>
      */
     private final RequirementConversationService conversationService;
+
+    /** `RT-7`：确认前复核 / 人工自检从任务规划输入区重建 PlanCheck 上下文。 */
+    private final PlanCheckContextProvider planCheckContextProvider;
 
     // ══════════════════════════════════════════════════════════════
     //  拆解：Task → 暂存区草案（AWAITING_PLAN_CONFIRM）
@@ -343,7 +348,8 @@ public class PlannerAnalysisServiceImpl implements PlannerAnalysisService {
     private List<SubTaskView> recheckStaged(TaskView task, List<PlanDraftView> staged, List<SubTaskView> views) {
         Long taskId = task.id();
         Long plannerAgentId = extractPlannerAgentId(views);
-        DraftGateChecker.Result rule = planGateRunner.evaluate(views, task.taskArchetype());
+        PlanCheckContext checkContext = planCheckContextProvider.fromTask(task);
+        DraftGateChecker.Result rule = planGateRunner.evaluate(views, task.taskArchetype(), checkContext);
         if (rule.hasBlocking()) {
             planDraftFindingsStore.persist(taskId, staged, rule);
             planGateRunner.recordTimeline(taskId, plannerAgentId, "confirm", views, rule);
@@ -661,7 +667,8 @@ public class PlannerAnalysisServiceImpl implements PlannerAnalysisService {
             throw new BizException(400, "没有待自检的草案: taskId=" + taskId);
         }
         List<SubTaskView> views = PlanDraftViewMapper.toSubTaskViews(staged);
-        DraftGateChecker.Result rule = planGateRunner.evaluate(views, task.taskArchetype());
+        PlanCheckContext checkContext = planCheckContextProvider.fromTask(task);
+        DraftGateChecker.Result rule = planGateRunner.evaluate(views, task.taskArchetype(), checkContext);
         planDraftFindingsStore.persist(taskId, staged, rule);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("passed", !rule.hasBlocking());

@@ -273,6 +273,9 @@ helloai:
     lease:
       ttl-seconds: ${HELLOAI_WORKSPACE_LEASE_TTL_SECONDS:600}
       batch-limit: ${HELLOAI_WORKSPACE_LEASE_BATCH_LIMIT:200}
+    # RT-3 拆解前仓库同步：SYNCING 超过该分钟数可被重新认领（只回收卡死的认领，不是同步耗时上限）。
+    sync:
+      stale-minutes: ${HELLOAI_WORKSPACE_SYNC_STALE_MINUTES:10}
   # G-059：仓库修改意图分析（仅提示/预填，不产生可派发 git 任务）
   intent:
     # MODIFY_REPO 预填阈值（0~1）；低于阈值降级为 AMBIGUOUS 走追问

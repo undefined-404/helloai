@@ -42,11 +42,11 @@ public final class DecomposeOutputParser {
         if (raw == null || raw.isBlank()) {
             throw new IllegalArgumentException("Planner LLM 返回内容为空");
         }
-        String cleaned = stripFence(raw);
+        String cleaned = LlmJsonOutput.stripFence(raw);
         if (cleaned.isBlank()) {
             throw new IllegalArgumentException("Planner LLM 返回内容为空");
         }
-        char first = firstStructuralChar(cleaned);
+        char first = LlmJsonOutput.firstStructuralChar(cleaned);
         if (first == '[') {
             JsonNode array = mapper.readTree(cleaned);
             if (!array.isArray()) {
@@ -174,46 +174,6 @@ public final class DecomposeOutputParser {
             throws JsonProcessingException {
         return mapper.convertValue(array, new TypeReference<List<PlannerAnalysisService.PlanDraftItem>>() {
         });
-    }
-
-    /** 剥离 markdown 代码块围栏，并截取首个 JSON 结构（对象优先于数组）。 */
-    private static String stripFence(String raw) {
-        String cleaned = raw.trim();
-        if (cleaned.startsWith("```")) {
-            int firstNewline = cleaned.indexOf('\n');
-            if (firstNewline > 0) {
-                cleaned = cleaned.substring(firstNewline + 1);
-            }
-            int fenceEnd = cleaned.lastIndexOf("```");
-            if (fenceEnd >= 0) {
-                cleaned = cleaned.substring(0, fenceEnd);
-            }
-            cleaned = cleaned.trim();
-        }
-        int objStart = cleaned.indexOf('{');
-        int arrStart = cleaned.indexOf('[');
-        if (objStart >= 0 && (arrStart < 0 || objStart < arrStart)) {
-            int end = cleaned.lastIndexOf('}');
-            return end > objStart ? cleaned.substring(objStart, end + 1) : cleaned;
-        }
-        if (arrStart >= 0) {
-            int end = cleaned.lastIndexOf(']');
-            return end > arrStart ? cleaned.substring(arrStart, end + 1) : cleaned;
-        }
-        return cleaned;
-    }
-
-    private static char firstStructuralChar(String text) {
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (c == '{' || c == '[') {
-                return c;
-            }
-            if (!Character.isWhitespace(c)) {
-                return c;
-            }
-        }
-        return 0;
     }
 
     private static boolean isDigits(String text) {

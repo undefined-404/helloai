@@ -42,9 +42,11 @@ public final class DraftGateChecker {
      * `s5-3` = 新增语义门 {@link #G4_UNSATISFIABLE_CONTRACT}（判据实现在
      * {@code core.planner.policy.SemanticContractGate}，不在本类）；`s5-4` = 新增
      * {@link #G2_VAGUE_ACCEPTANCE}（空话验收，warn）；`s5-5` = 新增语义闸扫描覆盖
-     * {@link #G4_CONTRACT_SCAN_MISSING} 与自审提示 {@link #G4_SELF_REVIEW}（均 warn）。
+     * {@link #G4_CONTRACT_SCAN_MISSING} 与自审提示 {@link #G4_SELF_REVIEW}（均 warn）；
+     * `s5-6` = `RT-7` PlanCheck 覆盖 / 证据 / 未决项规则 + 第 4 版 `G5_*` 六条形态规则
+     * （均 warn，高影响未决项为 block；G1~G4 语义不变）。
      */
-    public static final String RULE_VERSION = "s5-5";
+    public static final String RULE_VERSION = "s5-6";
 
     /**
      * 阈值型规则持有 {@code block} 权的余量条件：**阈值 ≤ 存量分布最小值 / 本倍数**。
@@ -127,6 +129,34 @@ public final class DraftGateChecker {
      */
     public static final String G4_SELF_REVIEW = "G4_SELF_REVIEW";
 
+    /**
+     * 需求覆盖 / 未归属（`RT-7` PlanCheck）：首版均 warn，用于回放观察；规则由
+     * {@code PlanCheckEvaluator} 产出，仍落既有 `gateFindings`。
+     */
+    public static final String G3A_COVERAGE_GAP = "G3A_COVERAGE_GAP";
+    public static final String G3A_TASK_UNATTRIBUTED = "G3A_TASK_UNATTRIBUTED";
+    public static final String G3A_COVER_ID_UNKNOWN = "G3A_COVER_ID_UNKNOWN";
+
+    /** 边界 / 约束 / 证据（`RT-7` PlanCheck，均 warn）。 */
+    public static final String G6_OOS_LEAK = "G6_OOS_LEAK";
+    public static final String G6_ANTI_GOAL_UNCOVERED = "G6_ANTI_GOAL_UNCOVERED";
+    public static final String G6_DECISION_NOT_INHERITED = "G6_DECISION_NOT_INHERITED";
+    public static final String G6_EVIDENCE_REF_UNKNOWN = "G6_EVIDENCE_REF_UNKNOWN";
+    public static final String G6_EVIDENCE_MISSING = "G6_EVIDENCE_MISSING";
+
+    /** 未决项（`RT-7`）：无归属为 block（确定性不变量）；高影响且未被用户决策 / 假设接受为 block。 */
+    public static final String G6_UNK_UNOWNED = "G6_UNK_UNOWNED";
+    public static final String G6_UNK_HIGH_IMPACT = "G6_UNK_HIGH_IMPACT";
+    public static final String G6_UNK_UNRESOLVED = "G6_UNK_UNRESOLVED";
+
+    /** 第 4 版 `G5_*` 六条形态规则（首版全部 warn，只展示不拦确认）。 */
+    public static final String G5_PURE_DOC_DRAFT = "G5_PURE_DOC_DRAFT";
+    public static final String G5_OVER_SPLIT = "G5_OVER_SPLIT";
+    public static final String G5_CONTRACT_UNNECESSARY = "G5_CONTRACT_UNNECESSARY";
+    public static final String G5_STATIC_ACCEPTANCE = "G5_STATIC_ACCEPTANCE";
+    public static final String G5_DUPLICATE_UNCERTAINTY = "G5_DUPLICATE_UNCERTAINTY";
+    public static final String G5_INLINE_CONSTRAINT_COPY = "G5_INLINE_CONSTRAINT_COPY";
+
     public static final String GATE_STRUCTURE = "gate1_structure";
     public static final String GATE_QUALITY = "gate2_quality";
     /**
@@ -134,6 +164,10 @@ public final class DraftGateChecker {
      * 「结构性错误 / 写法问题 / 语义冲突」三类结论。
      */
     public static final String GATE_SEMANTIC = "gate3_semantic";
+    /** `RT-7` PlanCheck（覆盖 / 边界 / 证据 / 未决项）的 gate 标识。 */
+    public static final String GATE_PLAN_CHECK = "gate6_plan_check";
+    /** 第 4 版 G5_* 形态规则的 gate 标识。 */
+    public static final String GATE_SHAPE = "gate5_shape";
 
     public static final String SEVERITY_BLOCK = "block";
     public static final String SEVERITY_WARN = "warn";

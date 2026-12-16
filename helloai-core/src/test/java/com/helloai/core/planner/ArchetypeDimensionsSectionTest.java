@@ -109,11 +109,11 @@ class ArchetypeDimensionsSectionTest {
     // ══════════════════════════════════════════════════════════════
 
     @Test
-    @DisplayName("BUILD：「拆解原则」的通用条目逐字在位（SP-5 已替换首条，其余保持原句）")
+    @DisplayName("RT-6：BUILD 通用拆解原则在位（最小可独立交付 / 测试不单列）")
     void buildKeepsAllOriginalPrinciples() throws IOException {
         String rendered = ArchetypeDimensionsSection.select(loadTemplate(), TaskArchetype.BUILD);
         assertThat(rendered)
-                .contains("每个子任务必须是**最小可独立评审单元**：一名执行者能独立完成，且评审能单独驳回/放行它而不影响相邻项；环境准备 / 脚手架 / 配置 / 汇总说明折入真正需要它们的交付任务，不单独成项。")
+                .contains("每个子任务必须是**最小可独立交付、可独立评审单元**：一名执行者能独立交付并完成评审，且评审能单独驳回/放行它而不影响相邻项；setup / scaffold / 配置 / 文档 / 测试折入真正需要它们的交付任务，不单独成项（除这些本身就是独立交付物）。")
                 .contains("按建议执行顺序排列（前置依赖在前）：dependsOn 只能引用比当前序号更小的元素。")
                 .contains("依赖关系不得成环，也不得引用不存在的序号或自身。")
                 .contains("每条验收标准必须至少含一个可观察验证点（判定动作 + 预期结果），与 VERIFICATION 围栏形成拆解侧 / 审查侧闭环。")
@@ -124,23 +124,58 @@ class ArchetypeDimensionsSectionTest {
     }
 
     @Test
-    @DisplayName("BUILD：契约先行规则逐字保留且在 BUILD 块内（其余原型不强制契约子任务）")
+    @DisplayName("BUILD：契约单列仅限并行边界，且在 BUILD 块内（其余原型不强制契约子任务）")
     void buildKeepsContractFirstRule() throws IOException {
         String rendered = ArchetypeDimensionsSection.select(loadTemplate(), TaskArchetype.BUILD);
         assertThat(rendered)
-                .contains("**契约先行**：任务涉及多模块接口 / 多组件协作")
-                .contains("\"contract\": true")
-                .contains("普通单模块任务不需要契约子任务");
+                .contains("**契约单列例外**：只有多个独立执行者 / 仓库需要先对齐接口才能并行时")
+                .contains("同仓串行全栈不单列契约文档任务")
+                .contains("仅 BUILD 原型可为 true");
         String document = ArchetypeDimensionsSection.select(loadTemplate(), TaskArchetype.DOCUMENT);
-        assertThat(document).as("DOCUMENT 不再渲染契约先行正文").doesNotContain("**契约先行**：任务涉及多模块接口");
+        assertThat(document).as("DOCUMENT 不再渲染契约单列正文")
+                .doesNotContain("**契约单列例外**");
     }
 
     @Test
-    @DisplayName("数量规则：未钉死数量时渲染改造前原句（默认路径零变化）")
+    @DisplayName("数量规则：默认占位由服务端渲染，模板不写死数量下限")
     void subtaskCountRuleKeepsOriginalWording() throws IOException {
         assertThat(loadTemplate())
-                .as("通用原则里的数量条目由占位符承载，默认由服务端渲染为原句")
+                .as("通用原则里的数量条目由占位符承载，默认由服务端渲染")
                 .contains("- {{SUBTASK_COUNT_RULE}}");
+    }
+
+    @Test
+    @DisplayName("RT-6：BUILD 垂直切片 / 不按层拆 / 测试不单列 / 从 Plan 派生规则在位")
+    void buildCarriesVerticalSliceAndPlanDerivationRules() throws IOException {
+        String rendered = ArchetypeDimensionsSection.select(loadTemplate(), TaskArchetype.BUILD);
+        assertThat(rendered)
+                .contains("**拆分维度**：按**业务能力 / 用户旅程**切成可独立交付的垂直切片")
+                .contains("不按 controller / service / mapper / 页面等**技术层**拆")
+                .contains("**从 Plan 派生（有 ChangePlan 时）**")
+                .contains("Plan 未覆盖的内容不凭空新增")
+                .contains("**测试不单列**")
+                .contains("setup / scaffold / 配置 / 文档 / 测试折入真正需要它们的交付任务");
+    }
+
+    @Test
+    @DisplayName("RT-6：非 BUILD 原型继续使用既有维度，不被 BUILD 垂直切片规则覆盖")
+    void nonBuildArchetypesKeepOwnDimensions() throws IOException {
+        String template = loadTemplate();
+        assertThat(ArchetypeDimensionsSection.select(template, TaskArchetype.DOCUMENT))
+                .contains("**拆分维度**：**每个子任务对应一个「读者要回答的问题」**")
+                .doesNotContain("不按 controller / service / mapper / 页面");
+        assertThat(ArchetypeDimensionsSection.select(template, TaskArchetype.RESEARCH))
+                .contains("**拆分维度**：**问题分解树**")
+                .doesNotContain("不按 controller / service / mapper / 页面");
+        assertThat(ArchetypeDimensionsSection.select(template, TaskArchetype.DATA))
+                .contains("**拆分维度**：**数据流阶段**")
+                .doesNotContain("不按 controller / service / mapper / 页面");
+        assertThat(ArchetypeDimensionsSection.select(template, TaskArchetype.OPERATE))
+                .contains("**拆分维度**：**时间轴节点 + 依赖资源**")
+                .doesNotContain("不按 controller / service / mapper / 页面");
+        assertThat(ArchetypeDimensionsSection.select(template, TaskArchetype.DECIDE))
+                .contains("**拆分维度**：三段——选项生成 / 维度评估 / 推荐")
+                .doesNotContain("不按 controller / service / mapper / 页面");
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -159,7 +194,11 @@ class ArchetypeDimensionsSectionTest {
                 // 渲染点：PlannerDecomposeAsyncServiceImpl 主拆解与单条重写两处 .replace
                 "CONSTRAINT_DEFAULT_SET",
                 // `SP-4` 新增：平台级内联约束单源，主拆解与单条重写两处 .replace
-                "PLATFORM_INLINE_CONSTRAINTS");
+                "PLATFORM_INLINE_CONSTRAINTS",
+                // RT-4 新增：仓库证据包摘要（主拆解 .replace）
+                "EVIDENCE_PACK",
+                // RT-5 新增：ChangePlan 方案层（主拆解 .replace；RAW / 存量渲染显式占位）
+                "CHANGE_PLAN");
         Set<String> found = new LinkedHashSet<>();
         Matcher matcher = PLACEHOLDER.matcher(loadTemplate());
         while (matcher.find()) {

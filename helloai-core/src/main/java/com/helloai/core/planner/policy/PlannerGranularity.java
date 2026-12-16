@@ -10,7 +10,7 @@ package com.helloai.core.planner.policy;
 public enum PlannerGranularity {
     /** 细：有序步骤 + 每步指定 Skill + 输入/输出契约 + DoD。 */
     FINE,
-    /** 中（≈现状）：四要素 + 依赖 + 契约先行评估。 */
+    /** 中（≈现状）：四要素 + 依赖 + 契约单列评估。 */
     STANDARD,
     /** 粗：目标 + constraints + 验收 + DoD（止损回退 + 幂等）。 */
     COARSE

@@ -14,6 +14,10 @@ import com.helloai.common.constant.TaskStatus;
 import com.helloai.core.planner.entity.PlanDraft;
 import com.helloai.core.planner.mapper.PlanDraftMapper;
 import com.helloai.core.planner.policy.SemanticContractGate;
+import com.helloai.core.planner.policy.ChangePlan;
+import com.helloai.core.planner.policy.PlanCheckContext;
+import com.helloai.core.planner.policy.RequirementPackageParser;
+import com.helloai.core.planner.policy.RequirementSpec;
 import com.helloai.core.planner.service.PlanAttemptService;
 import com.helloai.core.planner.service.PlanDraftRoundService;
 import com.helloai.core.planner.service.PlannerAnalysisService;
@@ -139,6 +143,9 @@ class PlannerAnalysisServiceTest {
     @Mock
     private com.helloai.core.agent.runtime.git.GitRemoteBranchPreparer gitRemoteBranchPreparer;
 
+    @Mock
+    private com.helloai.core.planner.support.PlanCheckContextProvider planCheckContextProvider;
+
     /** 用真实实例（而非 Mock）：payload 形状与「写/清同源」正是被测语义。 */
     private PlanGateRunner planGateRunner;
 
@@ -193,7 +200,7 @@ class PlannerAnalysisServiceTest {
                 taskWorkspaceQueueService,
                 // GT-7：确认计划后落「待建远端分支」意图（桩，不测建分支本体）
                 // 注意位置：GitRemoteBranchPreparer 在 RequirementConversationService 之前
-                gitRemoteBranchPreparer, conversationService);
+                gitRemoteBranchPreparer, conversationService, planCheckContextProvider);
 
         lenient().when(subTaskService.countByTaskIdExcludingStatus(anyLong(), any())).thenReturn(0L);
         lenient().when(subTaskService.countByTaskIdAndStatus(anyLong(), any())).thenReturn(0L);
@@ -610,6 +617,33 @@ class PlannerAnalysisServiceTest {
                 eq(AgentRole.PLANNER), isNull(), anyMap());
         // 结论落到暂存区整批（含未命中草案的清零 payload）
         verify(planDraftFindingsStore).persist(eq(TASK_ID), anyList(), any());
+    }
+
+    @Test
+    @DisplayName("RT-7：高影响未决项无用户决策 / 假设接受 → 确认前 PlanCheck 阻断")
+    void shouldBlockConfirmWhenHighImpactUnknownIsUnresolved() {
+        TaskView task = awaitingConfirmTask();
+        when(taskService.getView(TASK_ID)).thenReturn(task);
+        List<SubTaskView> drafts = List.of(draft(1L));
+        when(planDraftService.listByTask(TASK_ID)).thenReturn(stagedFrom(drafts));
+        RequirementSpec spec = RequirementSpec.fromPackage(
+                RequirementPackageParser.parse(Map.of("goal", "导出订单",
+                        "openQuestions", List.of("导出字段范围"))), task.title(), task.description());
+        ChangePlan plan = new ChangePlan("导出订单", List.of(), "导出接口", List.of(), List.of(),
+                List.of(), "运行导出测试",
+                List.of(new ChangePlan.OpenDecision("导出字段范围", "HIGH", "UNK-001")));
+        when(planCheckContextProvider.fromTask(task))
+                .thenReturn(new PlanCheckContext(task, spec, plan, null));
+
+        assertThatThrownBy(() -> plannerAnalysisService.confirmPlan(TASK_ID))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("G6_UNK_HIGH_IMPACT");
+
+        verify(subTaskService, never()).materializeFromStaging(anyLong(), anyList(), anyMap(), any());
+        verify(planDraftFindingsStore).persist(eq(TASK_ID), anyList(), any());
+        verify(taskTimelineService).recordEventInNewTx(
+                eq(TASK_ID), isNull(), eq("task_plan_gate_blocked"),
+                eq(AgentRole.PLANNER), isNull(), anyMap());
     }
 
     @Test

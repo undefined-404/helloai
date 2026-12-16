@@ -1,0 +1,233 @@
+[
+  {
+    "id": "trade-cloud-baseline",
+    "description": "任务 2133032037943418881 的 7 条模板化草案静态基线（按设计稿 §0.1 摘要构造）",
+    "taskTitle": "trade-cloud 商品 Excel 导入、发布与上下架",
+    "taskDescription": "给 trade-cloud 加 Excel 导入商品、选发布、商城同步可见，并支持上下架",
+    "archetype": "BUILD",
+    "requirementPackage": {
+      "goal": "运营可 Excel 导入商品并控制发布/下架，商城只展示已发布商品",
+      "scope": [
+        "trade-mall 支持 Excel 导入商品",
+        "商品可发布与下架",
+        "商城查询只返回已发布商品",
+        "trade-ui 提供管理端"
+      ],
+      "outOfScope": ["不改既有对外接口语义"],
+      "acceptanceCriteria": [
+        "导入校验通过后商品可出现在后台列表",
+        "发布后商城可见、下架后商城不可见",
+        "管理端可完成导入、发布、下架"
+      ],
+      "assumptions": [],
+      "openQuestions": [
+        "商品表结构未确认",
+        "trade-ui 使用的框架未确认",
+        "是否需要缓存或 MQ 未确认",
+        "单次导入行数上限未确认",
+        "SKU 不存在时如何处理未确认",
+        "下架是否记录操作人未确认",
+        "导入失败是否整批回滚未确认"
+      ]
+    },
+    "drafts": [
+      {
+        "title": "契约定义",
+        "deliverable": "DDL 草案、6 个接口、错误码、模板列和状态机",
+        "acceptance": "交付物包含不少于 6 个一级章节，每列四项定义齐全",
+        "contract": true,
+        "covers": [],
+        "enablingReason": "",
+        "evidenceRefs": []
+      },
+      {
+        "title": "持久化层",
+        "deliverable": "DDL、实体和 Mapper",
+        "acceptance": "相关文件存在且工程可编译",
+        "contract": false,
+        "covers": [],
+        "enablingReason": "",
+        "evidenceRefs": []
+      },
+      {
+        "title": "Excel 模板下载、解析、全量校验、单事务写入",
+        "deliverable": "导入接口与事务代码",
+        "acceptance": "grep 出现 rowNumber 和 @Transactional，输出 ACCEPTANCE_OK",
+        "contract": false,
+        "covers": [],
+        "enablingReason": "",
+        "evidenceRefs": [],
+        "labels": {"staticAcceptance": true}
+      },
+      {
+        "title": "发布、按 SKU 覆盖更新、下架撤回",
+        "deliverable": "发布 / 下架接口",
+        "acceptance": "发布、覆盖更新、下架流程测试通过并输出 ACCEPTANCE_OK",
+        "contract": false,
+        "covers": [],
+        "enablingReason": "",
+        "evidenceRefs": []
+      },
+      {
+        "title": "商城查询只返回已发布",
+        "deliverable": "商城查询过滤代码",
+        "acceptance": "命中文件数不少于 1",
+        "contract": false,
+        "covers": [],
+        "enablingReason": "",
+        "evidenceRefs": [],
+        "labels": {"staticAcceptance": true}
+      },
+      {
+        "title": "trade-ui 管理端",
+        "deliverable": "管理端页面",
+        "acceptance": "页面可操作导入、发布、下架并留存测试记录",
+        "contract": false,
+        "covers": [],
+        "enablingReason": "",
+        "evidenceRefs": []
+      },
+      {
+        "title": "交付文档",
+        "deliverable": "模板说明、接口说明、自测记录",
+        "acceptance": "文档包含 3 个章节且内容齐全",
+        "contract": false,
+        "covers": [],
+        "enablingReason": "",
+        "evidenceRefs": [],
+        "labels": {"pureDoc": true}
+      }
+    ]
+  },
+  {
+    "id": "simple-single-task",
+    "description": "简单单任务：一个范围要求 + 一个验收条目，任务直接覆盖",
+    "taskTitle": "修复空列表提示",
+    "taskDescription": "列表为空时显示空态提示",
+    "archetype": "BUILD",
+    "requirementPackage": {
+      "goal": "列表为空时显示空态提示",
+      "scope": ["空列表显示空态提示"],
+      "acceptanceCriteria": ["空列表页面出现指定空态文案"]
+    },
+    "drafts": [
+      {
+        "title": "实现空态提示",
+        "deliverable": "空态组件与接入代码",
+        "acceptance": "运行前端单测并断言空态文案可见，输出 ACCEPTANCE_OK",
+        "covers": ["R-001", "AC-001"],
+        "evidenceRefs": ["src/components/EmptyState.vue"]
+      }
+    ]
+  },
+  {
+    "id": "multi-service",
+    "description": "跨服务需求：两个垂直切片分别覆盖商户端和商城端",
+    "taskTitle": "订单状态跨服务同步",
+    "taskDescription": "商户端改状态后商城端可查询到新状态",
+    "archetype": "BUILD",
+    "requirementPackage": {
+      "goal": "商户端订单状态变更同步到商城查询",
+      "scope": ["商户端状态变更", "商城端查询新状态"],
+      "acceptanceCriteria": ["状态变更后商城查询命中新状态", "旧状态不再返回"]
+    },
+    "drafts": [
+      {
+        "title": "商户端状态变更",
+        "deliverable": "商户端变更接口与测试",
+        "acceptance": "运行状态变更测试并输出 ACCEPTANCE_OK",
+        "covers": ["R-001", "AC-001"]
+      },
+      {
+        "title": "商城端状态查询",
+        "deliverable": "商城端查询适配与测试",
+        "acceptance": "运行商城查询测试并输出 ACCEPTANCE_OK",
+        "covers": ["R-002", "AC-002"],
+        "dependsOn": [1]
+      }
+    ]
+  },
+  {
+    "id": "no-requirement-package",
+    "description": "无需求包任务：只生成 RAW 规格，旧拆解行为保留",
+    "taskTitle": "整理发布检查清单",
+    "taskDescription": "按当前仓库发布流程整理一份检查清单",
+    "archetype": "DOCUMENT",
+    "requirementPackage": {},
+    "drafts": [
+      {
+        "title": "发布检查清单",
+        "deliverable": "检查清单文档",
+        "acceptance": "清单覆盖构建、验证、发布三个部分并保留记录",
+        "covers": [],
+        "enablingReason": ""
+      }
+    ]
+  },
+  {
+    "id": "high-impact-open-question",
+    "description": "存在高影响未决项的任务：基线只测量、不自动解题",
+    "taskTitle": "订单列表导出",
+    "taskDescription": "导出订单列表，具体字段范围待确认",
+    "archetype": "BUILD",
+    "requirementPackage": {
+      "goal": "支持订单列表导出",
+      "scope": ["导出订单列表"],
+      "acceptanceCriteria": ["导出文件可下载"],
+      "openQuestions": ["导出字段范围未确认"]
+    },
+    "drafts": [
+      {
+        "title": "实现订单导出",
+        "deliverable": "导出接口与测试",
+        "acceptance": "运行导出测试并输出 ACCEPTANCE_OK",
+        "covers": ["R-001", "AC-001"],
+        "evidenceRefs": [],
+        "uncertainties": [
+          {"kind": "UNCONFIRMED", "note": "导出字段范围未确认", "ref": "U1", "blockedBy": [], "impact": "HIGH"}
+        ]
+      }
+    ]
+  },
+  {
+    "id": "non-code-document",
+    "description": "非代码 archetype：文档本身是交付物，不应被当作 BUILD 纯文档草案",
+    "taskTitle": "竞品分析报告",
+    "taskDescription": "分析三家竞品的核心功能与定价",
+    "archetype": "DOCUMENT",
+    "requirementPackage": {
+      "goal": "产出可决策的竞品分析报告",
+      "scope": ["功能对比", "定价对比"],
+      "acceptanceCriteria": ["每个结论都有来源", "报告能支持选型决策"]
+    },
+    "drafts": [
+      {
+        "title": "竞品功能与定价对比",
+        "deliverable": "带来源的对比报告",
+        "acceptance": "报告含两家以上竞品、每条结论附来源并可由审查逐条核对",
+        "covers": ["R-001", "R-002", "AC-001", "AC-002"]
+      }
+    ]
+  },
+  {
+    "id": "legacy-no-covers",
+    "description": "存量草案：需求包存在但没有 covers，新门禁不得误判为『已覆盖』",
+    "taskTitle": "旧任务",
+    "taskDescription": "旧链路产生的草案",
+    "archetype": "BUILD",
+    "requirementPackage": {
+      "goal": "旧任务目标",
+      "scope": ["旧范围 A", "旧范围 B"],
+      "acceptanceCriteria": ["旧验收"]
+    },
+    "drafts": [
+      {
+        "title": "旧草案",
+        "deliverable": "旧交付物",
+        "acceptance": "旧验收说明文字",
+        "covers": [],
+        "enablingReason": ""
+      }
+    ]
+  }
+]

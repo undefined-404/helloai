@@ -1,0 +1,9 @@
+spring:
+  application:
+    name: trade-mall
+  datasource:
+    password: ${DB_PASSWORD}
+server:
+  port: 8080
+security:
+  token: ${API_TOKEN}

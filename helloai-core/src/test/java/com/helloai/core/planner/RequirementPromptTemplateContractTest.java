@@ -73,7 +73,54 @@ class RequirementPromptTemplateContractTest {
                 // P1-1 任务级验收覆盖（封闭集合全覆盖 + 子任务回溯标注）
                 .contains("acceptanceCriteria")
                 .contains("任务级验收覆盖")
-                .contains("封闭集合全覆盖");
+                .contains("封闭集合全覆盖")
+                // RT-2：需求规格稳定 ID → 任务 covers / enablingReason / evidenceRefs
+                .contains("covers")
+                .contains("enablingReason")
+                .contains("evidenceRefs")
+                .contains("[R-xxx]")
+                .contains("[AC-xxx]")
+                // RT-4：仓库证据包占位与只读勘查边界
+                .contains("{{EVIDENCE_PACK}}")
+                .contains("## 仓库证据包（只读勘查）")
+                .contains("status=PARTIAL")
+                // RT-5：方案层占位与消费约束
+                .contains("{{CHANGE_PLAN}}")
+                .contains("## 方案层（ChangePlan）")
+                // RT-6：Plan 派生、垂直切片、契约收窄、测试不单列
+                .contains("**从 Plan 派生（有 ChangePlan 时）**")
+                .contains("垂直切片")
+                .contains("**契约单列例外**")
+                .contains("同仓串行全栈不单列契约文档任务")
+                .contains("**测试不单列**");
+    }
+
+    @Test
+    @DisplayName("planner-plan.md：RequirementSpec / EvidencePack 输入 + 方案字段 + 证据与未知标记 + 候选方案边界")
+    void planTemplateCarriesChangePlanContract() throws IOException {
+        String template = loadTemplate("planner-plan.md");
+        assertThat(template)
+                .contains("{{TASK_TITLE}}")
+                .contains("{{TASK_DESCRIPTION}}")
+                .contains("{{TASK_ARCHETYPE}}")
+                .contains("{{REQUIREMENT_PACKAGE}}")
+                .contains("{{EVIDENCE_PACK}}")
+                .contains("{{TASK_CONTEXT_SNAPSHOT}}")
+                .contains("{{EXECUTION_ENV}}")
+                .contains("\"goal\"")
+                .contains("\"nonGoals\"")
+                .contains("\"approach\"")
+                .contains("\"impactedModules\"")
+                .contains("\"contractChanges\"")
+                .contains("\"risks\"")
+                .contains("\"verificationStrategy\"")
+                .contains("\"openDecisions\"")
+                .contains("\"evidenceRef\"")
+                .contains("未知 / 待查")
+                .contains("不得修改需求终稿")
+                .contains("selectedApproach")
+                .contains("UNK-xxx")
+                .contains("不要为了凑字段编造");
     }
 
     @Test

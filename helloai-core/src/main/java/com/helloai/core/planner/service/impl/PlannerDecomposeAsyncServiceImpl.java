@@ -21,6 +21,10 @@ import com.helloai.core.agent.domain.AgentResult;
 import com.helloai.core.agent.domain.AgentTask;
 import com.helloai.core.agent.port.AgentProfileSnapshot;
 import com.helloai.core.agent.runtime.git.RepoDeclaration;
+import com.helloai.core.agent.runtime.recon.EvidencePack;
+import com.helloai.core.agent.runtime.recon.EvidencePackRenderer;
+import com.helloai.core.agent.runtime.recon.RepoReconService;
+import com.helloai.core.agent.runtime.workspace.WorkspaceSyncService;
 import com.helloai.core.agent.service.AgentService;
 import com.helloai.core.agent.service.PlatformAgentExecutionService;
 import com.helloai.core.agent.skill.AgentSkillSpecService;
@@ -39,12 +43,19 @@ import com.helloai.core.planner.support.DraftCode;
 import com.helloai.core.planner.support.DecomposeLeaseRenewer;
 import com.helloai.core.planner.support.PlanNodeId;
 import com.helloai.core.planner.policy.AcceptanceSatisfiabilityChecker;
+import com.helloai.core.planner.policy.ChangePlan;
+import com.helloai.core.planner.policy.ChangePlanRenderer;
 import com.helloai.core.planner.policy.DecomposeOutputParser;
 import com.helloai.core.planner.policy.PlannerGranularity;
 import com.helloai.core.planner.policy.PlannerGranularityResolver;
 import com.helloai.core.planner.policy.RequirementPackage;
 import com.helloai.core.planner.policy.PlatformInlineConstraints;
+import com.helloai.core.planner.policy.PlatformInlineConstraintSanitizer;
+import com.helloai.core.planner.policy.PlanCheckContext;
 import com.helloai.core.planner.policy.RequirementPackageParser;
+import com.helloai.core.planner.policy.RequirementSpec;
+import com.helloai.core.planner.policy.RequirementSpecRenderer;
+import com.helloai.core.planner.policy.PlanSnapshot;
 import com.helloai.core.planner.policy.TaskContextKeys;
 import com.helloai.core.planner.service.PlannerAnalysisService.PlanDraftItem;
 import com.helloai.core.planner.service.PlanAttemptService;
@@ -55,6 +66,7 @@ import com.helloai.core.planner.support.ContractSlotNormalizer;
 import com.helloai.core.planner.support.PlanDraftFindingsStore;
 import com.helloai.core.planner.support.PlanDraftViewMapper;
 import com.helloai.core.planner.support.PlanGateRunner;
+import com.helloai.core.planner.support.PlannerChangePlanGenerator;
 import com.helloai.core.planner.support.StalePlanAttemptException;
 import com.helloai.core.task.port.ConstraintRefDraft;
 import com.helloai.core.task.port.SubTaskDraft;
@@ -114,7 +126,7 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncService {
 
-    /** 单次拆解允许落库的草案数量上限（与 Prompt 模板的 3~10 约定对齐，服务端只做硬上限）。 */
+    /** 单次拆解允许落库的草案数量上限（服务端硬上限；Prompt 不设数量下限，简单需求允许 1 条）。 */
     private static final int MAX_DRAFT_COUNT = 10;
 
     /** G-010 §5 防御：技能目录注入 Prompt 的条数上限（超限截断至前 N 项并提示，防提示词膨胀）。 */
@@ -165,6 +177,14 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
     private static final String ENV_UNDECLARED_MARKER =
             "- （未声明执行环境：代码仓库 / 运行时 / 数据源均未提供）";
 
+    /** `RT-4`：非 GIT 新链 / 无仓库任务的证据占位；不伪造仓库事实。 */
+    private static final String EVIDENCE_UNDECLARED_MARKER =
+            "- （本任务无仓库证据包：未提供 repoUrl，或不属于带终稿需求包的 GIT 新链；按需求包与上下文拆解）";
+
+    /** `RT-5`：无终稿需求包 / 存量任务不进入 Plan 链；Prompt 用显式占位保持旧行为可判定。 */
+    private static final String PLAN_UNDECLARED_MARKER =
+            "- （本任务未启用方案层：无终稿需求包 / 存量任务，按需求包与任务描述直接拆解）";
+
     private static final Set<String> VALID_PRIORITIES = Set.of("HIGH", "MEDIUM", "LOW");
 
     private final TaskService taskService;
@@ -213,6 +233,15 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
 
     /** 约束文档目录（`G-037`）：{{CONSTRAINT_DOC_CATALOG}} 的目录摘要来源（白名单 manifest）。 */
     private final com.helloai.core.shared.constraint.ConstraintDocCatalog constraintDocCatalog;
+
+    /** `RT-3`：带 repoUrl 的终稿需求任务在拆解前先同步项目工作区 base。 */
+    private final WorkspaceSyncService workspaceSyncService;
+
+    /** `RT-4`：GIT 新链在拆解前取仓库证据包（按 workspace + baseSha 缓存）。 */
+    private final RepoReconService repoReconService;
+
+    /** `RT-5`：终稿需求任务在 TaskGraph 前生成方案层（Plan / ChangePlan）。 */
+    private final PlannerChangePlanGenerator plannerChangePlanGenerator;
 
     /**
      * 拆解落库段的显式事务边界。
@@ -799,7 +828,21 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
      */
     private void doDecompose(TaskView task, String attemptId, PlanAttempt attempt) {
         Long taskId = task.id();
+        RequirementSpec requirementSpec = requirementSpecOf(task);
+        // `RT-3`：GIT 新链先同步工作区；同步未就绪时不进入 Planner LLM（失败走既有 doDecompose 回退）。
+        WorkspaceSyncService.Result synced = ensureWorkspaceReadyForDecompose(task, requirementSpec);
+        EvidencePack evidencePack = ensureEvidencePackForDecompose(synced);
+        String evidenceSummary = evidencePack == null
+                ? EVIDENCE_UNDECLARED_MARKER : EvidencePackRenderer.render(evidencePack);
         PlannerAgentRef planner = plannerAgentPicker.pickForTask(taskId);
+        // `RT-5`：首版只对带终稿需求包的 FINAL 新链启用方案层；RAW / 存量任务不启动 Plan LLM。
+        ChangePlan changePlan = null;
+        int planVersion = 1;
+        if (requirementSpec.source() == RequirementSpec.Source.FINAL) {
+            planVersion = nextPlanVersion(task);
+            changePlan = generateChangePlan(task, planner, requirementSpec, evidenceSummary,
+                    evidencePack, planVersion, attemptId, attempt);
+        }
         // G-010：粒度判定提前到主流程，renderPrompt 渲染与 buildDrafts 的 COARSE 校验共用一次判定
         PlannerGranularityResolver.GranularityDecision decision = granularityDecision(task);
         // `G-042`：附件清单与 prompt 必须同一次产出。清单写进 prompt 后 Planner 要跑十几分钟，
@@ -811,7 +854,8 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
         // 不再只看 agentPolicy——工作台转出的任务 agentPolicy 常为空。
         boolean externalOnly = externalExecutorOnly(task)
                 || RepoDeclaration.fromContext(task.context()).hasRepoUrl();
-        RenderedDecomposePrompt renderedPrompt = renderPrompt(task, decision);
+        RenderedDecomposePrompt renderedPrompt = renderPrompt(task, decision, requirementSpec,
+                evidenceSummary, changePlan);
         String prompt = externalOnly ? renderedPrompt.prompt() + EXTERNAL_EXECUTOR_CONTRACT
                 : renderedPrompt.prompt();
 
@@ -849,23 +893,30 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
         // GT-8：规划器常把内部执行者引到 `/workspace/repo`（平台仓）——执行者照做会污染平台仓，
         // 合并时被「工作区脏」拒绝。这里把正向写入指令改写到执行者实际工作目录。
         items = sanitizePlatformRepoPath(task, items, externalOnly);
+        // `RT-7`：平台级内联约束是平台统一注入的，不得复制进任务特有 constraints。
+        items = sanitizeInlineConstraints(taskId, items);
         final List<PlanDraftItem> effectiveItems = items;
+        PlanCheckContext planCheckContext = new PlanCheckContext(task, requirementSpec, changePlan, evidencePack);
         // `B4`：根层 code 的序号从「任务内已用过的最大根段序号 + 1」起，跨轮不重置。
         // 每轮从 0001 重起会与上一轮（reject/废除后可能仍软删在库）的行同号——
         // 撞 `uk_plan_draft_code`，且冲突会被上层误判成幂等命中。
         int rootSeqStart = planDraftMapper.findMaxRootSeq(taskId) + 1;
         List<SubTaskDraft> drafts = buildDrafts(task, items, planner, decision, attemptId, rootSeqStart,
-                renderedPrompt.attachmentListing());
+                renderedPrompt.attachmentListing(), requirementSpec);
 
         // ══ 事务边界：从这里到状态推进，要么全成功要么全回滚 ══
         PersistOutcome outcome = txTemplate().execute(
                 status -> persistPlan(taskId, attemptId, effectiveItems, drafts, planner, task.createTime(),
-                        attempt, task.taskArchetype()));
+                        attempt, task.taskArchetype(), planCheckContext));
         if (outcome == null) {
             throw new BizException("拆解落库事务未返回结果（不应发生）: taskId=" + taskId);
         }
         // `SP-3`：审查焦点是注意力清单，落库失败不得反过来报废已成功的拆解。
         persistReviewFocus(taskId, planner, parsed.reviewFocus(), allItems, effectiveItems, drafts);
+        // `RT-2`：需求规格快照随拆解成功落上下文；失败只降级留痕，不反噬已成功的拆解。
+        persistRequirementSpec(taskId, requirementSpec);
+        // `RT-5`：Plan 快照随拆解成功落规划输入区；失败时不写，避免留下半份 Plan。
+        persistChangePlan(taskId, requirementSpec, changePlan, evidencePack, planVersion);
 
         // 以下是**审计与日志**：不参与事务。timeline 走 REQUIRES_NEW，放在事务内会额外占用一条
         // 连接（长事务 + 独立事务嵌套是连接池的常见打满方式）。
@@ -914,7 +965,7 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
     private PersistOutcome persistPlan(Long taskId, String attemptId, List<PlanDraftItem> items,
                                        List<SubTaskDraft> drafts, PlannerAgentRef planner,
                                        OffsetDateTime taskCreateTime, PlanAttempt attempt,
-                                       TaskArchetype archetype) {
+                                       TaskArchetype archetype, PlanCheckContext planCheckContext) {
         // `G-053` L2：事务内**第一条语句**先拿写权。必须在任何写入之前——授权晚于写入，
         // 就等于「先写再问允不允许」，回滚只是把问题变成空白事务。
         authorizeWrite(attemptId, attempt);
@@ -935,7 +986,7 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
         staged = planDraftService.listByTask(taskId);
         List<SubTaskView> views = PlanDraftViewMapper.toSubTaskViews(staged);
         DraftGateChecker.Result gate = planGateRunner.merge(
-                planGateRunner.evaluate(views, archetype), depAnomalies);
+                planGateRunner.evaluate(views, archetype, planCheckContext), depAnomalies);
         planDraftFindingsStore.persist(taskId, staged, gate);
         // 行锁自 {@link #authorizeWrite} 起一直持有到本事务提交 ⇒ 期间 reclaim 无法改号，
         // 所以这里的状态推进不必再带代次：P1（换 attemptId）由 casStatusForAttempt 挡住，
@@ -1097,7 +1148,10 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
      * `G-042`：<b>返回 prompt 与附件清单一对</b>——清单是 prompt 里那段「附件 1/2/3」的
      * 实体对照表，调用方拿它把 LLM 回的序号解析成附件 ID。 */
     private RenderedDecomposePrompt renderPrompt(TaskView task,
-                                                 PlannerGranularityResolver.GranularityDecision decision) {
+                                                 PlannerGranularityResolver.GranularityDecision decision,
+                                                 RequirementSpec requirementSpec,
+                                                 String evidenceSummary,
+                                                 ChangePlan changePlan) {
         ClassPathResource resource = new ClassPathResource(PROMPT_TEMPLATE_PATH);
         if (!resource.exists()) {
             throw new BizException("未找到拆解 Prompt 模板: " + PROMPT_TEMPLATE_PATH);
@@ -1127,7 +1181,11 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
                 .replace("{{EXECUTOR_PROFILE}}", decision.profile())
                 .replace("{{TASK_DIFFICULTY}}", TaskAgentPolicy.difficulty(task.agentPolicy()).name())
                 .replace("{{GRANULARITY}}", decision.granularity().name())
-                .replace("{{REQUIREMENT_PACKAGE}}", renderRequirementPackage(task))
+                .replace("{{REQUIREMENT_PACKAGE}}", renderRequirementPackage(requirementSpec))
+                .replace("{{EVIDENCE_PACK}}", evidenceSummary != null
+                        ? evidenceSummary : EVIDENCE_UNDECLARED_MARKER)
+                .replace("{{CHANGE_PLAN}}", changePlan == null
+                        ? PLAN_UNDECLARED_MARKER : ChangePlanRenderer.render(changePlan))
                 .replace("{{TASK_CONTEXT_SNAPSHOT}}", renderSnapshotSafely(task, listing))
                 .replace("{{EXECUTION_ENV}}", renderExecutionEnv(task))
                 .replace("{{SUBTASK_COUNT_RULE}}", renderSubtaskCountRule(task));
@@ -1149,8 +1207,137 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
     /** G-011：需求包段渲染——task.context.requirementPackage 经防御式解析后五字段逐项列表；
      * 无需求包（非澄清链路任务）→ 渲染占位文案，行为等于现状。 */
     private String renderRequirementPackage(TaskView task) {
-        return RequirementPackageParser.render(
-                RequirementPackageParser.fromContext(task.context()));
+        return renderRequirementPackage(requirementSpecOf(task));
+    }
+
+    /** `RT-2`：FINAL 需求规格带稳定 ID 渲染；RAW / 空包回落既有占位文案。 */
+    private String renderRequirementPackage(RequirementSpec requirementSpec) {
+        return RequirementSpecRenderer.render(requirementSpec);
+    }
+
+    /** `RT-2`：需求包 → 带稳定 ID 的规划输入快照；不调用 LLM、不改写终稿。 */
+    private RequirementSpec requirementSpecOf(TaskView task) {
+        return RequirementSpec.fromPackage(
+                RequirementPackageParser.fromContext(task.context()),
+                task.title(),
+                task.description());
+    }
+
+    /**
+     * `RT-3`：只有带终稿需求包的 GIT 新链在拆解前同步工作区。
+     *
+     * <p>无需求包（RAW / 存量）不进入本守卫，保持既有拆解行为；带 repoUrl 但同步失败则
+     * 直接抛错，由 `executeDecompose` 的既有失败路径回退 PENDING，且不调用 Planner LLM。</p>
+     */
+    private WorkspaceSyncService.Result ensureWorkspaceReadyForDecompose(TaskView task,
+                                                                         RequirementSpec requirementSpec) {
+        if (requirementSpec == null || requirementSpec.source() != RequirementSpec.Source.FINAL) {
+            return null;
+        }
+        RepoDeclaration decl = RepoDeclaration.fromContext(task.context());
+        if (!decl.hasRepoUrl()) {
+            return null;
+        }
+        WorkspaceSyncService.Result synced = workspaceSyncService.ensureSynced(
+                task.id(), decl, conversationIdOf(task), workspaceAutoOf(task));
+        if (!synced.ok()) {
+            throw new BizException("拆解前工作区同步失败[" + synced.errorCode() + "]: "
+                    + synced.message());
+        }
+        return synced;
+    }
+
+    /**
+     * `RT-4`：GIT 新链同步成功后取 base commit 的证据包。勘查失败直接 fail-close，
+     * 不让 Planner 在没有仓库事实时臆造表结构 / 接口；`PARTIAL` 包仍可进入 prompt，
+     * 但摘要会明确缺失项。
+     */
+    private EvidencePack ensureEvidencePackForDecompose(WorkspaceSyncService.Result synced) {
+        if (synced == null) {
+            return null;
+        }
+        try {
+            return repoReconService.ensureRecon(synced.workspaceId(), synced.headSha());
+        } catch (RuntimeException e) {
+            throw new BizException("拆解前仓库勘查失败: " + e.getMessage());
+        }
+    }
+
+    /**
+     * `RT-5`：FINAL 新链先生成 Plan，再进入 TaskGraph 生成。Plan LLM 失败 / 解析失败直接抛出，
+     * 由既有 executeDecompose 失败路径回退 PENDING，不落半份 Plan / TaskGraph。
+     */
+    private ChangePlan generateChangePlan(TaskView task, PlannerAgentRef planner,
+                                          RequirementSpec requirementSpec, String evidenceSummary,
+                                          EvidencePack evidencePack, int planVersion,
+                                          String attemptId, PlanAttempt attempt) {
+        ChangePlan plan;
+        // 方案生成也是模型调用，与后续 TaskGraph 调用一样在调用期间续租。
+        try (DecomposeLeaseRenewer.Handle ignored =
+                     decomposeLeaseRenewer.start(task.id(), attemptId, attempt)) {
+            plan = plannerChangePlanGenerator.generate(task, requirementSpec, evidenceSummary,
+                    renderSnapshotSafely(task), renderExecutionEnv(task), planner);
+        }
+        recordChangePlanGenerated(task.id(), planner, requirementSpec, plan, planVersion, evidencePack);
+        return plan;
+    }
+
+    /** Plan 快照版本：同一任务再次生成时递增；没有旧快照时从 1 起。 */
+    private static int nextPlanVersion(TaskView task) {
+        if (task == null || task.context() == null) {
+            return 1;
+        }
+        Object raw = task.context().get(TaskContextKeys.CHANGE_PLAN);
+        if (raw instanceof Map<?, ?> snapshot) {
+            Object version = snapshot.get("planVersion");
+            if (version instanceof Number number && number.intValue() > 0) {
+                return number.intValue() + 1;
+            }
+        }
+        return 1;
+    }
+
+    /** `RT-5`：方案生成可观测事件（版本 / 来源 / 未决项数）；时间线失败不阻断拆解。 */
+    private void recordChangePlanGenerated(Long taskId, PlannerAgentRef planner, RequirementSpec spec,
+                                           ChangePlan plan, int planVersion, EvidencePack evidencePack) {
+        try {
+            Map<String, Object> payload = new HashMap<>();
+            payload.put("agentId", planner.id());
+            payload.put("agentName", planner.name());
+            payload.put("planVersion", planVersion);
+            payload.put("specSource", spec.source().name());
+            payload.put("evidenceStatus", evidencePack == null ? "NONE" : evidencePack.status());
+            payload.put("openDecisionCount", plan.openDecisions() == null ? 0 : plan.openDecisions().size());
+            taskTimelineService.recordEvent(taskId, null,
+                    TimelineEventCode.TASK_PLAN_CHANGE_PLAN_GENERATED.code(),
+                    AgentRole.PLANNER, planner.id(), payload);
+        } catch (Exception e) {
+            log.warn("记录 task_plan_change_plan_generated 失败（不阻断拆解）: taskId={}, err={}",
+                    taskId, e.getMessage());
+        }
+    }
+
+    private static Long conversationIdOf(TaskView task) {
+        if (task.context() == null) {
+            return null;
+        }
+        Object raw = task.context().get(TaskContextKeys.CONVERSATION_ID);
+        if (raw instanceof Number number) {
+            return number.longValue();
+        }
+        if (raw instanceof CharSequence text && !text.toString().isBlank()) {
+            try {
+                return Long.valueOf(text.toString().trim());
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static boolean workspaceAutoOf(TaskView task) {
+        return task.context() != null
+                && Boolean.TRUE.equals(task.context().get(RepoDeclaration.KEY_WORKSPACE_AUTO));
     }
 
     /**
@@ -1225,13 +1412,14 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
      * `TD-3`：数量规则句——**门槛与数量分离**（设计 §3.3，借鉴 task-master 的四级回退链）。
      *
      * <p>本方法<b>只做渲染层</b>：{@code task.context.subtaskCount} 有人工显式传入就渲染成
-     * 「恰好 N 个」，没传则沿用改造前的 3~10 区间。数量决策链路（谁该传、传多少）不在本项范围
-     * ——`GRANULARITY` 仍是唯一的粒度档位来源（`G-010`）。</p>
+     * 「恰好 N 个」；没传则数量由交付物决定——不设下限，简单需求允许 1 条，最多
+     * {@link #MAX_DRAFT_COUNT} 条（服务端硬上限）。`GRANULARITY` 仍是唯一粒度档位来源（`G-010`）。</p>
      */
     private String renderSubtaskCountRule(TaskView task) {
         Integer pinned = pinnedSubtaskCount(task);
         if (pinned == null) {
-            return "子任务数量必须在 3~10 个之间；任务简单时宁少勿滥，不要为凑数而拆。";
+            return "子任务数量由交付物决定：不设数量下限，简单需求允许 1 条；"
+                    + "最多 " + MAX_DRAFT_COUNT + " 条（平台硬上限），不要为凑数而拆。";
         }
         return "子任务数量必须恰好 " + pinned + " 个（上游已钉死数量，不得增减）；"
                 + "若确有必要偏离该数量，请在对应条目的 uncertainties 中说明理由，不要自行改数量。";
@@ -1496,6 +1684,50 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
         return items;
     }
 
+    /**
+     * `RT-7` / 第 4 版 §3.5：拆解结果里的平台级内联约束确定性剥离。
+     *
+     * <p>只移除任务 constraints 中被复制的平台约束句；任务特有约束保留，剥离计数写时间线，
+     * 不静默丢内容，也不触发额外模型调用（不自动修复）。</p>
+     */
+    private List<PlanDraftItem> sanitizeInlineConstraints(Long taskId, List<PlanDraftItem> items) {
+        if (items == null || items.isEmpty()) {
+            return items;
+        }
+        int total = 0;
+        List<Map<String, Object>> details = new ArrayList<>();
+        for (int i = 0; i < items.size(); i++) {
+            PlanDraftItem item = items.get(i);
+            if (item == null || item.getConstraints() == null || item.getConstraints().isBlank()) {
+                continue;
+            }
+            PlatformInlineConstraintSanitizer.Result result =
+                    PlatformInlineConstraintSanitizer.sanitize(item.getConstraints());
+            if (result.strippedCount() <= 0) {
+                continue;
+            }
+            item.setConstraints(result.constraints());
+            total += result.strippedCount();
+            if (details.size() < 8) {
+                details.add(Map.of("draftSeq", i + 1,
+                        "title", item.getTitle() == null ? "" : item.getTitle(),
+                        "strippedCount", result.strippedCount()));
+            }
+        }
+        if (total > 0) {
+            log.info("规划输出守卫：剥离平台级内联约束 {} 处，涉及草案 {} 条", total, details.size());
+            try {
+                taskTimelineService.recordEvent(taskId, null,
+                        TimelineEventCode.TASK_PLAN_INLINE_CONSTRAINT_STRIPPED.code(),
+                        AgentRole.PLANNER, null,
+                        Map.of("strippedTotal", total, "details", details));
+            } catch (Exception e) {
+                log.warn("记录平台约束剥离事件失败（不阻断拆解）: taskId={}, err={}", taskId, e.getMessage());
+            }
+        }
+        return items;
+    }
+
     /** 按句/行替换 `/workspace/repo`；含负向词的句段保持原样。 */
     static String rewritePlatformRepoPath(String text, String replacement) {
         if (text == null || !text.contains("/workspace/repo")) {
@@ -1744,6 +1976,56 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
     }
 
     /**
+     * `RT-2`：需求规格快照落 {@code task.context.requirementSpec}（带稳定 ID）。
+     *
+     * <p>快照是规划输入，不替换 `requirementPackage` / 会话终稿事实源；写失败只留 WARN，
+     * 不反噬已成功的拆解（与 reviewFocus 同口径）。后续 PlanCheck / 草案页读取它。</p>
+     */
+    private void persistRequirementSpec(Long taskId, RequirementSpec spec) {
+        if (spec == null) {
+            return;
+        }
+        try {
+            Map<String, Object> specMap = objectMapper.convertValue(spec,
+                    new TypeReference<Map<String, Object>>() { });
+            taskService.updateContextInNewTx(taskId,
+                    Map.of(TaskContextKeys.REQUIREMENT_SPEC, specMap));
+        } catch (Exception e) {
+            log.warn("需求规格快照落库失败（不影响拆解）: taskId={}, source={}, err={}",
+                    taskId, spec.source(), e.getMessage());
+        }
+    }
+
+    /**
+     * `RT-5`：Plan 快照落 {@code task.context.changePlan}。
+     *
+     * <p>快照只在拆解成功落库后写入；Plan 生成失败 / TaskGraph 失败都不会写，因此不会留下
+     * 半份 Plan。首版没有 Plan 实体，快照包含版本、来源与证据摘要，供 RT-6 / RT-7 / RT-8 读取。</p>
+     */
+    private void persistChangePlan(Long taskId, RequirementSpec spec, ChangePlan plan,
+                                   EvidencePack evidencePack, int planVersion) {
+        if (plan == null) {
+            return;
+        }
+        try {
+            PlanSnapshot.Evidence evidence = evidencePack == null
+                    ? new PlanSnapshot.Evidence(null, "NONE", List.of())
+                    : new PlanSnapshot.Evidence(evidencePack.baseSha(), evidencePack.status(),
+                            evidencePack.missing() == null ? List.of() : List.copyOf(evidencePack.missing()));
+            PlanSnapshot snapshot = new PlanSnapshot(spec.source().name(), planVersion, evidence, plan);
+            Map<String, Object> snapshotMap = objectMapper.convertValue(snapshot,
+                    new TypeReference<Map<String, Object>>() { });
+            taskService.updateContextInNewTx(taskId,
+                    Map.of(TaskContextKeys.CHANGE_PLAN, snapshotMap));
+            log.info("Plan 快照已落规划输入区: taskId={}, planVersion={}, specSource={}, evidenceStatus={}",
+                    taskId, planVersion, spec.source(), evidence.status());
+        } catch (Exception e) {
+            log.warn("Plan 快照落库失败（不影响拆解）: taskId={}, planVersion={}, err={}",
+                    taskId, planVersion, e.getMessage());
+        }
+    }
+
+    /**
      * 显式声明的 acceptanceKind 原文（合法枚举才返回）：缺失/非法值一律返回 {@code null}。
      *
      * <p>判据同 `LOG-20261024-040` 的踩坑结论——「是否显式声明」必须看原始字符串，
@@ -1788,7 +2070,8 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
     private List<SubTaskDraft> buildDrafts(TaskView task, List<PlanDraftItem> items, PlannerAgentRef planner,
                                            PlannerGranularityResolver.GranularityDecision decision,
                                            String attemptId, int rootSeqStart,
-                                           DecomposeContextSnapshotRenderer.AttachmentListing attachmentListing) {
+                                           DecomposeContextSnapshotRenderer.AttachmentListing attachmentListing,
+                                           RequirementSpec requirementSpec) {
         Long taskId = task.id();
         // `ADR-008` §19.2：位置身份在**这一处**算出来（单段 <日期><任务内序号>），
         // 写进 SubTaskDraft，由 task 域原样落库。派生已改为独立 Task，不再产生子段编号。
@@ -1836,6 +2119,20 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
             Map<String, Object> fileScope = parseFileScope(item.getFileScopeNode());
             if (!fileScope.isEmpty()) {
                 context.put(SubTaskContextKeys.FILE_SCOPE, fileScope);
+            }
+            // `RT-2`：需求覆盖 / 支撑理由 / 证据引用。非法 / 越界 ID 在归一化时丢弃；
+            // 显式空数组合法（支撑任务），缺失 key 留给存量草案语义。
+            List<String> covers = resolveCovers(item, requirementSpec);
+            if (item.getCoversNode() != null && !item.getCoversNode().isNull()) {
+                context.put(SubTaskContextKeys.COVERS, covers);
+            }
+            String enablingReason = resolveEnablingReason(item);
+            if (enablingReason != null) {
+                context.put(SubTaskContextKeys.ENABLING_REASON, enablingReason);
+            }
+            List<String> evidenceRefs = resolveEvidenceRefs(item);
+            if (item.getEvidenceRefsNode() != null && !item.getEvidenceRefsNode().isNull()) {
+                context.put(SubTaskContextKeys.EVIDENCE_REFS, evidenceRefs);
             }
             // `GT-8` 验收机的声明通道 —— 此前 `AcceptanceCommand.toMap()` **全仓零调用点**
             //（判据 39 第二形态：读取侧写好了、没人写），后果是验收机恒判 NOT_APPLICABLE
@@ -2124,6 +2421,50 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
             }
         }
         return result;
+    }
+
+    /** `RT-2`：covers 归一化——只保留当前 RequirementSpec 的 R-/AC- 稳定 ID，去重。 */
+    private List<String> resolveCovers(PlanDraftItem item, RequirementSpec spec) {
+        JsonNode node = item.getCoversNode();
+        if (node == null || node.isNull() || !node.isArray()) {
+            return List.of();
+        }
+        Set<String> kept = new LinkedHashSet<>();
+        for (JsonNode element : node) {
+            if (!element.isTextual()) {
+                continue;
+            }
+            String id = element.asText().trim();
+            if (spec != null && spec.isCoverId(id)) {
+                kept.add(id);
+            }
+        }
+        return List.copyOf(kept);
+    }
+
+    /** `RT-2`：支撑类任务的存在理由（仅字符串有效；空白按未声明）。 */
+    private static String resolveEnablingReason(PlanDraftItem item) {
+        JsonNode node = item.getEnablingReasonNode();
+        if (node == null || node.isNull() || !node.isTextual()) {
+            return null;
+        }
+        String text = node.asText().trim();
+        return text.isEmpty() ? null : text;
+    }
+
+    /** `RT-2`：证据引用归一化（字符串数组，保序去重；具体合法性由 RT-4 / PlanCheck 校验）。 */
+    private static List<String> resolveEvidenceRefs(PlanDraftItem item) {
+        JsonNode node = item.getEvidenceRefsNode();
+        if (node == null || node.isNull() || !node.isArray()) {
+            return List.of();
+        }
+        Set<String> refs = new LinkedHashSet<>();
+        for (JsonNode element : node) {
+            if (element.isTextual() && !element.asText().isBlank()) {
+                refs.add(element.asText().trim());
+            }
+        }
+        return List.copyOf(refs);
     }
 
     private static List<String> upstreamTexts(List<PlanDraftItem> items, PlanDraftItem item) {
