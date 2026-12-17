@@ -380,7 +380,31 @@
           </el-tag>
           <span class="manual-current">当前负责人：{{ item.assignedAgentName || resolveAgentName(item.assignedAgent) }}</span>
         </div>
+        <div
+          v-if="manualFindings.length"
+          class="manual-findings"
+        >
+          <div
+            v-for="(finding, idx) in manualFindings"
+            :key="idx"
+            class="manual-finding"
+          >
+            {{ finding.detail || finding.code }}
+          </div>
+        </div>
         <div class="manual-actions">
+          <div class="manual-row manual-row--note">
+            <span class="manual-label">处理说明</span>
+            <el-input
+              v-model="manualNote"
+              type="textarea"
+              :rows="3"
+              maxlength="4000"
+              show-word-limit
+              placeholder="驳回时必填：请写明问题与修改要求；直接通过时选填验收备注"
+              style="flex: 1"
+            />
+          </div>
           <div class="manual-row">
             <span class="manual-label">改派给</span>
             <el-select
@@ -407,7 +431,7 @@
               v-auth="'review:add'"
               type="warning"
               :loading="manualSubmitting"
-              :disabled="!manualTargetAgentId"
+              :disabled="!manualTargetAgentId || !manualNote.trim()"
               @click="submitManualRework"
             >
               驳回并改派
@@ -429,6 +453,20 @@
     </el-card>
 
     <!-- V28: 执行对话流（按轮次展示 Agent ↔ LLM 的完整请求/返回）。版本三第二轮：卡内页签含执行时序图，左主栏 -->
+    <!-- FIX-2：子任务级 Git 交付，与任务级共用同一面板，只读本子任务 boundary / acceptance / review -->
+    <el-card
+      v-if="item"
+      id="sec-git-delivery"
+      class="main-col delivery-card"
+    >
+      <template #header>
+        <div class="card-header">
+          <span>Git 交付（本子任务）</span>
+        </div>
+      </template>
+      <TaskGitDeliveryPanel :sub-task-id="item.id" />
+    </el-card>
+
     <el-card
       v-if="item"
       id="sec-conv"
@@ -806,6 +844,7 @@ import PartListView from '@/components/PartListView.vue'
 import { renderInline } from '@/utils/structuredText'
 import ReviewVerdictView from '@/components/ReviewVerdictView.vue'
 import SubTaskSequenceFlow from '@/components/SubTaskSequenceFlow.vue'
+import TaskGitDeliveryPanel from '@/views/task/components/TaskGitDeliveryPanel.vue'
 import { SUB_TASK_STATUS_MAP, SCORE_GRADE_MAP } from '@/types'
 import { fmtTime } from '@/utils/tableConfig'
 // G-006 抽取：事件字典与语义色/分类派生统一由 utils/eventMeta 提供（与事件流工作台同源）
@@ -1330,6 +1369,7 @@ function goEventStream() {
 
 // ── §6.52 人工介入：返工达上限 / 降级能力不匹配时，用户自主选择 agent 改派或直接通过 ──
 const manualTargetAgentId = ref<string>('')
+const manualNote = ref('')
 const manualSubmitting = ref(false)
 
 // 「原执行者重做」特殊值：提交时映射为 reworkAgentId=null（后端 = 原执行者重做）
@@ -1350,12 +1390,12 @@ const needsManualIntervention = computed(() => {
 })
 
 const manualReasonText = computed(() => {
-  const mark = item.value?.context?.manualIntervention as Record<string, any> | undefined
-  switch (mark?.reason) {
+  const mark = item.value?.context?.manualIntervention as Record<string, unknown> | undefined
+  switch (mark?.reason as string | undefined) {
     case 'fallback_skip_execution_dense':
       return '降级能力不匹配：执行密集任务未自动回退给无本机能力的 LLM Agent'
     case 'review_verdict_invalid':
-      return '核验结论自相矛盾（判定通过但验收点未全部覆盖），已转人工复核'
+      return '核验判定不可采信（结论与验收覆盖 / UNCONFIRMED 处置不一致），已转人工复核'
     case 'review_evidence_unavailable':
       return '证据不可得：核验依赖的附件内容被截断/不可读且无可返工目标，已转人工补证据'
     case 'reviewer_score_inconsistent':
@@ -1381,6 +1421,22 @@ const manualReasonText = computed(() => {
   }
   // 无评审侧标记时才是返工次数达上限；有标记时不会走到"0 次"误导文案
   return '返工已达上限（' + (item.value?.reworkCount ?? 0) + ' 次），自动核验已停止'
+})
+
+// 人工介入标记里已有具体 findings（例如 U1 未处理）；展示出来，人工写驳回说明时不用去翻会话。
+const manualFindings = computed(() => {
+  const mark = item.value?.context?.manualIntervention as Record<string, unknown> | undefined
+  const rows = mark?.findings
+  if (!Array.isArray(rows)) return []
+  return rows
+    .map((row) => {
+      const finding = row as Record<string, unknown>
+      return {
+        code: typeof finding.code === 'string' ? finding.code : '',
+        detail: typeof finding.detail === 'string' ? finding.detail : ''
+      }
+    })
+    .filter((row) => row.code || row.detail)
 })
 
 // PENDING 等待文案：人工介入优先于倒计时（后端已停止自动重派，倒计时会误导）
@@ -1424,6 +1480,11 @@ function accessTypeLabel(t: string | undefined): string {
 // 选中「原执行者重做」（KEEP_CURRENT）时 reworkAgentId=null，后端 reworkFresh 重置计数后原执行者重做
 async function submitManualRework() {
   if (!item.value || !manualTargetAgentId.value) return
+  const note = manualNote.value.trim()
+  if (!note) {
+    ElMessage.warning('请先填写驳回内容')
+    return
+  }
   manualSubmitting.value = true
   try {
     const reworkAgentId = manualTargetAgentId.value === KEEP_CURRENT ? null : manualTargetAgentId.value
@@ -1431,12 +1492,13 @@ async function submitManualRework() {
       subTaskId: item.value.id,
       result: 'REJECTED',
       score: 1,
-      issues: '人工介入：自动链路已停止（返工达上限/能力不匹配），' + (reworkAgentId ? '改派 Agent ' + reworkAgentId : '原执行者重做') + '，重新执行',
-      comment: '人工驳回改派（平台管理员）',
+      issues: note,
+      comment: reworkAgentId ? '人工驳回改派（平台管理员）' : '人工驳回，原执行者重做（平台管理员）',
       reworkAgentId
     })
     ElMessage.success(reworkAgentId ? '已驳回并改派，等待新 Agent 认领执行' : '已驳回，等待原执行者重做提交')
     manualTargetAgentId.value = ''
+    manualNote.value = ''
     await pollOnce()
   } catch {
     // 拦截器已弹错误提示
@@ -1448,6 +1510,7 @@ async function submitManualRework() {
 // 直接通过：人工验收（APPROVED 不受返工上限限制，必然能收尾）
 async function submitManualApprove() {
   if (!item.value) return
+  const note = manualNote.value.trim()
   manualSubmitting.value = true
   try {
     await reviewApi.create({
@@ -1455,10 +1518,12 @@ async function submitManualApprove() {
       result: 'APPROVED',
       score: 4,
       issues: '',
-      comment: '人工验收通过（平台管理员）',
+      comment: note || '人工验收通过（平台管理员）',
       reworkAgentId: null
     })
     ElMessage.success('已人工验收通过，子任务完成')
+    manualTargetAgentId.value = ''
+    manualNote.value = ''
     await pollOnce()
   } catch {
     // 拦截器已弹错误提示
@@ -2405,9 +2470,13 @@ onActivated(() => {
 .manual-body { display: flex; flex-direction: column; gap: 12px; }
 .manual-reason { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .manual-current { color: var(--ha-muted); font-size: 12px; }
+.manual-findings { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid var(--ha-border); border-radius: var(--ha-radius-md); background: var(--ha-surface, transparent); color: var(--ha-muted); font-size: 12px; line-height: 1.6; }
+.manual-finding { word-break: break-word; }
 .manual-actions { display: flex; flex-direction: column; gap: 10px; }
 .manual-row { display: flex; align-items: center; gap: 10px; }
-.manual-label { width: 44px; color: var(--ha-muted); font-size: 12px; flex-shrink: 0; }
+.manual-row--note { align-items: flex-start; }
+.manual-row--note .manual-label { padding-top: 6px; }
+.manual-label { width: 60px; color: var(--ha-muted); font-size: 12px; flex-shrink: 0; }
 /* M4.5: 执行时间线——设计图润色：事件卡片化（语义色淑底） + 顶部分类徽标 + 标题/描述/时间分层 */
 .tl-card,
 .att-card {

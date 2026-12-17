@@ -437,6 +437,10 @@ helloai:
     #   BOTH:  事件 + MQ 双发，用于 EVENT→MQ 灰度切换
     # ⚠️ MQ/BOTH 模式下 ExecutionDispatchValidator 会同时校验 producer-enabled + outbox.relay.enabled
     dispatch-mode: MQ
+    # FIX-4（2026-12-17）：内部 LLM 执行以“有无进展”为主判据，不再用 10 分钟总时长
+    # 作为业务超时；真正卡死由 no-progress-timeout-minutes（默认 45 分钟）、轮次和
+    # 单工具超时兜底。若另设硬上限，必须远高于正常任务且独立命名，不冒充业务超时。
+    no-progress-detection-enforced: true
   # N6 / T5：MQ ExecutionCommand 主链路开关
   #   producer-enabled=true 时 ExecutionCommandMqPublisher 才会注册（必须与 dispatch-mode=MQ/BOTH 同时打开）
   #   consumer-enabled=true 时 MqExecutionCommandConsumer 才会注册

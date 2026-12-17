@@ -171,4 +171,25 @@ export interface GitDelivery {
   actions: GitDeliveryActions
   /** 需要用户知道但不算错误的事实（如「代码任务未声明验收命令」） */
   warnings: string[]
+  /** FIX-1：任务级子任务交付概览；验收/审查按子任务聚合 */
+  subTasks: GitDeliverySubTaskSummary[]
+}
+
+/** 任务级面板里的子任务交付概览（不互相覆盖） */
+export interface GitDeliverySubTaskSummary {
+  subTaskId: number
+  title: string
+  status: string
+  acceptanceKind: AcceptanceKind | null
+  acceptanceStatus: AcceptanceStatus
+  reviewerVerdict: 'APPROVED' | 'CHANGES_REQUESTED' | 'PENDING'
+  verifiedSha: string | null
+  publishedSha: string | null
+}
+
+/** FIX-1/FIX-2：子任务范围面板，字段与任务级共用，去掉任务级子任务列表 */
+export interface SubTaskGitDelivery extends Omit<GitDelivery, 'subTasks'> {
+  subTaskId: number
+  subTaskTitle: string
+  subTaskStatus: string
 }

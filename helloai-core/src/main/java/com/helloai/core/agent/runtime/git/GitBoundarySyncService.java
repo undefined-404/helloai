@@ -23,6 +23,8 @@ import org.eclipse.jgit.api.MergeCommand;
 import org.eclipse.jgit.api.MergeResult;
 import org.eclipse.jgit.api.ResetCommand.ResetType;
 import org.eclipse.jgit.diff.DiffFormatter;
+import org.eclipse.jgit.diff.DiffEntry;
+import org.eclipse.jgit.diff.RawText;
 import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.ObjectReader;
@@ -35,6 +37,7 @@ import org.eclipse.jgit.transport.CredentialsProvider;
 import org.eclipse.jgit.transport.RefSpec;
 import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider;
 import org.eclipse.jgit.treewalk.CanonicalTreeParser;
+import org.eclipse.jgit.treewalk.TreeWalk;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -47,6 +50,7 @@ import java.time.OffsetDateTime;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
@@ -79,7 +83,10 @@ public class GitBoundarySyncService {
     public static final String CANDIDATE_WORK_DIR = AcceptanceVerifier.CANDIDATE_WORK_DIR;
     public static final String KEY_CANDIDATE_BASE_MOVED = "CANDIDATE_BASE_MOVED";
 
-    private static final int CANDIDATE_DIFF_MAX_CHARS = 16_000;
+    /** FIX-7：复杂多文件任务的候选 patch 需足够展示全部 changed view/API；仍保留上限防 prompt 失控。 */
+    private static final int CANDIDATE_DIFF_MAX_CHARS = 64_000;
+    /** FIX-7：patch 被截断时补入候选 changed 文件正文的总预算，避免大任务的关键文件只能重传。 */
+    private static final int CANDIDATE_FILE_CONTENT_MAX_CHARS = 96_000;
     private static final int COMMIT_LIST_MAX = 30;
 
     private final GitProperties gitProperties;
@@ -1083,6 +1090,7 @@ public class GitBoundarySyncService {
                         .append(shortMsg == null ? "" : shortMsg).append('\n');
             }
             ByteArrayOutputStream out = new ByteArrayOutputStream();
+            List<DiffEntry> entries;
             try (DiffFormatter formatter = new DiffFormatter(out)) {
                 formatter.setRepository(repository);
                 CanonicalTreeParser oldTree = new CanonicalTreeParser();
@@ -1091,7 +1099,13 @@ public class GitBoundarySyncService {
                     oldTree.reset(reader, base.getTree());
                     newTree.reset(reader, candidate.getTree());
                 }
-                formatter.format(oldTree, newTree);
+                entries = formatter.scan(oldTree, newTree);
+                sb.append("### 变更文件（").append(entries.size()).append("）\n");
+                for (DiffEntry entry : entries) {
+                    sb.append("- ").append(entry.getChangeType()).append(' ')
+                            .append(entry.getNewPath()).append('\n');
+                }
+                formatter.format(entries);
             }
             String patch = out.toString(StandardCharsets.UTF_8);
             sb.append("### 受控 patch\n");
@@ -1099,6 +1113,7 @@ public class GitBoundarySyncService {
                 sb.append(patch, 0, CANDIDATE_DIFF_MAX_CHARS)
                         .append("\n[... candidate diff 已截断，原长 ")
                         .append(patch.length()).append(" 字符]\n");
+                appendCandidateFileContents(sb, repository, candidate, entries);
             } else {
                 sb.append(patch);
             }
@@ -1106,6 +1121,60 @@ public class GitBoundarySyncService {
             sb.append("[候选 diff 生成失败: ").append(e.getMessage()).append("]\n");
         }
         return sb.toString();
+    }
+
+    /**
+     * FIX-7：patch 截断时从候选提交读取 changed 文件正文，作为审核可读的补全段。
+     *
+     * <p>不做无限注入：总预算 96,000 字符；超预算后明确提示使用
+     * {@code internal_git_diff} 或只读候选目录，绝不要求执行者重传。</p>
+     */
+    private void appendCandidateFileContents(StringBuilder sb, Repository repository,
+                                             RevCommit candidate, List<DiffEntry> entries) {
+        sb.append("### 候选文件正文补全（patch 截断；来自候选提交）\n");
+        int remaining = CANDIDATE_FILE_CONTENT_MAX_CHARS;
+        for (DiffEntry entry : entries) {
+            if (entry.getChangeType() == DiffEntry.ChangeType.DELETE) {
+                continue;
+            }
+            String path = entry.getNewPath();
+            if (path == null || path.isBlank() || "/dev/null".equals(path)) {
+                continue;
+            }
+            if (remaining <= 0) {
+                sb.append("- ...（正文补全预算已用尽，剩余文件见变更文件清单，"
+                        + "请用 internal_git_diff 或只读候选目录）\n");
+                break;
+            }
+            try {
+                TreeWalk treeWalk = TreeWalk.forPath(repository, path, candidate.getTree());
+                if (treeWalk == null) {
+                    sb.append("- ").append(path).append("：未在候选树中定位\n");
+                    continue;
+                }
+                byte[] bytes = repository.open(treeWalk.getObjectId(0)).getBytes();
+                if (RawText.isBinary(bytes)) {
+                    sb.append("- ").append(path).append("：二进制文件，正文不注入\n");
+                    continue;
+                }
+                String content = new String(bytes, StandardCharsets.UTF_8);
+                int take = Math.min(content.length(), remaining);
+                sb.append("#### ").append(path).append("（").append(content.length()).append(" 字符）\n");
+                sb.append("<<<<<<< FILE\n").append(content, 0, take);
+                if (take < content.length()) {
+                    sb.append("\n[... 文件正文在补全预算内截短，剩余 ")
+                            .append(content.length() - take)
+                            .append(" 字符请用 internal_git_diff 或只读候选目录读取]\n");
+                } else {
+                    sb.append('\n');
+                }
+                sb.append(">>>>>>> FILE\n");
+                remaining -= take;
+            } catch (Exception e) {
+                sb.append("- ").append(path).append("：正文补全读取失败（")
+                        .append(e.getMessage()).append("）\n");
+            }
+        }
     }
 
     // ------------------------------------------------------------------ GT-12A / 兼容入口

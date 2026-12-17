@@ -1,18 +1,35 @@
 package com.helloai.core.agent.runtime.sandbox.impl;
 
 import com.helloai.common.config.OpenSandboxProperties;
+import com.alibaba.opensandbox.sandbox.Sandbox;
+import com.alibaba.opensandbox.sandbox.domain.services.Commands;
 import com.alibaba.opensandbox.sandbox.domain.models.execd.executions.Execution;
 import com.alibaba.opensandbox.sandbox.domain.models.execd.executions.ExecutionError;
+import com.alibaba.opensandbox.sandbox.domain.models.execd.executions.ExecutionInit;
+import com.alibaba.opensandbox.sandbox.domain.models.execd.executions.RunCommandRequest;
 import com.helloai.core.agent.port.TaskTimelinePort;
 import com.helloai.core.agent.runtime.sandbox.ExecuteResponse;
 import com.helloai.core.agent.runtime.sandbox.SandboxCallOrigin;
 import com.helloai.core.agent.runtime.sandbox.SandboxCallLedger;
 import com.helloai.core.agent.runtime.sandbox.SandboxRuntime;
+import com.helloai.core.agent.runtime.sandbox.SandboxSpec;
 import com.helloai.core.agent.runtime.sandbox.WorkspaceRef;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * {@link OpenSandboxRuntime} 单测（`SL-9`，2026-11-13）。
@@ -112,6 +129,21 @@ class OpenSandboxRuntimeTest {
     }
 
     @Test
+    @DisplayName("内部执行者显式选择 java 规格：允许使用规格预算（1800s）；默认规格/核验者仍 300s")
+    void executorWithExplicitSpecShouldAllowSpecBudget() {
+        SandboxSpec javaSpec = new SandboxSpec("opensandbox", "maven:3.9-eclipse-temurin-17",
+                List.of(), null, null, SandboxSpec.Scope.FIXED, 1800L);
+        assertThat(OpenSandboxRuntime.resolveTimeoutSeconds(1800, SandboxCallOrigin.EXECUTOR, javaSpec))
+                .isEqualTo(1800L);
+        assertThat(OpenSandboxRuntime.resolveTimeoutSeconds(9_999, SandboxCallOrigin.EXECUTOR, javaSpec))
+                .isEqualTo(1800L);
+        assertThat(OpenSandboxRuntime.resolveTimeoutSeconds(1800, SandboxCallOrigin.EXECUTOR, null))
+                .isEqualTo(300L);
+        assertThat(OpenSandboxRuntime.resolveTimeoutSeconds(1800, SandboxCallOrigin.REVIEWER, javaSpec))
+                .isEqualTo(300L);
+    }
+
+    @Test
     @DisplayName("execd 强杀（signal: killed / CommandExecError）判为环境终止，普通错误不误判")
     void killedByExecdShouldRecognizeSignalKilled() {
         Execution killed = new Execution("id", 1L, new java.util.ArrayList<>(),
@@ -193,5 +225,42 @@ class OpenSandboxRuntimeTest {
         assertThat(enabled.listFiles(ref(10L), "workspace", 2)).isEmpty();
         // 读路径不建沙箱：没有在册槽 ⇒ 空列表，而不是先花 3 秒建一个空目录
         assertThat(enabled.listFiles(ref(10L), SandboxRuntime.WORKSPACE_DIR, 2)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("FIX-6：等待线程被中断时向 execd 发送远端命令 interrupt，而不只丢掉客户端 Future")
+    void interruptShouldTerminateRemoteExecutionWhenWaitingThreadInterrupted() throws Exception {
+        OpenSandboxRuntime runtime = newRuntime(props(true));
+        Sandbox sandbox = mock(Sandbox.class);
+        Commands commands = mock(Commands.class);
+        when(sandbox.getId()).thenReturn("sb-cancel-1");
+        when(sandbox.commands()).thenReturn(commands);
+        CountDownLatch initSeen = new CountDownLatch(1);
+        when(commands.run(any(RunCommandRequest.class))).thenAnswer(invocation -> {
+            RunCommandRequest request = invocation.getArgument(0);
+            request.getHandlers().getOnInit().handle(new ExecutionInit("exec-cancel-1", 0L));
+            initSeen.countDown();
+            // LockSupport 不吞掉中断标志：模拟 SDK 的阻塞调用，直到外部中断才返回。
+            while (!Thread.currentThread().isInterrupted()) {
+                LockSupport.parkNanos(10_000_000L);
+            }
+            return new Execution();
+        });
+        AtomicReference<Throwable> workerFailure = new AtomicReference<>();
+        Thread worker = new Thread(() -> {
+            try {
+                ReflectionTestUtils.invokeMethod(runtime, "runCommand", 1L, sandbox,
+                        "sleep 30", 30L, System.currentTimeMillis());
+            } catch (Throwable t) {
+                workerFailure.set(t);
+            }
+        }, "test-sandbox-cancel-worker");
+        worker.start();
+
+        assertThat(initSeen.await(3, TimeUnit.SECONDS)).isTrue();
+        worker.interrupt();
+        worker.join(3_000L);
+        verify(commands, atLeastOnce()).interrupt("exec-cancel-1");
+        assertThat(worker.isAlive()).isFalse();
     }
 }

@@ -255,8 +255,11 @@
   - 合并锁按 `taskId`（不是 `batch_key`）；只用真实 merge，禁 squash；冲突即中止回 `BLOCKED`；
   - `touchedPaths` 只能事后归因，不能用于「派发时判并行」；
   - 验收命令硬约束：显式 `spec: java`（缺省回落全局 `python:3.12`，没有 mvn/java）、`-DskipTests=false`、timeout 给足、`cwd` 指执行方真实目录；`AcceptanceVerifier` 自动前置 `set -o pipefail`（管道吞退出码会假通过）；
-  - 执行沙箱无 JDK / Maven / 网络，不要求「容器内跑 `mvn test`」；验收由验收机承担；
-  - 执行镜像 `helloai/sandbox-python:3.12-nogit`（真机探针 `GIT_ABSENT`）；`.git` 保留 + 提示词/代提交守卫为终态。
+  - **默认**执行沙箱无 JDK / Maven / 网络；需要 Java/Maven 自检的代码子任务可由 `executorSpec`
+    （或 Java 验收规格回落）选择 `java` 规格（egress 仅 Maven Central），验收仍由验收机独立承担；
+  - 默认执行镜像 `helloai/sandbox-python:3.12-nogit`（真机探针 `GIT_ABSENT`）；Java 规格复用
+    `maven:3.9-eclipse-temurin-17`，沙箱内 git 由 `internal_run_in_sandbox` 工具层 no-git 拦截；
+    `.git` 保留 + 提示词/代提交守卫为终态（`G-033` 的挂载隔离仍待做）。
 - **真机证据（2026-11-30）**：`git_boundary_synced` 得 `mergeStatus=MERGED`、`publishStatus=PUBLISHED`、`mergedSha=f380baf4…`；同轮阶段提交与审计工具均已跑通。该轮自动核验被 RV-3 拦截，合并/发布走的是人工通过；「自动核验通过 → 验收闸 → 发布」的同轮串联已于 2026-12-01 真机补齐（`task 2127569508023607298`：reviewer 通过 → 复验 `PASSED` → `MERGED + PUBLISHED`，见 `GT-9` 第十一轮）。
 - **2026-11-30 规划输出守卫（已落）**：对声明 `repoUrl` 的任务，在 planner 输出后把**正向写入** `/workspace/repo` 的指令改写为执行者实际工作目录（内部 `workDir` / 外部 clone 目录）；带「不要 / 禁止 / 只读」的负向句保持原样。与外部执行者过滤同批，`Planner*Test` 共 73 例全绿。
 - **2026-11-30 内部自动链真机（通过）**：代码子任务执行后平台仓 `git status` 为空（守卫生效）；reviewer `APPROVED`；`git_boundary_synced` 得 `MERGED + PUBLISHED`、`mergedSha=4f8b1a04…`。本轮勘察子任务被 RV-3 人工放行，属独立整改项。

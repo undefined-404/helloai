@@ -263,6 +263,32 @@ public interface SandboxExecutionService {
     }
 
     /**
+     * 按显式规格名执行一次<b>内部执行链</b>命令（任务/子任务句柄由实现侧解析）。
+     *
+     * <p><b>为什么需要这条通道</b>：内部 LLM 需要在任务声明的 Java/Maven 等运行时里自检，
+     * 但规格名称到 {@link SandboxSpec} 的解析属于沙箱层内部细节（{@code spec-presets} 配置），
+     * 工具层不应复制这份解析。声明了规格名却查找不到时必须 fail-close（返回
+     * {@link #EXIT_CODE_SPEC_NOT_FOUND}），不能静默回落默认规格——否则 Maven 命令会在
+     * Python 镜像里以 {@code command not found} 结束，被误读成代码问题。</p>
+     *
+     * <p>与 {@link #executeForTask} 的区别：后者使用显式 {@code taskId} 并固定为平台来源；
+     * 本方法保留调用方给的 {@code origin}/{@code round}，让台账继续区分执行者与核验者。</p>
+     *
+     * @param subTaskId      子任务 ID（句柄解析走实现侧的 {@code toRef}）
+     * @param specName       规格名（对应 {@code spec-presets} 的键）；{@code null}/空白 ⇒ 全局默认
+     * @param command        命令（bash 语义）
+     * @param timeoutSeconds 超时秒数；{@code null}/非正 ⇒ 默认 300；显式规格由实现侧按规格上限钳制
+     * @param origin         调用来源；null ⇒ 执行者
+     * @param round          执行轮次
+     * @return 统一执行结果；规格不存在 / 通道不支持也结构化返回
+     */
+    default ExecuteResponse executeWithSpecName(Long subTaskId, String specName, String command,
+                                                Integer timeoutSeconds, SandboxCallOrigin origin, int round) {
+        return new ExecuteResponse("sandbox execution by spec name unsupported by "
+                + getClass().getSimpleName(), EXIT_CODE_UNSUPPORTED, false);
+    }
+
+    /**
      * {@link #installSkillPackage(Long, SandboxSpec, String, String)} 的默认规格重载。
      *
      * @param subTaskId   子任务 ID

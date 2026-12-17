@@ -143,6 +143,45 @@ public class DeliveryStateService {
         return moveLoaded(task, target, reason);
     }
 
+    /**
+     * 受控恢复：只有任务已经验证「最新一次发布成功晚于阻断事件」时才允许把历史
+     * {@code DELIVERY_BLOCKED} 送回 {@code READY_FOR_HUMAN}。这是吸收态唯一受控出口，
+     * 不加入通用 ALLOWED 矩阵；调用方必须先完成归属、子任务终态与最新发布校验。
+     */
+    public boolean recoverBlockedToReadyForHuman(Long taskId, String reason) {
+        if (taskId == null) {
+            throw new BizException(400, "交付恢复参数不完整: taskId=" + taskId);
+        }
+        Task task = taskMapper.selectById(taskId);
+        if (task == null) {
+            throw new BizException(400, "任务不存在: " + taskId);
+        }
+        if (task.getDeliveryState() != DeliveryState.DELIVERY_BLOCKED) {
+            throw new BizException(400, "仅 DELIVERY_BLOCKED 可执行受控恢复，当前=" + task.getDeliveryState());
+        }
+        if (!isDeliveryRequired(task)) {
+            throw new BizException(400, "任务无需 Git 交付，不能执行交付恢复: " + taskId);
+        }
+        int rows = taskMapper.updateDeliveryState(taskId, DeliveryState.READY_FOR_HUMAN);
+        if (rows <= 0) {
+            throw new BizException(400, "交付恢复写入未命中: taskId=" + taskId);
+        }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("from", DeliveryState.DELIVERY_BLOCKED.name());
+        payload.put("to", DeliveryState.READY_FOR_HUMAN.name());
+        payload.put("reason", isBlank(reason) ? "RERUN_LATEST_PUBLISHED" : reason);
+        taskTimelineService.recordEvent(taskId, null, TimelineEventCode.TASK_DELIVERY_STATE_CHANGED.code(),
+                AgentRole.SYSTEM, null, payload);
+        eventPublisher.publishEvent(new TaskDeliveryReadyForHumanEvent(taskId));
+        log.info("受控恢复交付状态: taskId={}, DELIVERY_BLOCKED -> READY_FOR_HUMAN, reason={}",
+                taskId, payload.get("reason"));
+        return true;
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
+
     private boolean moveLoaded(Task task, DeliveryState target, String reason) {
         DeliveryState from = task.getDeliveryState();
         if (from == null) {

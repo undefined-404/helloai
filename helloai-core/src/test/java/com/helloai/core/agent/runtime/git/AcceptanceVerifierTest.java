@@ -300,7 +300,7 @@ class AcceptanceVerifierTest {
         }
 
         @Test
-        @DisplayName("★命令带 git 调用 ⇒ 环境不可用且不跑通道：沙箱镜像无 git，127 不能记成代码不通过")
+        @DisplayName("★命令带 git 调用 ⇒ 环境不可用且不跑通道：按 no-git 契约，127 不能记成代码不通过")
         void gitInvocationIsEnvironmentAndSkipsChannel() {
             AcceptanceVerifier.Result r = verify(
                     new AcceptanceCommand("test -f a.txt && git ls-files --error-unmatch a.txt",
@@ -309,6 +309,16 @@ class AcceptanceVerifierTest {
             assertThat(r.codeFailure()).isFalse();
             assertThat(r.exitCode()).isNull();
             assertThat(r.message()).contains("no-git").contains("★这不是验收不通过");
+            assertThat(sandbox.calls.get()).isZero();
+        }
+
+        @Test
+        @DisplayName("★带路径的 /usr/bin/git 也按 git 调用拦截，不能绕过 no-git 契约")
+        void pathQualifiedGitInvocationIsBlocked() {
+            AcceptanceVerifier.Result r = verify(
+                    new AcceptanceCommand("/usr/bin/git status", null, null, null, null));
+            assertThat(r.status()).isEqualTo(AcceptanceVerifier.Status.ENVIRONMENT_UNAVAILABLE);
+            assertThat(r.message()).contains("no-git");
             assertThat(sandbox.calls.get()).isZero();
         }
 

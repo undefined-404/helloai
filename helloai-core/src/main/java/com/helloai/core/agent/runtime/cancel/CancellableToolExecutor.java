@@ -37,6 +37,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class CancellableToolExecutor implements ToolExecutor {
 
     /**
+     * FIX-6：internal_run_in_sandbox 的 Java 显式规格允许 1800s，外层等待必须覆盖
+     * 沙箱上限 + 少量网络/调度余量，不能再用全局 300s 把长验收截断。
+     */
+    private static final long INTERNAL_SANDBOX_WAIT_MILLIS = 1_860_000L;
+
+    /**
      * 工具超时等待池：守护线程、0 核心 / 64 上限、{@code SynchronousQueue}（无排队 ⇒
      * 不会把「排队等待」计入 {@code get} 超时）、满载时 CallerRuns（不回绝调用、
      * 退化为无超时直调，保证「不因装饰器而失败」）。
@@ -78,13 +84,15 @@ public class CancellableToolExecutor implements ToolExecutor {
         Future<ToolExecutionResult> future =
                 TIMEOUT_POOL.submit(() ->
                         ToolInvocationContext.callWith(scope, () -> delegate.execute(toolName, argumentsJson)));
+        long waitMillis = "internal_run_in_sandbox".equals(toolName)
+                ? Math.max(timeoutMillis, INTERNAL_SANDBOX_WAIT_MILLIS) : timeoutMillis;
         try {
-            return future.get(timeoutMillis, TimeUnit.MILLISECONDS);
+            return future.get(waitMillis, TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
             future.cancel(true);
-            log.warn("工具调用超时（交模型决策，不整链失败）: tool={}, timeoutMs={}", toolName, timeoutMillis);
+            log.warn("工具调用超时（交模型决策，不整链失败）: tool={}, timeoutMs={}", toolName, waitMillis);
             return ToolExecutionResult.failure(toolName,
-                    "tool_timeout: 工具调用超过 " + timeoutMillis + "ms 未返回，已放弃等待；"
+                    "tool_timeout: 工具调用超过 " + waitMillis + "ms 未返回，已放弃等待；"
                             + "请改用其它手段或基于已有信息收尾");
         } catch (InterruptedException e) {
             future.cancel(true);

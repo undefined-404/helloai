@@ -33,6 +33,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -191,6 +192,33 @@ class ReviewServiceTest {
 
         verify(subTaskService).reworkFresh(SUB_TASK_ID, null);
         verify(subTaskService, never()).complete(SUB_TASK_ID);
+    }
+
+    @Test
+    @DisplayName("人工驳回：填写的问题进入 reviewHistory / lastAutoReview，供返工执行链与收件箱摘要读取")
+    void shouldWriteManualRejectIssuesIntoReviewHistory() {
+        SubTaskView subTask = reviewSubTask(3, manualInterventionContext());
+        when(subTaskService.getView(SUB_TASK_ID)).thenReturn(subTask);
+
+        reviewService.createReview(SUB_TASK_ID, REVIEWER_ID, ReviewResult.REJECTED,
+                1, "  请补齐 U1 的环境说明  ", "人工驳回", NEW_AGENT_ID);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> patchCaptor = ArgumentCaptor.forClass(Map.class);
+        verify(subTaskService).mergeContextInTx(eq(SUB_TASK_ID), patchCaptor.capture());
+        Map<String, Object> patch = patchCaptor.getValue();
+        assertThat(patch).containsKeys("reviewHistory", "lastAutoReview");
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> history =
+                (List<Map<String, Object>>) patch.get("reviewHistory");
+        assertThat(history).hasSize(1);
+        assertThat(history.get(0))
+                .containsEntry("reviewerAgentId", REVIEWER_ID)
+                .containsEntry("issues", "请补齐 U1 的环境说明")
+                .containsEntry("comment", "人工驳回")
+                .containsEntry("score", 1);
+        assertThat(patch.get("lastAutoReview")).isSameAs(history.get(0));
     }
 
     @Test

@@ -29,6 +29,10 @@
         <div class="gdp-head-main">
           <div class="gdp-head-title">
             <span class="gdp-task-id">任务 #{{ delivery.taskId }}</span>
+            <span
+              v-if="subTaskView"
+              class="gdp-task-id"
+            >子任务 #{{ subTaskView.subTaskId }} · {{ subTaskView.subTaskTitle }}</span>
             <span class="gdp-title-text">{{ delivery.taskTitle }}</span>
           </div>
           <div class="gdp-head-badges">
@@ -156,6 +160,38 @@
         </div>
       </section>
 
+      <!-- FIX-1：任务级子任务交付概览，避免最后完成的文档子任务覆盖代码验收 -->
+      <section
+        v-if="subTasks.length"
+        class="gdp-sec"
+      >
+        <div class="gdp-sec-head">
+          <h4 class="gdp-sec-title">
+            子任务交付
+          </h4>
+          <span class="gdp-sec-hint">每条按自己的 boundary / acceptance / review 聚合，不互相覆盖</span>
+        </div>
+        <div class="gdp-subtasks">
+          <div
+            v-for="s in subTasks"
+            :key="s.subTaskId"
+            class="gdp-subtask-row"
+          >
+            <span class="gdp-mono">s{{ s.subTaskId }}</span>
+            <span class="gdp-subtask-title">{{ s.title }}</span>
+            <span>{{ s.acceptanceKind || '—' }}</span>
+            <el-tag
+              size="small"
+              :type="ACCEPTANCE_META[s.acceptanceStatus]?.type ?? 'info'"
+            >
+              {{ ACCEPTANCE_META[s.acceptanceStatus]?.label ?? s.acceptanceStatus }}
+            </el-tag>
+            <span>审核：{{ REVIEWER_META[s.reviewerVerdict]?.label ?? s.reviewerVerdict }}</span>
+            <span class="gdp-mono">{{ short(s.verifiedSha) }} → {{ short(s.publishedSha) }}</span>
+          </div>
+        </div>
+      </section>
+
       <!-- ═══ ② 改动 ═══ -->
       <section class="gdp-sec">
         <div class="gdp-sec-head">
@@ -237,7 +273,7 @@
         <div class="gdp-sec-head">
           <span class="gdp-sec-no">3</span>
           <h4 class="gdp-sec-title">
-            验收
+            {{ acceptanceTitle }}
           </h4>
           <el-tag
             :type="acceptanceMeta.type"
@@ -274,7 +310,9 @@
             <span
               class="v gdp-mono"
               :class="{ 'gdp-missing': !delivery.acceptance.command }"
-            >{{ delivery.acceptance.command || '未声明（AUTOMATED 任务缺命令 ⇒ 不可发布）' }}</span>
+            >{{ delivery.acceptance.command || (delivery.acceptance.kind === 'AUTOMATED'
+              ? '未声明（AUTOMATED 任务缺命令 ⇒ 不可发布）'
+              : `无验收命令（${delivery.acceptance.kind}）`) }}</span>
           </div>
           <div class="gdp-kv-item">
             <span class="k">验过的提交</span>
@@ -395,7 +433,8 @@
             <el-button
               size="small"
               :disabled="acting || !delivery.actions.canRerun"
-              @click="emit('rerun')"
+              :loading="acting"
+              @click="handleRerun"
             >
               重跑验收
             </el-button>
@@ -429,9 +468,12 @@ import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { CopyDocument, Refresh, WarningFilled } from '@element-plus/icons-vue'
 import { gitDeliveryApi } from '@/api/gitDelivery'
-import type { AcceptanceKind, AcceptanceStatus, DeliveryState, GitDelivery } from '@/types'
+import type { AcceptanceKind, AcceptanceStatus, DeliveryState, GitDelivery, SubTaskGitDelivery } from '@/types'
 
-const props = defineProps<{ taskId?: number | string | null }>()
+const props = defineProps<{
+  taskId?: number | string | null
+  subTaskId?: number | string | null
+}>()
 
 const emit = defineEmits<{
   (e: 'approve'): void
@@ -486,7 +528,7 @@ const ACCEPTANCE_KIND_LABEL: Record<AcceptanceKind, string> = {
 
 const loading = ref(false)
 const acting = ref(false)
-const delivery = ref<GitDelivery | null>(null)
+const delivery = ref<GitDelivery | SubTaskGitDelivery | null>(null)
 const selectedPath = ref('')
 
 const stateMeta = computed(() => STATE_META[delivery.value?.state ?? 'NOT_REQUIRED'])
@@ -495,6 +537,21 @@ const consistencyMeta = computed(() => CONSISTENCY_META[delivery.value?.acceptan
 const reviewerMeta = computed(() => REVIEWER_META[delivery.value?.acceptance.reviewer.verdict ?? 'PENDING'])
 
 const selectedFile = computed(() => delivery.value?.changes.files.find((f) => f.path === selectedPath.value) ?? null)
+const isSubTaskScope = computed(() => Boolean(props.subTaskId))
+const subTaskView = computed<SubTaskGitDelivery | null>(() => {
+  const d = delivery.value
+  return d && 'subTaskId' in d ? d : null
+})
+const subTasks = computed(() => {
+  const d = delivery.value
+  return d && 'subTasks' in d ? d.subTasks : []
+})
+const acceptanceTitle = computed(() => {
+  if (isSubTaskScope.value) return '本子任务验收'
+  return subTasks.value.some((s) => s.acceptanceKind && s.acceptanceKind !== 'STRUCTURAL')
+    ? '最新代码子任务验收'
+    : '最新子任务验收'
+})
 
 const totalAdditions = computed(() => delivery.value?.changes.files.reduce((s, f) => s + f.additions, 0) ?? 0)
 const totalDeletions = computed(() => delivery.value?.changes.files.reduce((s, f) => s + f.deletions, 0) ?? 0)
@@ -556,13 +613,15 @@ function acceptanceKindLabel(kind: AcceptanceKind): string {
 }
 
 async function reload(): Promise<void> {
-  if (!props.taskId) {
+  if (!props.taskId && !props.subTaskId) {
     delivery.value = null
     return
   }
   loading.value = true
   try {
-    const data = await gitDeliveryApi.getByTask(props.taskId)
+    const data = props.subTaskId
+      ? await gitDeliveryApi.getBySubTask(props.subTaskId)
+      : await gitDeliveryApi.getByTask(props.taskId!)
     delivery.value = data
     // 默认选中第一个「有 diff 的」文件：新增整文件常常没有 diff 文本，
     // 落在它上面会让右侧一片空，容易误判成「组件坏了」
@@ -605,6 +664,22 @@ async function handleApprove(): Promise<void> {
   }
 }
 
+/** 受控重跑/恢复：仅交付受阻且最新发布晚于阻断事件时，后端恢复为待人工验收。 */
+async function handleRerun(): Promise<void> {
+  if (!props.taskId || acting.value) return
+  acting.value = true
+  try {
+    await gitDeliveryApi.rerun(props.taskId)
+    ElMessage.success('已重跑验收，交付状态已刷新')
+    emit('rerun')
+    await reload()
+  } catch (e) {
+    console.error('[TaskGitDeliveryPanel] rerun failed', e)
+  } finally {
+    acting.value = false
+  }
+}
+
 /** 人工驳回：原因必填（空白不允许提交，后端同样 400 且不写库）。 */
 async function handleReject(): Promise<void> {
   if (!props.taskId || acting.value) return
@@ -635,7 +710,7 @@ async function handleReject(): Promise<void> {
   }
 }
 
-watch(() => props.taskId, reload, { immediate: true })
+watch(() => [props.taskId, props.subTaskId], reload, { immediate: true })
 </script>
 
 <style scoped>
@@ -749,6 +824,31 @@ watch(() => props.taskId, reload, { immediate: true })
   border: 1px solid var(--ha-border, #E2E6F0);
   border-radius: var(--ha-radius-lg, 12px);
   background: var(--ha-surface, #FFFFFF);
+}
+
+.gdp-subtasks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gdp-subtask-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--ha-radius-md, 8px);
+  background: var(--ha-fill-light, #F5F7FA);
+  font-size: 12px;
+}
+
+.gdp-subtask-title {
+  flex: 1;
+  min-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .gdp-sec-head {

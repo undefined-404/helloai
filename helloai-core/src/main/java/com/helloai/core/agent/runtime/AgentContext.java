@@ -114,4 +114,10 @@ public class AgentContext {
      */
     @Builder.Default
     List<Media> media = Collections.emptyList();
+
+    /**
+     * 当前执行记录 ID（FIX-5：记录级取消与进展归属）。
+     * null 仅用于旧测试/非执行命令场景；真实内部命令由装配器从 ExecutionCommand 注入。
+     */
+    Long executionRecordId;
 }

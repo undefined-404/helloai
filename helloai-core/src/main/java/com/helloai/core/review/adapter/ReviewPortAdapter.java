@@ -72,6 +72,20 @@ public class ReviewPortAdapter implements ReviewPort {
     }
 
     @Override
+    public LatestReview latestReviewBySubTaskId(Long subTaskId) {
+        if (subTaskId == null) {
+            return null;
+        }
+        List<ReviewRecord> reviews = listBySubTaskId(subTaskId);
+        if (reviews == null || reviews.isEmpty()) {
+            return null;
+        }
+        ReviewRecord latest = reviews.get(reviews.size() - 1);
+        return new LatestReview(subTaskId, latest.getReviewerAgentId(),
+                latest.getResult(), latest.getComment(), null);
+    }
+
+    @Override
     public Map<Long, ReviewSummary> latestReviewSummaries(Collection<Long> subTaskIds) {
         if (subTaskIds == null || subTaskIds.isEmpty()) {
             return Map.of();

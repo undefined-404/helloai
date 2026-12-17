@@ -1,5 +1,6 @@
 package com.helloai.core.review.support;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.helloai.common.constant.UncertaintyKind;
 import com.helloai.core.review.service.SubTaskReviewService.ReviewVerdict;
 import com.helloai.core.review.support.ReviewCoverageParser.CoverageItem;
@@ -317,6 +318,10 @@ public final class ReviewCoverageCritic {
         }
         VerdictParser.normalizeMissingEvidence(verdict.getMissingEvidence())
                 .forEach(entry -> append(sb, entry.get("acceptanceRef")));
+        JsonNode handling = verdict.getUncertaintyHandling();
+        if (handling != null && !handling.isNull()) {
+            append(sb, handling.toString());
+        }
         return sb.toString();
     }
 

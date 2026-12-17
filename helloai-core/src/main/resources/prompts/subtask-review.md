@@ -193,6 +193,7 @@
   "comment": "一句话核验结论",
   "missingEvidence": [],
   "coverage": [],
+  "uncertaintyHandling": [],
   "analysis": "逐条对照验收标准与纪律条款的核验分析过程"
 }
 
@@ -205,13 +206,20 @@ coverage 为数组，**无论通过与否都必须逐条填写**（`RV-3` 机读
 - `criterionRef` **必须是「验收标准」段落里真实存在的原文子串**（与 missingEvidence 的 acceptanceRef 同一口径，平台做机械核对，编造引用会被标出）；一条标准拆不动时按整段填写，多条时逐条填写、不要合并。
 - `status`：`covered`=已核验且满足；`failed`=已核验但不满足；`not_verifiable`=可见范围内无法核验（此时 `note` 必填，写明看不到什么、为什么）。
 - `method` **只能取 `attachment`、`sandbox` 或 `mechanical`**：`attachment` 表示依据是**物化附件正文**，`evidenceRef` 填附件文件名；`sandbox` 表示依据是**沙箱一手执行结果**，`evidenceRef` 填执行过的命令（如 `python -m pytest -q`）；`mechanical` 表示依据是平台 `[MECHANICAL_CHECK]` 段，`evidenceRef` 填 `id=<附件id>`。你**看不到源码仓库的 git 历史**（沙箱内没有 git 可执行文件），不要在沙箱里调 `git log` / `git diff` / `git show`；要看改动内容请用平台侧工具 `internal_git_status` / `internal_git_diff`，它们由平台 JGit 直接读宿主工作区（不受沙箱缺 git 影响）。
+
+`uncertaintyHandling` 为数组，**当「不确定性申报」中存在 UNCONFIRMED 条目时必须逐条填写**：每个条目形如
+
+{"ref": "U2", "status": "assumed|verified|reported|blocked", "detail": "已用何证据确认，或沿用何假设，或如何上报"}
+
+- `ref` 必须使用申报中的原编号（如 `U2`）；`status=verified` 表示已用附件/沙箱证据闭环，`assumed` 表示沿用并明确披露的假设，`reported` 表示已向用户/平台上报，`blocked` 表示无法解决且需要阻塞。
+- 没有任何 UNCONFIRMED 条目时输出空数组 `[]`；**不能省略该字段**。该字段是平台结构化检查的输入，不能只写在 `analysis` 的自由文本里。
   - **但仓库文件本身你是能看到的**：任务级工作区以**只读**挂载在 `/workspace/repo`（审查者身份为只读卷）。若验收标准涉及「实现是否真的存在 / 写法是否正确 / 有没有硬编码」，可直接用沙箱读文件核对（`sed -n '1,80p' /workspace/repo/xxx.ts`、`grep -rn "TODO" /workspace/repo/src`），这类依据归 `method=sandbox`、`evidenceRef` 写读过的命令。**不要因为「沙箱里没有 git」就当作「看不到代码」**——这是两个不同的能力面。
   - **证据目录说明（B4-2 候选集成）**：审核对象是平台独立候选提交 `{{CANDIDATE_SHA}}`（基线 `{{BASE_SHA}}`，只读挂载在 `{{CANDIDATE_WORK_DIR}}`）；执行者 clone 仅用于区分执行现场：{{EXECUTOR_WORK_DIR}}。请以候选目录与候选 diff 为准判断「改了哪几处」。
   - **候选 diff（提交清单 + 受控 patch）**：
 {{CANDIDATE_DIFF}}
+  - 候选 diff 已附「变更文件」清单；若受控 patch 带有截断标记（目录清单之外的正文被截短），或某个 changed 文件正文未完整出现，**不得要求执行者重新上传**，也不得把平台的证据不可见写成执行者未处理 U。请使用平台侧 `internal_git_diff` 按文件路径读取候选差异，或直接只读 `{{CANDIDATE_WORK_DIR}}` 下该文件，并在 `analysis` / `coverage` 中写明 `method=sandbox` 与命令；仍无法取得时才判 `not_verifiable` 转人工。
   - 若候选提交或候选工作目录缺失，不得视为通过，应判不可核验并转人工（平台侧已按 fail-close 拒绝无候选审核）。
 - **报告里的数字要与机械结论比对时**，在 `evidenceRef` 写 `id=<附件id> claim=<你报告中的整数> basis=<lines|rows|data>`（例如 `id=2119683891861348354 claim=199080 basis=lines`）。`basis` 必填——`lines`/`rows`/`data` 三个口径的差值不同，缺 `basis` 平台无法确定性比对。
 - **`status=covered` 必须配 `attachment` / `sandbox` / `mechanical` 之一**：仅凭「执行产出文本自述」判覆盖不成立（见第 12 条，自报值不是证据）；无法取得一手依据时按 `not_verifiable` 处理。用 `mechanical` 但平台没有机械结论时，该覆盖项不计入覆盖。
 - **字符集 / 数值聚合 / 集合类验收条目必须落证据位置（覆盖声明防伪）**：验收标准涉及**字符集**（编码/乱码/字符构成，如「无乱码」「纯 ASCII」）、**数值聚合**（总数/行数/金额/比例等汇总口径，如「共 8 章」「199080 条」）或**集合类**（列表/枚举/全量成员，如「覆盖 4 个平台」「清单含全部章节」）时，`status=covered` 的 `evidenceRef` 必须写**可复核的一手位置**：沙箱实测命令（如 `python -m pytest -q`、`wc -l x.csv`、`grep -c "TODO" *.java`）或附件/产出内的**精确行号范围**（如 `L120-L135`）；`method=attachment` 时 `note` 必须附该结论对应的行号范围。只写附件文件名、或引用**自报数值**（"共 8 章""199080 条"）当证据的，一律不得判 `covered`——按「证据位置缺失」处理（能补→`failed` 并填 `missingEvidence`；平台侧不可见→`not_verifiable`）。光靠通读全文无法确证这三类结论时，宁可 `not_verifiable` 转人工，不得放行。
 - `pass=true` 时**每条验收标准都必须有 `status=covered` 的覆盖项**；有任一条 `failed` / `not_verifiable` 却判通过，会被平台判为「结论自相矛盾」并转人工。
-

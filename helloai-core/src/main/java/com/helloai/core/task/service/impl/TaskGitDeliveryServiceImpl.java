@@ -13,6 +13,7 @@ import com.helloai.core.agent.port.AgentProfileSnapshot;
 import com.helloai.core.agent.runtime.git.BranchNaming;
 import com.helloai.core.agent.runtime.git.DeliverySnapshotReader;
 import com.helloai.core.agent.runtime.git.GitAuditReader;
+import com.helloai.core.agent.runtime.git.GitBoundarySyncService;
 import com.helloai.core.agent.runtime.git.GitWorkspaceLocator;
 import com.helloai.core.agent.runtime.workspace.WorkspaceLease;
 import com.helloai.core.agent.runtime.workspace.WorkspaceLeaseService;
@@ -25,6 +26,8 @@ import com.helloai.core.task.mapper.SubTaskMapper;
 import com.helloai.core.task.mapper.TaskMapper;
 import com.helloai.core.task.port.LatestReview;
 import com.helloai.core.task.port.ReviewPort;
+import com.helloai.core.task.port.ReviewSummary;
+import com.helloai.core.task.port.SubTaskGitDeliveryView;
 import com.helloai.core.task.port.TaskGitDeliveryView;
 import com.helloai.core.task.service.DeliveryStateService;
 import com.helloai.core.task.service.TaskGitDeliveryService;
@@ -39,6 +42,7 @@ import org.springframework.stereotype.Service;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -202,6 +206,37 @@ public class TaskGitDeliveryServiceImpl implements TaskGitDeliveryService {
         TaskGitDeliveryView.Acceptance acceptance = buildAcceptance(taskId, state, required, evidence,
                 latestAcceptance, acceptancePayload, boundaryPayload, latestReview, repoDir, warnings);
         TaskGitDeliveryView.Actions actions = buildActions(state, task);
+        List<TaskGitDeliveryView.SubTaskSummary> subTaskSummaries = buildSubTaskSummaries(taskId);
+        // FIX-1：任务级单值验收取最新非 STRUCTURAL（代码）子任务，避免最后完成的文档子任务
+        // 覆盖代码交付；全部子任务仍完整列在 subTasks 中，最新文档验收可单独查看。
+        TaskGitDeliveryView.SubTaskSummary latestCode = null;
+        for (TaskGitDeliveryView.SubTaskSummary summary : subTaskSummaries) {
+            if (summary.acceptanceKind() != AcceptanceKind.STRUCTURAL) {
+                latestCode = summary;
+            }
+        }
+        if (latestCode != null) {
+            try {
+                SubTask codeSubTask = subTaskMapper.selectById(latestCode.subTaskId());
+                if (codeSubTask != null) {
+                    Map<Long, TaskTimeline> codeAcceptances =
+                            latestEventsBySubTask(taskId, TimelineEventCode.GIT_ACCEPTANCE_VERIFIED);
+                    Map<Long, TaskTimeline> codeBoundaries =
+                            latestEventsBySubTask(taskId, TimelineEventCode.GIT_BOUNDARY_SYNCED);
+                    LatestReview codeReview = reviewPort.latestReviewBySubTaskId(latestCode.subTaskId());
+                    List<String> codeWarnings = new ArrayList<>();
+                    acceptance = buildSubTaskAcceptance(state, codeSubTask,
+                            codeAcceptances.get(latestCode.subTaskId()),
+                            payloadOf(codeAcceptances.get(latestCode.subTaskId())),
+                            payloadOf(codeBoundaries.get(latestCode.subTaskId())),
+                            codeReview, repoDir, codeWarnings);
+                    warnings.addAll(codeWarnings);
+                }
+            } catch (Exception e) {
+                log.warn("组装任务级最新代码子任务验收失败（保留最新子任务视图）: taskId={}, subTaskId={}, err={}",
+                        taskId, latestCode.subTaskId(), e.getMessage());
+            }
+        }
 
         return new TaskGitDeliveryView(
                 taskId,
@@ -213,7 +248,212 @@ public class TaskGitDeliveryServiceImpl implements TaskGitDeliveryService {
                 acceptance,
                 "git fetch origin " + branch + " && git checkout -b review/t" + taskId + " FETCH_HEAD",
                 actions,
+                warnings,
+                subTaskSummaries);
+    }
+
+    @Override
+    public SubTaskGitDeliveryView getSubTask(Long subTaskId) {
+        if (subTaskId == null) {
+            throw new BizException(400, "子任务 ID 不能为空");
+        }
+        SubTask subTask = subTaskMapper.selectById(subTaskId);
+        if (subTask == null || subTask.getTaskId() == null) {
+            throw new BizException(400, "子任务不存在: " + subTaskId);
+        }
+        TaskGitDeliveryView taskView = get(subTask.getTaskId());
+        List<String> warnings = new ArrayList<>();
+        Path repoDir = null;
+        try {
+            repoDir = gitWorkspaceLocator.repoDir(subTask.getTaskId());
+        } catch (Exception e) {
+            log.debug("定位子任务仓库失败: taskId={}, err={}", subTask.getTaskId(), e.getMessage());
+        }
+        Map<Long, TaskTimeline> acceptances = latestEventsBySubTask(
+                subTask.getTaskId(), TimelineEventCode.GIT_ACCEPTANCE_VERIFIED);
+        Map<Long, TaskTimeline> boundaries = latestEventsBySubTask(
+                subTask.getTaskId(), TimelineEventCode.GIT_BOUNDARY_SYNCED);
+        TaskTimeline acceptanceEvent = acceptances.get(subTaskId);
+        TaskTimeline boundaryEvent = boundaries.get(subTaskId);
+        Map<String, Object> acceptancePayload = payloadOf(acceptanceEvent);
+        Map<String, Object> boundaryPayload = payloadOf(boundaryEvent);
+
+        TaskGitDeliveryView.Changes changes = buildSubTaskChanges(subTask, boundaryPayload, repoDir, warnings);
+        LatestReview latestReview = null;
+        try {
+            latestReview = reviewPort.latestReviewBySubTaskId(subTaskId);
+        } catch (Exception e) {
+            log.warn("读取子任务最新审查记录失败: subTaskId={}, err={}", subTaskId, e.getMessage());
+        }
+        TaskGitDeliveryView.Acceptance acceptance = buildSubTaskAcceptance(taskView.state(),
+                subTask, acceptanceEvent, acceptancePayload, boundaryPayload, latestReview, repoDir, warnings);
+        TaskGitDeliveryView.Actions actions = new TaskGitDeliveryView.Actions(
+                false, false, false, taskView.actions().taskTerminal(),
+                "子任务交付明细为只读；人工验收请在任务级面板操作");
+        return new SubTaskGitDeliveryView(
+                taskView.taskId(),
+                taskView.taskTitle(),
+                subTaskId,
+                emptyIfNull(subTask.getTitle()),
+                subTask.getStatus(),
+                taskView.state(),
+                taskView.required(),
+                taskView.workspace(),
+                changes,
+                acceptance,
+                taskView.checkoutCommand(),
+                actions,
                 warnings);
+    }
+
+    private List<TaskGitDeliveryView.SubTaskSummary> buildSubTaskSummaries(Long taskId) {
+        List<SubTask> subTasks = listSubTasks(taskId);
+        if (subTasks.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, TaskTimeline> acceptanceEvents =
+                latestEventsBySubTask(taskId, TimelineEventCode.GIT_ACCEPTANCE_VERIFIED);
+        Map<Long, TaskTimeline> boundaryEvents =
+                latestEventsBySubTask(taskId, TimelineEventCode.GIT_BOUNDARY_SYNCED);
+        List<Long> ids = subTasks.stream().map(SubTask::getId).filter(java.util.Objects::nonNull).toList();
+        Map<Long, ReviewSummary> reviews = Map.of();
+        try {
+            Map<Long, ReviewSummary> loaded = reviewPort.latestReviewSummaries(ids);
+            if (loaded != null) {
+                reviews = loaded;
+            }
+        } catch (Exception e) {
+            log.warn("批量读取子任务最新审查失败: taskId={}, err={}", taskId, e.getMessage());
+        }
+        List<TaskGitDeliveryView.SubTaskSummary> out = new ArrayList<>(subTasks.size());
+        for (SubTask subTask : subTasks) {
+            Map<String, Object> acceptancePayload = payloadOf(acceptanceEvents.get(subTask.getId()));
+            Map<String, Object> boundaryPayload = payloadOf(boundaryEvents.get(subTask.getId()));
+            ReviewSummary review = reviews.get(subTask.getId());
+            String status = text(acceptancePayload.get("status"));
+            if (status == null || !ACCEPTANCE_STATUSES.contains(status)) {
+                status = "NOT_EXECUTED";
+            }
+            out.add(new TaskGitDeliveryView.SubTaskSummary(
+                    subTask.getId(),
+                    emptyIfNull(subTask.getTitle()),
+                    subTask.getStatus(),
+                    subTask.getAcceptanceKind(),
+                    status,
+                    review == null ? "PENDING" : mapVerdict(review.result()),
+                    text(acceptancePayload.get("verifiedSha")),
+                    firstText(boundaryPayload.get("publishedSha"), boundaryPayload.get("candidateSha"),
+                            boundaryPayload.get("mergedSha"))));
+        }
+        return out;
+    }
+
+    private List<SubTask> listSubTasks(Long taskId) {
+        try {
+            List<SubTask> list = subTaskMapper.selectList(new LambdaQueryWrapper<SubTask>()
+                    .eq(SubTask::getTaskId, taskId)
+                    .orderByAsc(SubTask::getId));
+            return list == null ? List.of() : list;
+        } catch (Exception e) {
+            log.warn("读取任务子任务列表失败: taskId={}, err={}", taskId, e.getMessage());
+            return List.of();
+        }
+    }
+
+    /**
+     * 按 subTaskId 取某事件类型最新一条。任务级汇总与子任务视图共用；不新增表/缓存。
+     */
+    private Map<Long, TaskTimeline> latestEventsBySubTask(Long taskId, TimelineEventCode code) {
+        Map<Long, TaskTimeline> out = new LinkedHashMap<>();
+        try {
+            List<TaskTimeline> events = taskTimelineService.list(new LambdaQueryWrapper<TaskTimeline>()
+                    .eq(TaskTimeline::getTaskId, taskId)
+                    .eq(TaskTimeline::getEventType, code.code())
+                    .orderByDesc(TaskTimeline::getId));
+            if (events != null) {
+                for (TaskTimeline event : events) {
+                    if (event.getSubTaskId() != null && !out.containsKey(event.getSubTaskId())) {
+                        out.put(event.getSubTaskId(), event);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("读取子任务时间线事件失败: taskId={}, event={}, err={}", taskId, code, e.getMessage());
+        }
+        return out;
+    }
+
+    private TaskGitDeliveryView.Changes buildSubTaskChanges(SubTask subTask,
+                                                             Map<String, Object> boundaryPayload,
+                                                             Path repoDir,
+                                                             List<String> warnings) {
+        String baseSha = text(boundaryPayload.get("baseSha"));
+        String targetSha = firstText(boundaryPayload.get("publishedSha"),
+                boundaryPayload.get("candidateSha"), boundaryPayload.get("mergedSha"));
+        List<TaskGitDeliveryView.FileChange> files = new ArrayList<>();
+        List<TaskGitDeliveryView.Commit> commits = new ArrayList<>();
+        if (baseSha == null || targetSha == null) {
+            warnings.add("子任务缺少最近一次 git_boundary_synced 的基线或候选提交，无法计算改动清单");
+        } else if (repoDir == null || !isGitRepo(repoDir)) {
+            warnings.add("子任务仓库不可读，无法计算改动清单");
+        } else {
+            try {
+                for (DeliverySnapshotReader.FileDiff diff :
+                        DeliverySnapshotReader.diff(repoDir, baseSha, targetSha)) {
+                    files.add(new TaskGitDeliveryView.FileChange(diff.path(), diff.changeType(),
+                            diff.additions(), diff.deletions(), diff.binary(), diff.diff()));
+                }
+                for (DeliverySnapshotReader.CommitInfo commit :
+                        DeliverySnapshotReader.commits(repoDir, baseSha, targetSha)) {
+                    commits.add(new TaskGitDeliveryView.Commit(commit.sha(), commit.subTaskId(),
+                            commit.author(), commit.subject(), commit.at()));
+                }
+            } catch (Exception e) {
+                warnings.add("读取子任务 Git 改动失败: " + e.getMessage());
+            }
+        }
+        return new TaskGitDeliveryView.Changes(baseSha, targetSha, commits.size(), files, commits);
+    }
+
+    private TaskGitDeliveryView.Acceptance buildSubTaskAcceptance(DeliveryState taskState,
+                                                                  SubTask subTask,
+                                                                  TaskTimeline acceptanceEvent,
+                                                                  Map<String, Object> acceptancePayload,
+                                                                  Map<String, Object> boundaryPayload,
+                                                                  LatestReview latestReview,
+                                                                  Path repoDir,
+                                                                  List<String> warnings) {
+        String command = text(acceptancePayload.get("cmd"));
+        String status = text(acceptancePayload.get("status"));
+        if (status == null || !ACCEPTANCE_STATUSES.contains(status)) {
+            status = "NOT_EXECUTED";
+        }
+        Integer exitCode = firstInt(acceptancePayload.get("exitCode"));
+        Long durationMs = firstLong(acceptancePayload.get("durationMs"));
+        String environment = firstText(acceptancePayload.get("env"),
+                acceptancePayload.get("environment"));
+        String executedAt = acceptanceEvent != null && acceptanceEvent.getCreateTime() != null
+                ? acceptanceEvent.getCreateTime().toString() : null;
+        String verifiedSha = text(acceptancePayload.get("verifiedSha"));
+        String publishedSha = firstText(boundaryPayload.get("publishedSha"),
+                boundaryPayload.get("candidateSha"), boundaryPayload.get("mergedSha"));
+        // 审核通过时平台记录的 reviewedSha 即被审候选；子任务记录未单独暴露该标量时，
+        // 以审核通过的 verifiedSha 对齐（未通过/待审核不回填，保持 fail-close）。
+        String reviewedSha = latestReview != null && latestReview.result() == ReviewResult.APPROVED
+                ? verifiedSha : null;
+        String consistency = consistency(verifiedSha, publishedSha, reviewedSha, repoDir);
+        String outputSummary = firstText(acceptancePayload.get("output"),
+                acceptancePayload.get("message"));
+        AcceptanceKind kind = subTask.getAcceptanceKind() != null
+                ? subTask.getAcceptanceKind() : AcceptanceKind.DEFAULT();
+        if ((taskState == DeliveryState.VERIFYING || taskState == DeliveryState.READY_FOR_HUMAN
+                || taskState == DeliveryState.HUMAN_ACCEPTED || taskState == DeliveryState.DELIVERY_BLOCKED)
+                && kind == AcceptanceKind.AUTOMATED && command == null) {
+            warnings.add("验收类型为 AUTOMATED 但未声明验收命令，无法判定机器验收通过");
+        }
+        return new TaskGitDeliveryView.Acceptance(kind, command, status, exitCode, durationMs,
+                environment, executedAt, verifiedSha, publishedSha, consistency, outputSummary,
+                buildReviewer(latestReview));
     }
 
     @Override
@@ -238,6 +478,39 @@ public class TaskGitDeliveryServiceImpl implements TaskGitDeliveryService {
             throw new BizException(400, "驳回原因不能为空");
         }
         deliveryStateService.moveTo(task.getId(), DeliveryState.DELIVERY_BLOCKED, "HUMAN_REJECTED");
+    }
+
+    @Override
+    public void rerun(Long taskId) {
+        Task task = requireVisibleTask(taskId);
+        if (task.getStatus() == TaskStatus.DONE || task.getStatus() == TaskStatus.CANCELLED) {
+            throw new BizException(400, "任务已终态，交付面板只读，不能重跑验收");
+        }
+        if (stateOf(task) != DeliveryState.DELIVERY_BLOCKED) {
+            throw new BizException(400, "仅「交付受阻」可重跑/恢复，当前交付状态: " + stateOf(task));
+        }
+        long unfinished = countUnfinishedSubTasks(taskId);
+        if (unfinished < 0) {
+            throw new BizException(400, "无法确认子任务完成情况，请稍后重试: taskId=" + taskId);
+        }
+        if (unfinished > 0) {
+            throw new BizException(400, "任务仍有 " + unfinished + " 个子任务未完成，不能重跑/恢复");
+        }
+        TaskTimeline latestBoundary = safeLatest(taskId, TimelineEventCode.GIT_BOUNDARY_SYNCED);
+        TaskTimeline latestStateChange = safeLatest(taskId, TimelineEventCode.TASK_DELIVERY_STATE_CHANGED);
+        Map<String, Object> boundaryPayload = payloadOf(latestBoundary);
+        Map<String, Object> statePayload = payloadOf(latestStateChange);
+        if (latestBoundary == null || latestStateChange == null
+                || !"DELIVERY_BLOCKED".equals(statePayload.get("to"))
+                || latestBoundary.getId() == null || latestStateChange.getId() == null
+                || latestBoundary.getId() <= latestStateChange.getId()) {
+            throw new BizException(400, "当前交付阻断事件之后没有新的发布证据，不能直接重跑；请先修复并重新集成/验收");
+        }
+        String publishedSha = text(boundaryPayload.get("publishedSha"));
+        if (!"PUBLISHED".equals(text(boundaryPayload.get("publishStatus"))) || isBlank(publishedSha)) {
+            throw new BizException(400, "最新 git 边界事件不处于 PUBLISHED，不能直接恢复交付");
+        }
+        deliveryStateService.recoverBlockedToReadyForHuman(taskId, "RERUN_LATEST_PUBLISHED:" + publishedSha);
     }
 
     /**
@@ -331,7 +604,10 @@ public class TaskGitDeliveryServiceImpl implements TaskGitDeliveryService {
                                                      Map<String, Object> context, Map<String, Object> evidence,
                                                      Map<String, Object> boundaryPayload,
                                                      String baseBranch, Path repoDir, List<String> warnings) {
-        String baseSha = firstText(context.get(KEY_AUDIT_BASE), evidence.get("baseSha"));
+        // FIX-1：任务级视图从任务初始远端基线起算；gitAuditBase 是每次 review 后前移的
+        // 滚动审计基线，不能当任务整体 diff 的起点。存量任务以 gitRemoteBranchSha 回落。
+        String baseSha = firstText(context.get("gitTaskBaseSha"),
+                context.get("gitRemoteBranchSha"), evidence.get("baseSha"), context.get(KEY_AUDIT_BASE));
         if (baseSha == null && repoDir != null && isGitRepo(repoDir) && !isBlank(baseBranch)) {
             try {
                 baseSha = DeliverySnapshotReader.resolve(repoDir, baseBranch);
@@ -339,7 +615,12 @@ public class TaskGitDeliveryServiceImpl implements TaskGitDeliveryService {
                 log.debug("解析项目基线失败: taskId={}, branch={}, err={}", taskId, baseBranch, e.getMessage());
             }
         }
-        String mergedSha = text(boundaryPayload.get("mergedSha"));
+        Map<String, Object> published = asMap(context.get(GitBoundarySyncService.KEY_PUBLISHED));
+        // git_boundary_synced 的实际 payload 写 candidateSha/publishedSha，不再只认 mergedSha；
+        // 否则复杂任务即使已经发布，任务级改动区也会恒为空（见 LOG-20261215 / FIX-1）。
+        String mergedSha = firstText(boundaryPayload.get("mergedSha"),
+                boundaryPayload.get("publishedSha"), boundaryPayload.get("candidateSha"),
+                published.get("sha"), evidence.get("publishedSha"));
 
         List<TaskGitDeliveryView.FileChange> files = new ArrayList<>();
         List<TaskGitDeliveryView.Commit> commits = new ArrayList<>();
@@ -392,7 +673,8 @@ public class TaskGitDeliveryServiceImpl implements TaskGitDeliveryService {
                 ? latestAcceptance.getCreateTime().toString() : null;
         String verifiedSha = firstText(evidence.get("verifiedSha"), acceptancePayload.get("verifiedSha"));
         String publishedSha = firstText(evidence.get("publishedSha"),
-                boundaryPayload.get("mergedSha"));
+                boundaryPayload.get("mergedSha"), boundaryPayload.get("publishedSha"),
+                boundaryPayload.get("candidateSha"));
         String reviewedSha = text(evidence.get("reviewedSha"));
         String consistency = consistency(verifiedSha, publishedSha, reviewedSha, repoDir);
         String outputSummary = text(acceptancePayload.get("output"));

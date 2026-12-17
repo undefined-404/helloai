@@ -199,6 +199,19 @@ class ReviewCoverageCriticTest {
     }
 
     @Test
+    @DisplayName("结构化 uncertaintyHandling 给出 U1 处置：消音判据放过")
+    void unconfirmedHandledByStructuredFieldPasses() {
+        ReviewVerdict verdict = passed("[" + COVERED_ONE + "," + COVERED_TWO + "]");
+        verdict.setUncertaintyHandling(json(
+                "[{\"ref\":\"U1\",\"status\":\"assumed\",\"detail\":\"按管理员角色假设执行并披露\"}]"));
+
+        List<Finding> findings = ReviewCoverageCritic.critique(verdict, ACCEPTANCE,
+                List.of(new UncertaintyView("UNCONFIRMED", "目标服务的鉴权方式未向业主确认", "U1")));
+
+        assertThat(findings).isEmpty();
+    }
+
+    @Test
     @DisplayName("改写措辞但保留申报开头 12 字：锚点命中，放过")
     void unconfirmedHandledByNoteAnchorPasses() {
         // 申报原文与判定措辞刻意不同：只共享前 12 字锚点，验证「改写说法」不被判成消音

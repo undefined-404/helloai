@@ -26,6 +26,9 @@ public interface ReviewPort {
     /** 最新一轮审查摘要（结论/评分/评语）；无记录返回 null。 */
     ReviewSummary latestReviewSummary(Long subTaskId);
 
+    /** FIX-1：指定子任务最新一条审查记录（含 reviewer/结论/时间）；无记录返回 null。 */
+    LatestReview latestReviewBySubTaskId(Long subTaskId);
+
     /** 批量取子任务最新一轮审查摘要（按 subTaskId 索引）；无记录的子任务不出现。 */
     Map<Long, ReviewSummary> latestReviewSummaries(Collection<Long> subTaskIds);
 

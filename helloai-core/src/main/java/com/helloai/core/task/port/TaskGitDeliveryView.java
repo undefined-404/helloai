@@ -2,6 +2,7 @@ package com.helloai.core.task.port;
 
 import com.helloai.common.constant.AcceptanceKind;
 import com.helloai.common.constant.DeliveryState;
+import com.helloai.common.constant.SubTaskStatus;
 
 import java.util.List;
 
@@ -21,7 +22,8 @@ public record TaskGitDeliveryView(
         Acceptance acceptance,
         String checkoutCommand,
         Actions actions,
-        List<String> warnings) {
+        List<String> warnings,
+        List<SubTaskSummary> subTasks) {
 
     public record Workspace(
             String projectName,
@@ -93,5 +95,17 @@ public record TaskGitDeliveryView(
             /** 任务已处于终态（DONE / CANCELLED）：交付面板只读，前端隐藏修改类按钮 */
             boolean taskTerminal,
             String blockedReason) {
+    }
+
+    /** FIX-1：任务级面板的子任务交付概览；验收/审查按 subTaskId 聚合，不互相覆盖。 */
+    public record SubTaskSummary(
+            Long subTaskId,
+            String title,
+            SubTaskStatus status,
+            AcceptanceKind acceptanceKind,
+            String acceptanceStatus,
+            String reviewerVerdict,
+            String verifiedSha,
+            String publishedSha) {
     }
 }

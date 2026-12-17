@@ -52,4 +52,11 @@ public class TaskGitDeliveryController {
         taskGitDeliveryService.reject(taskId, req.getReason());
         return R.ok();
     }
+
+    @SaCheckPermission("task:edit")
+    @PostMapping("/{taskId}/delivery/rerun")
+    public R<Void> rerun(@PathVariable("taskId") Long taskId) {
+        taskGitDeliveryService.rerun(taskId);
+        return R.ok();
+    }
 }

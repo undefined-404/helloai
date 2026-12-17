@@ -43,6 +43,8 @@ class ReviewLockTtlResolverTest {
     private static ReviewProperties review(long lockTtlSeconds) {
         ReviewProperties props = new ReviewProperties();
         props.setLockTtlSeconds(lockTtlSeconds);
+        // 旧的 LLM 口径用例只验证读超时因子；FIX-6 门禁预算单列在下方专门用例。
+        props.setCandidateGateBudgetSeconds(0);
         return props;
     }
 
@@ -135,5 +137,29 @@ class ReviewLockTtlResolverTest {
     @DisplayName("initialised 场景：合法配置不抛异常")
     void initDoesNotThrowForValidConfig() {
         assertThatCode(() -> resolver(240, 180000)).doesNotThrowAnyException();
+    }
+
+    @Test
+    @DisplayName("FIX-6：锁内候选验收/复验预算计入 TTL 下限")
+    void includesCandidateGateBudget() {
+        ReviewProperties props = new ReviewProperties();
+        props.setLockTtlSeconds(240);
+        props.setCandidateGateBudgetSeconds(3600);
+        ReviewLockTtlResolver r = new ReviewLockTtlResolver(props, providers(180000));
+        r.init();
+
+        assertThat(r.effectiveTtlSeconds()).isEqualTo(180 * 2 + 3600 + 1);
+    }
+
+    @Test
+    @DisplayName("FIX-6：无 provider 配置时仍保留候选门禁预算，不返回 0")
+    void gateBudgetAppliesWithoutProviders() {
+        ReviewProperties props = new ReviewProperties();
+        props.setLockTtlSeconds(240);
+        props.setCandidateGateBudgetSeconds(3600);
+        ReviewLockTtlResolver r = new ReviewLockTtlResolver(props, new AgentProviderProperties());
+        r.init();
+
+        assertThat(r.effectiveTtlSeconds()).isEqualTo(3600);
     }
 }

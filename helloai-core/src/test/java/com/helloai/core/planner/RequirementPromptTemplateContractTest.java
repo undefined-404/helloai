@@ -87,6 +87,7 @@ class RequirementPromptTemplateContractTest {
                 // RT-5：方案层占位与消费约束
                 .contains("{{CHANGE_PLAN}}")
                 .contains("## 方案层（ChangePlan）")
+                .contains("executorSpec")
                 // RT-6：Plan 派生、垂直切片、契约收窄、测试不单列
                 .contains("**从 Plan 派生（有 ChangePlan 时）**")
                 .contains("垂直切片")
@@ -140,6 +141,10 @@ class RequirementPromptTemplateContractTest {
                 .contains("缺失证据清单")
                 .contains("missingEvidence")
                 .contains("acceptanceRef")
+                .contains("uncertaintyHandling")
+                .contains("不能省略该字段")
+                .contains("不得要求执行者重新上传")
+                .contains("变更文件")
                 // G-010 收口：技能要求下行 + 覆盖核验条款（防模板回退致审查侧不再看技能要求）
                 .contains("{{REQUIRED_SKILLS}}")
                 .contains("技能要求覆盖核验")

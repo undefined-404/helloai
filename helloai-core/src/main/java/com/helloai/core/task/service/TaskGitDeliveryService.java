@@ -1,6 +1,7 @@
 package com.helloai.core.task.service;
 
 import com.helloai.core.task.port.TaskGitDeliveryView;
+import com.helloai.core.task.port.SubTaskGitDeliveryView;
 
 /**
  * Git 交付面板聚合服务（`GT-15` / `B4-3` + `GT-16b`）：只读组装四区 + 人工验收写入口。
@@ -22,6 +23,12 @@ public interface TaskGitDeliveryService {
     TaskGitDeliveryView get(Long taskId);
 
     /**
+     * FIX-1/FIX-2：读取单个子任务范围的 Git 交付面板。
+     * 仅该子任务的 boundary/acceptance/review 参与组装；越权或不存在抛 400/403。
+     */
+    SubTaskGitDeliveryView getSubTask(Long subTaskId);
+
+    /**
      * 人工通过验收：{@code moveTo(HUMAN_ACCEPTED)}，随后重放任务收尾判据（全部子任务终态时任务转 DONE）。
      *
      * <p>前置：归属 + 任务未处于终态（{@code DONE / CANCELLED} ⇒ 只读 400）+ 状态恰为
@@ -35,4 +42,13 @@ public interface TaskGitDeliveryService {
      * <p>前置与 {@link #accept(Long)} 相同：越权 / 越态都不会因「原因合法」而写入。</p>
      */
     void reject(Long taskId, String reason);
+
+    /**
+     * FIX-3：受控重跑/恢复当前交付。
+     *
+     * <p>只在 {@code DELIVERY_BLOCKED} 时开放；仅当最新一次 git 边界事件晚于阻断事件、
+     * 状态为 PUBLISHED 且所有子任务终态时，恢复为 {@code READY_FOR_HUMAN}，
+     * 不直接写 DONE，仍由人工签收。</p>
+     */
+    void rerun(Long taskId);
 }

@@ -96,11 +96,13 @@ public class ReviewLockTtlResolver {
      */
     private long requiredMinTtlSeconds() {
         long maxReadTimeoutMs = maxReadTimeoutMs();
+        long gate = Math.max(0L, reviewProperties.getCandidateGateBudgetSeconds());
         if (maxReadTimeoutMs <= 0) {
-            return 0L;
+            return gate;
         }
         long maxReadTimeoutSeconds = (maxReadTimeoutMs + 999L) / 1000L;
-        return maxReadTimeoutSeconds * maxLlmCallsPerReview() + TTL_MARGIN_SECONDS;
+        // FIX-6：TTL 不仅守护 LLM，也守护锁内的候选验收/复验确定性门禁。
+        return maxReadTimeoutSeconds * maxLlmCallsPerReview() + gate + TTL_MARGIN_SECONDS;
     }
 
     /**

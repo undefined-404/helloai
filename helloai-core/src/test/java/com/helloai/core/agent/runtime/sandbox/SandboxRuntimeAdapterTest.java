@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -53,6 +54,15 @@ class SandboxRuntimeAdapterTest {
         props.setUrl("http://localhost:8090");
         props.setApiKey("dev-test-key");
         props.setReuseEnabled(true);
+        return props;
+    }
+
+    private OpenSandboxProperties propsWithJavaPreset() {
+        OpenSandboxProperties props = props();
+        OpenSandboxProperties.Spec java = new OpenSandboxProperties.Spec();
+        java.setImage("maven:3.9-eclipse-temurin-17");
+        java.setTimeoutSeconds(1800L);
+        props.setSpecPresets(Map.of("java", java));
         return props;
     }
 
@@ -234,6 +244,30 @@ class SandboxRuntimeAdapterTest {
         assertThat(runtime.lastTimeout).isEqualTo(42);
         assertThat(runtime.lastOrigin).isEqualTo(SandboxCallOrigin.REVIEWER);
         assertThat(runtime.lastRound).isEqualTo(3);
+    }
+
+    @Test
+    @DisplayName("executeWithSpecName：按规格名解析 java 规格并保留执行者来源与轮次")
+    void executeWithSpecNameShouldResolvePreset() {
+        adapter(propsWithJavaPreset()).executeWithSpecName(600L, "java", "mvn -v", 1800,
+                SandboxCallOrigin.EXECUTOR, 2);
+
+        assertThat(runtime.lastSpec).isNotNull();
+        assertThat(runtime.lastSpec.image()).isEqualTo("maven:3.9-eclipse-temurin-17");
+        assertThat(runtime.lastSpec.timeoutSeconds()).isEqualTo(1800L);
+        assertThat(runtime.lastOrigin).isEqualTo(SandboxCallOrigin.EXECUTOR);
+        assertThat(runtime.lastRound).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("executeWithSpecName：规格名不存在 ⇒ 结构化失败，绝不回落默认规格")
+    void executeWithSpecNameShouldFailClosedOnMissingPreset() {
+        ExecuteResponse response = adapter(props()).executeWithSpecName(600L, "kotlin", "mvn -v",
+                1800, SandboxCallOrigin.EXECUTOR, 2);
+
+        assertThat(response.exitCode()).isEqualTo(SandboxExecutionService.EXIT_CODE_SPEC_NOT_FOUND);
+        assertThat(response.output()).contains("kotlin");
+        assertThat(runtime.lastSpec).isNull();
     }
 
     @Test

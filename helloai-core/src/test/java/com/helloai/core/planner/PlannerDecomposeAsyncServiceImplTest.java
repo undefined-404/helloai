@@ -1456,7 +1456,7 @@ class PlannerDecomposeAsyncServiceImplTest {
                 AgentResult.success("""
                         [{"title":"第一步","content":"c","deliverable":"交付物说明文档清单",
                           "acceptance":"验收判据说明文字内容",
-                          "constraints":"任务特有约束：不要改接口；验收命令不得包含 git（执行沙箱无 git），只断言文件与内容。"}]
+                          "constraints":"任务特有约束：不要改接口；验收命令不得包含 git（验收层按 no-git 契约禁止 git），只断言文件与内容。"}]
                         """, "stop", "llm", 100));
         staged(draft(11L));
 
@@ -1616,6 +1616,109 @@ class PlannerDecomposeAsyncServiceImplTest {
         assertThat(evidence)
                 .containsEntry("baseSha", "abc123")
                 .containsEntry("status", "PARTIAL");
+    }
+
+    @Test
+    @DisplayName("repoUrl 不再自动视为外部执行者：agentPolicy 为空时任务包不追加外部契约")
+    void repoUrlWithoutExternalPolicyShouldNotAppendExternalContract() {
+        Map<String, Object> context = new HashMap<>();
+        context.put(RequirementPackageParser.CONTEXT_KEY_REQUIREMENT_PACKAGE,
+                Map.of("goal", "商品导入发布"));
+        context.put(RepoDeclaration.KEY_REPO_URL, "https://github.com/acme/repo");
+        context.put(RepoDeclaration.KEY_WORKSPACE_AUTO, true);
+        context.put(TaskContextKeys.CONVERSATION_ID, 42L);
+        TaskView task = new TaskView(TASK_ID, "商品导入发布", "需要同步仓库", null, null, null, null, null,
+                TaskStatus.PLANNING, null, null, context, null, null, null, null);
+        when(taskService.getView(TASK_ID)).thenReturn(task);
+        when(workspaceSyncService.ensureSynced(eq(TASK_ID), any(RepoDeclaration.class),
+                eq(42L), eq(true))).thenReturn(new WorkspaceSyncService.Result(
+                WorkspaceSyncService.Status.READY, 7L, "abc123", null, "ok"));
+        EvidencePack pack = new EvidencePack("abc123", "PARTIAL",
+                List.of("未发现测试 / 构建命令"), List.of(), List.of(), List.of(), List.of(), List.of(),
+                List.of(), List.of(), List.of());
+        when(repoReconService.ensureRecon(7L, "abc123")).thenReturn(pack);
+        when(plannerAgentPicker.pickForTask(TASK_ID)).thenReturn(llmPlanner());
+        when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class))).thenReturn(
+                AgentResult.success("""
+                        [{"title":"商品导入","content":"c","deliverable":"交付物说明文档清单","acceptance":"验收判据说明文字内容"}]
+                        """, "stop", "llm", 100));
+        staged(draft(11L));
+
+        asyncService.executeDecompose(TASK_ID, "attempt-test", 1);
+
+        assertThat(captureUserPrompt())
+                .doesNotContain("## 外部执行者契约（本任务强制）")
+                .doesNotContain("外部执行者只提交")
+                .contains("提交与推送由平台按执行者接入类型处理");
+    }
+
+    @Test
+    @DisplayName("全外部执行者任务仍追加外部契约与外部 branch/trailer 约束")
+    void externalOnlyPolicyShouldAppendExternalContract() {
+        Map<String, Object> context = new HashMap<>();
+        context.put(RequirementPackageParser.CONTEXT_KEY_REQUIREMENT_PACKAGE,
+                Map.of("goal", "商品导入发布"));
+        context.put(RepoDeclaration.KEY_REPO_URL, "https://github.com/acme/repo");
+        context.put(RepoDeclaration.KEY_WORKSPACE_AUTO, true);
+        context.put(TaskContextKeys.CONVERSATION_ID, 42L);
+        Map<String, Object> policy = TaskAgentPolicy.build(null, List.of(1L), null, null, null);
+        TaskView task = new TaskView(TASK_ID, "商品导入发布", "需要同步仓库", null, null, null, null, policy,
+                TaskStatus.PLANNING, null, null, context, null, null, null, null);
+        when(taskService.getView(TASK_ID)).thenReturn(task);
+        when(agentService.listProfilesByIds(List.of(1L))).thenReturn(List.of(cliExecutor()));
+        when(workspaceSyncService.ensureSynced(eq(TASK_ID), any(RepoDeclaration.class),
+                eq(42L), eq(true))).thenReturn(new WorkspaceSyncService.Result(
+                WorkspaceSyncService.Status.READY, 7L, "abc123", null, "ok"));
+        EvidencePack pack = new EvidencePack("abc123", "PARTIAL",
+                List.of("未发现测试 / 构建命令"), List.of(), List.of(), List.of(), List.of(), List.of(),
+                List.of(), List.of(), List.of());
+        when(repoReconService.ensureRecon(7L, "abc123")).thenReturn(pack);
+        when(plannerAgentPicker.pickForTask(TASK_ID)).thenReturn(llmPlanner());
+        when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class))).thenReturn(
+                AgentResult.success("""
+                        [{"title":"商品导入","content":"c","deliverable":"交付物说明文档清单","acceptance":"验收判据说明文字内容"}]
+                        """, "stop", "llm", 100));
+        staged(draft(11L));
+
+        asyncService.executeDecompose(TASK_ID, "attempt-test", 1);
+
+        assertThat(captureUserPrompt())
+                .contains("## 外部执行者契约（本任务强制）")
+                .contains("外部执行者只提交平台下发的执行者分支");
+    }
+
+    @Test
+    @DisplayName("空 agentPolicy 且平台只有外部执行者 → 仍按全外部契约规划")
+    void emptyAgentPolicyWithOnlyExternalProfilesShouldAppendExternalContract() {
+        Map<String, Object> context = new HashMap<>();
+        context.put(RequirementPackageParser.CONTEXT_KEY_REQUIREMENT_PACKAGE,
+                Map.of("goal", "商品导入发布"));
+        context.put(RepoDeclaration.KEY_REPO_URL, "https://github.com/acme/repo");
+        context.put(RepoDeclaration.KEY_WORKSPACE_AUTO, true);
+        context.put(TaskContextKeys.CONVERSATION_ID, 42L);
+        TaskView task = new TaskView(TASK_ID, "商品导入发布", "需要同步仓库", null, null, null, null, null,
+                TaskStatus.PLANNING, null, null, context, null, null, null, null);
+        when(taskService.getView(TASK_ID)).thenReturn(task);
+        when(agentService.listProfilesByRole(AgentRole.EXECUTOR)).thenReturn(List.of(cliExecutor()));
+        when(workspaceSyncService.ensureSynced(eq(TASK_ID), any(RepoDeclaration.class),
+                eq(42L), eq(true))).thenReturn(new WorkspaceSyncService.Result(
+                WorkspaceSyncService.Status.READY, 7L, "abc123", null, "ok"));
+        EvidencePack pack = new EvidencePack("abc123", "PARTIAL",
+                List.of("未发现测试 / 构建命令"), List.of(), List.of(), List.of(), List.of(), List.of(),
+                List.of(), List.of(), List.of());
+        when(repoReconService.ensureRecon(7L, "abc123")).thenReturn(pack);
+        when(plannerAgentPicker.pickForTask(TASK_ID)).thenReturn(llmPlanner());
+        when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class))).thenReturn(
+                AgentResult.success("""
+                        [{"title":"商品导入","content":"c","deliverable":"交付物说明文档清单","acceptance":"验收判据说明文字内容"}]
+                        """, "stop", "llm", 100));
+        staged(draft(11L));
+
+        asyncService.executeDecompose(TASK_ID, "attempt-test", 1);
+
+        assertThat(captureUserPrompt())
+                .contains("## 外部执行者契约（本任务强制）")
+                .contains("外部执行者只提交平台下发的执行者分支");
     }
 
     @Test
@@ -2824,6 +2927,36 @@ class PlannerDecomposeAsyncServiceImplTest {
         assertThat(drafts.get(1).context())
                 .as("未声明 acceptanceCommand 的草案不得写入该键（缺键 == 未声明，不是「空命令」）")
                 .doesNotContainKey(SubTaskContextKeys.ACCEPTANCE_COMMAND);
+    }
+
+    @Test
+    @DisplayName("内部执行规格：草案 executorSpec=java 写入子任务上下文；非字符串形态不落键")
+    void shouldPersistExecutorSpecIntoContext() {
+        when(taskService.getView(TASK_ID)).thenReturn(planningTask());
+        when(plannerAgentPicker.pickForTask(TASK_ID)).thenReturn(llmPlanner());
+        when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class))).thenReturn(
+                AgentResult.success("""
+                        [
+                          {"title":"实现 EnvUtils","content":"实现工具类","deliverable":"EnvUtils.java",
+                           "acceptance":"运行 mvn test 输出含 BUILD SUCCESS","acceptanceKind":"AUTOMATED",
+                           "acceptanceCommand":{"cmd":"mvn -B test -DskipTests=false && echo ACCEPTANCE_OK",
+                                                "spec":"java","timeoutSeconds":1800},
+                           "executorSpec":"java","priority":"HIGH"},
+                          {"title":"写说明文档","content":"写 README","deliverable":"README.md",
+                           "acceptance":"报告含 ≥5 个章节","acceptanceKind":"STRUCTURAL",
+                           "executorSpec":123,"priority":"MEDIUM"}
+                        ]
+                        """, "stop", "llm", 100));
+        staged(draftFull(11L, "HIGH", Map.of()), draftFull(12L, "MEDIUM", Map.of()));
+
+        asyncService.executeDecompose(TASK_ID, "attempt-test", 1);
+
+        List<SubTaskDraft> drafts = savedDrafts();
+        assertThat(drafts).hasSize(2);
+        assertThat(drafts.get(0).context())
+                .containsEntry(SubTaskContextKeys.EXECUTOR_SPEC, "java");
+        assertThat(drafts.get(1).context())
+                .doesNotContainKey(SubTaskContextKeys.EXECUTOR_SPEC);
     }
 
     @Test

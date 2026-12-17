@@ -91,5 +91,12 @@ public interface SubTaskReviewService {
          * 消费前经 {@code ReviewCoverageParser.parse} 归一。
          */
         private JsonNode coverage;
+        /**
+         * UNCONFIRMED 申报的结构化处置（`FIX-7`）：数组元素形如
+         * {ref: "U2", status: "assumed|verified|reported|blocked", detail: "处置说明"}。
+         * 与 coverage 一样防御承接；平台机械核对时把 ref/detail 纳入“已处理”文本面，
+         * 避免 reviewer 只在自由文本中换说法导致编号匹配失败。
+         */
+        private JsonNode uncertaintyHandling;
     }
 }

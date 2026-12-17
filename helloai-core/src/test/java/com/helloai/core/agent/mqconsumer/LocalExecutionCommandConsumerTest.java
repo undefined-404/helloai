@@ -8,6 +8,7 @@ import com.helloai.common.constant.TimelineEventCode;
 import com.helloai.core.agent.command.ExecutionResultHandler;
 import com.helloai.core.agent.domain.ExecutionCommand;
 import com.helloai.core.agent.entity.Agent;
+import com.helloai.core.agent.entity.AgentExecutionRecord;
 import com.helloai.core.agent.runtime.AgentContext;
 import com.helloai.core.agent.runtime.AgentExecutionResult;
 import com.helloai.core.agent.runtime.AgentRuntime;
@@ -37,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -119,6 +121,10 @@ class LocalExecutionCommandConsumerTest {
      */
     @BeforeEach
     void stubCommitCoordinatorAsNonGitTask() {
+        AgentExecutionRecord current = new AgentExecutionRecord();
+        current.setId(44L);
+        current.setStatus(ExecutionStatus.RUNNING);
+        lenient().when(agentExecutionRecordService.getById(44L)).thenReturn(current);
         lenient().when(commitCoordinator.commitIfDeclared(any(), any(), any(), any(), any(), any()))
                 .thenReturn(new ExecutorCommitCoordinator.Outcome(
                         ExecutorCommitCoordinator.Status.NOT_APPLICABLE, null, null, "非 git 任务"));
@@ -182,6 +188,42 @@ class LocalExecutionCommandConsumerTest {
             verify(taskTimelinePort).recordEvent(
                     33L, 22L, "sub_task_execute_start", AgentRole.EXECUTOR, 11L,
                     Map.of("executor", "agent_runtime"));
+        }
+
+        @Test
+        @DisplayName("should discard stale runtime result before side effects when record no longer RUNNING")
+        void shouldDiscardStaleResultWhenRecordNotRunning() {
+            setAgentRuntime();
+            SubTaskSnapshot subTask = subTask();
+            Agent agent = agent();
+            AgentContext ctx = assembledContext();
+            AgentExecutionRecord stale = new AgentExecutionRecord();
+            stale.setId(44L);
+            stale.setStatus(ExecutionStatus.TIMEOUT);
+
+            when(subTaskQueryPort.findById(22L)).thenReturn(subTask);
+            when(agentService.getById(11L)).thenReturn(agent);
+            when(agentExecutionRecordService.markRunning(44L)).thenReturn(true);
+            when(agentExecutionRecordService.getById(44L)).thenReturn(stale);
+            when(agentMcpServerService.getEnabledToolsForAccess(11L, AgentAccessType.API_KEY_LLM))
+                    .thenReturn(List.of("submitResult"));
+            when(executionEnvironmentProvider.resolve(AgentAccessType.API_KEY_LLM))
+                    .thenReturn(new LocalProcessEnvironment());
+            when(contextAssembler.assemble(any(), any(), any(), any(), any())).thenReturn(ctx);
+            when(agentRuntime.execute(any(AgentContext.class)))
+                    .thenReturn(AgentExecutionResult.builder()
+                            .status(ExecutionStatus.SUCCESS)
+                            .output("late result")
+                            .build());
+
+            localExecutionCommandConsumer.consume(baseCommand());
+
+            verify(contextAssembler, never()).afterTurn(any(), any(), anyInt(), any());
+            verify(commitCoordinator, never()).commitIfDeclared(any(), any(), any(), any(), any(), any());
+            verify(executionResultHandler, never()).applyResultAtomically(any(), any(), any(), any());
+            verify(taskTimelinePort).recordEvent(eq(33L), eq(22L),
+                    eq("sub_task_execute_result_discarded"), eq(AgentRole.EXECUTOR), eq(11L),
+                    argThat((Map<String, Object> m) -> "record_not_running".equals(m.get("reason"))));
         }
 
         @Test

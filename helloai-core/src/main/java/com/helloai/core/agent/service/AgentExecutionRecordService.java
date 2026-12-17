@@ -165,6 +165,9 @@ public interface AgentExecutionRecordService extends IService<AgentExecutionReco
      */
     void touchProgress(Long subTaskId, OffsetDateTime at);
 
+    /** FIX-5：按执行记录 ID 精确归属更新进展（旧 attempt 不能刷新新尝试）。 */
+    void touchProgressByRecordId(Long recordId, OffsetDateTime at);
+
     // ══════════════════════════════════════════════════════════════
     //  B5.2 Fleet 成本选人：成本画像聚合（agent_execution_record 派生）
     // ══════════════════════════════════════════════════════════════

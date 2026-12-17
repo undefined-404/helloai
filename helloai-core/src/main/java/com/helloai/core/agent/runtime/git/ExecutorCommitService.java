@@ -25,7 +25,8 @@ import java.util.Optional;
  *
  * <h2>为什么由平台代写（一条被明确记下来的豁免）</h2>
  * <p>写者切分是「{@code -s*-a*} 归执行 agent，{@code t{taskId}} 恒由平台写」。内部 LLM 在沙箱里
- * <b>只改文件、不跑 git</b>（镜像无 git + 默认禁网），它的 {@code a{n}} 只能由平台代 commit。
+ * <b>只改文件、不跑 git</b>（平台 no-git 契约 + 工具层拦截；默认规格禁网，Java 规格仅放行
+ * Maven Central），它的 {@code a{n}} 只能由平台代 commit。
  * <b>这条豁免只对「执行者不执行 git」成立</b>——外部 agent 的 {@code a{n}} 仍由它自己写。</p>
  *
  * <h2>★为什么绝不 checkout（本类最容易被改错的一处）</h2>

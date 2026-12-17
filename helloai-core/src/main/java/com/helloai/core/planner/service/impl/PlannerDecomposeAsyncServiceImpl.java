@@ -153,7 +153,7 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
               禁止写「提交由平台统一完成」「不要执行 git 命令」「平台会代提交」等表述。
             - 不要安排依赖 `internal_*` 工具、平台工作区 `/workspace/repo` 或平台沙箱勘察的子任务。
             - `acceptanceCommand` 只用相对仓库根的路径（如 `./foo` 或 `foo`），不要写 `/workspace/repo` 绝对路径；
-              **禁止任何 git 命令**（`git ls-files` / `git status` / `git branch -r` 等）：验收机沙箱镜像不提供 git，
+              **禁止任何 git 命令**（`git ls-files` / `git status` / `git branch -r` 等）：验收层按 no-git 契约禁止 git，
               出现 git 会被判「环境不可用」而卡住发布；「已提交 / 已跟踪 / 已推送到执行者分支」由平台按执行者分支校验。
               其余按子任务性质二选一：
               · 需要跑测试：命令可执行且离线可跑（默认镜像无外网；`mvn` 类命令**必须显式写 `"spec": "java"`**
@@ -725,6 +725,10 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
                 ? String.join(", ", draft.requiredSkills()) : "（草案未指派技能）";
         String constraints = draft.constraints() != null && !draft.constraints().isBlank()
                 ? draft.constraints() : "（草案无约束）";
+        String platformInline = PlatformInlineConstraints.render();
+        if (externalExecutorOnly(task)) {
+            platformInline += PlatformInlineConstraints.renderExternal();
+        }
         return template
                 .replace("{{TASK_TITLE}}", task.title() != null ? task.title() : "")
                 .replace("{{TASK_ARCHETYPE}}", archetype.name())
@@ -743,7 +747,7 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
                 .replace("{{SKILL_CATALOG}}", renderSkillCatalog())
                 .replace("{{CONSTRAINT_DOC_CATALOG}}", renderConstraintDocCatalog())
                 .replace("{{CONSTRAINT_DEFAULT_SET}}", renderConstraintDefaultSet(archetype))
-                .replace("{{PLATFORM_INLINE_CONSTRAINTS}}", PlatformInlineConstraints.render())
+                .replace("{{PLATFORM_INLINE_CONSTRAINTS}}", platformInline)
                 .replace("{{TASK_CONTEXT_SNAPSHOT}}", renderSnapshotSafely(task))
                 .replace("{{REQUIREMENT_PACKAGE}}", renderRequirementPackage(task))
                 .replace("{{EXECUTION_ENV}}", renderExecutionEnv(task));
@@ -853,13 +857,14 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
         // 同一个序号就指向了另一份文件（判据 32：作用域与产出一次算完）。
         // GT-9：执行者全为外部 CLI 时，提示词必须提前告知「提交/push 由执行者自己做」，
         // 否则规划器按内部 LLM 口径写出「提交由平台统一完成」的反向约束。
-        // git 任务只能由外部 CLI 执行（沙箱无 git）；声明了 repoUrl 即按外部执行者契约处理，
-        // 不再只看 agentPolicy——工作台转出的任务 agentPolicy 常为空。
-        boolean externalOnly = externalExecutorOnly(task)
-                || RepoDeclaration.fromContext(task.context()).hasRepoUrl();
+        // 外部执行者契约只在任务显式限定为全外部 CLI 时追加；repoUrl 不再等于外部执行者——
+        // 内部 LLM 也能在平台本地仓改文件、由平台 JGit 代提交/推送（Java/Maven 自检走 executorSpec）。
+        // 空 agentPolicy 且平台根本没有内部执行者时，仍按全外部口径规划，兼容只用 CLI 的部署。
+        boolean externalOnly = externalExecutorOnly(task);
         RenderedDecomposePrompt renderedPrompt = renderPrompt(task, decision, requirementSpec,
                 evidenceSummary, changePlan);
         String prompt = externalOnly ? renderedPrompt.prompt() + EXTERNAL_EXECUTOR_CONTRACT
+                + "\n" + PlatformInlineConstraints.renderExternal()
                 : renderedPrompt.prompt();
 
         AgentTask agentTask = AgentTask.builder()
@@ -1500,7 +1505,15 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
     private boolean externalExecutorOnly(TaskView task) {
         List<Long> executorIds = TaskAgentPolicy.executorAgentIds(task.agentPolicy());
         if (executorIds.isEmpty()) {
-            return false;
+            // 空策略不直接判外部：只要平台存在内部执行者，就保留中立任务包；
+            // 仅当这是 git 任务且平台全部执行者画像都是 CLI_CLIENT 时才按全外部处理。
+            if (!RepoDeclaration.fromContext(task.context()).hasRepoUrl()) {
+                return false;
+            }
+            List<AgentProfileSnapshot> allProfiles = agentService.listProfilesByRole(AgentRole.EXECUTOR);
+            return allProfiles != null && !allProfiles.isEmpty()
+                    && allProfiles.stream().allMatch(p -> p != null
+                    && p.accessType() == AgentAccessType.CLI_CLIENT);
         }
         List<AgentProfileSnapshot> profiles = agentService.listProfilesByIds(executorIds);
         return profiles != null && profiles.size() == executorIds.size()
@@ -2188,6 +2201,12 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
                 acceptanceCommand = injectAcceptanceSpec(sanitizeAcceptanceCommand(task, acceptanceCommand));
                 context.put(SubTaskContextKeys.ACCEPTANCE_COMMAND, acceptanceCommand);
             }
+            // 执行规格：只有草案显式声明才写入；缺失时由执行链在读取侧沿 acceptanceCommand.spec 回落。
+            // 不在这里复制 acceptance 的 spec，避免任务编辑验收命令后出现两份不同步的规格。
+            String executorSpec = resolveExecutorSpec(item);
+            if (executorSpec != null) {
+                context.put(SubTaskContextKeys.EXECUTOR_SPEC, executorSpec);
+            }
             // TD-11：验收契约可满足性标注（**只标注，不改任何既有字段、不阻断落库**）。
             // 挂在此处 = 「uncertainties 已归一化、dependsOn 已可解析」的时点。TD-5 的校验器
             // 物理上看不到 uncertainties（签名里就没有），所以「验收要求取回外部实证」×
@@ -2342,6 +2361,25 @@ public class PlannerDecomposeAsyncServiceImpl implements PlannerDecomposeAsyncSe
             return null;
         }
         return out;
+    }
+
+    /**
+     * 取草案声明的内部执行者沙箱规格名（可选）。
+     *
+     * <p>非法形态只忽略自身（与其它可选字段的 JsonNode 防御口径一致），不击穿整批拆解；
+     * 规格是否存在于配置中由沙箱层 fail-close，避免规划域复制配置目录。</p>
+     */
+    private String resolveExecutorSpec(PlanDraftItem item) {
+        JsonNode node = item.getExecutorSpecNode();
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (!node.isTextual()) {
+            log.debug("executorSpec 非字符串，已忽略: type={}", node.getNodeType());
+            return null;
+        }
+        String value = node.asText().trim();
+        return value.isEmpty() ? null : value;
     }
 
     /** 只取非空白字符串（JSONB / JsonNode 里数字、布尔、对象一律视为脏值 ⇒ {@code null}）。 */

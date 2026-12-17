@@ -2,6 +2,7 @@ package com.helloai.core.agent.runtime.sandbox.impl;
 
 import com.alibaba.opensandbox.sandbox.Sandbox;
 import com.alibaba.opensandbox.sandbox.domain.models.execd.executions.Execution;
+import com.alibaba.opensandbox.sandbox.domain.models.execd.executions.ExecutionHandlers;
 import com.alibaba.opensandbox.sandbox.domain.models.execd.executions.OutputMessage;
 import com.alibaba.opensandbox.sandbox.domain.models.execd.executions.RunCommandRequest;
 import com.alibaba.opensandbox.sandbox.domain.models.execd.filesystem.EntryInfo;
@@ -24,6 +25,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
@@ -64,7 +66,8 @@ public class OpenSandboxRuntime implements SandboxRuntime {
     static final int MAX_TIMEOUT_SECONDS = 300;
 
     /**
-     * 平台来源（{@link SandboxCallOrigin#PLATFORM}，如验收机）的命令超时上限（秒）。
+     * 平台来源（{@link SandboxCallOrigin#PLATFORM}，如验收机）以及显式指定规格的内部执行者
+     * 的命令超时上限（秒）。
      *
      * <p>验收命令（Maven 首次拉依赖等）声明 1800s 是合理配置；仍按 300s 截断会让
      * 「声明给足的超时」在平台侧被静默砍掉，命令被 execd 以 signal: killed 终止后
@@ -106,7 +109,7 @@ public class OpenSandboxRuntime implements SandboxRuntime {
         if (command == null || command.isBlank()) {
             return new ExecuteResponse("command must not be blank", ExecuteResponse.EXIT_CODE_ERROR, false);
         }
-        long timeoutSec = resolveTimeoutSeconds(timeoutSeconds, origin);
+        long timeoutSec = resolveTimeoutSeconds(timeoutSeconds, origin, spec);
         SandboxSpec effective = spec != null ? spec : SandboxSpecMapper.toDomain(properties.getSpec());
         long start = System.currentTimeMillis();
         Long contextId = ref.contextId();
@@ -203,36 +206,89 @@ public class OpenSandboxRuntime implements SandboxRuntime {
     private ExecuteResponse runCommand(Long contextId, Sandbox sandbox, String command,
                                        long timeoutSec, long start) {
         String sandboxId = sandbox.getId();
-        Execution execution = sandbox.commands().run(
-                RunCommandRequest.builder()
-                        .command(command)
-                        .workingDirectory(WORKSPACE_DIR)
-                        .timeout(Duration.ofSeconds(timeoutSec))
-                        .build());
+        Thread worker = Thread.currentThread();
+        AtomicReference<String> executionId = new AtomicReference<>();
+        AtomicBoolean finished = new AtomicBoolean(false);
+        // FIX-6：CancellableToolExecutor 超时后 future.cancel(true) 只会中断等待线程，不能让
+        // execd 中的长命令继续写工作区。SDK 的 run() 在 init 事件中给出执行 id；Watchdog 在
+        // 等待线程被中断时调用 commands.interrupt(id) 尽力终止远端命令（仍是协作式尽力而为，
+        // 不宣称能打断不受 SDK 控制的额外子进程）。
+        Thread watchdog = new Thread(() -> {
+            while (!finished.get() && !worker.isInterrupted()) {
+                try {
+                    Thread.sleep(25L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+            if (!finished.get() && worker.isInterrupted()) {
+                interruptExecution(sandbox, executionId.get(), contextId);
+            }
+        }, "sandbox-cancel-watchdog-" + sandboxId);
+        watchdog.setDaemon(true);
+        watchdog.start();
+        try {
+            Execution execution = sandbox.commands().run(
+                    RunCommandRequest.builder()
+                            .command(command)
+                            .workingDirectory(WORKSPACE_DIR)
+                            .timeout(Duration.ofSeconds(timeoutSec))
+                            .handlers(ExecutionHandlers.builder()
+                                    .onInit(init -> executionId.set(init.getId()))
+                                    .build())
+                            .build());
 
-        int exitCode = execution.getExitCode() != null ? execution.getExitCode() : ExecuteResponse.EXIT_CODE_ERROR;
-        String output = renderOutput(execution);
-        long elapsedMillis = System.currentTimeMillis() - start;
-        String timeoutHint = null;
-        if (exitCode == ExecuteResponse.EXIT_CODE_ERROR && killedByExecd(execution)) {
-            // execd 强杀进程时报 signal: killed，SDK 不给数值退出码 ⇒ 平台侧原样读成 -1。
-            // 还原为 124（超时/环境终止），避免被验收机读成「通道错误、命令未真正执行」。
-            exitCode = ExecuteResponse.EXIT_CODE_TIMEOUT;
-            timeoutHint = "[helloai] 命令被沙箱强制终止（signal: killed；已按超时上限 "
-                    + timeoutSec + "s 执行 " + elapsedMillis / 1000 + "s）；这不是代码不通过。";
+            int exitCode = execution.getExitCode() != null ? execution.getExitCode() : ExecuteResponse.EXIT_CODE_ERROR;
+            String output = renderOutput(execution);
+            long elapsedMillis = System.currentTimeMillis() - start;
+            String timeoutHint = null;
+            if (exitCode == ExecuteResponse.EXIT_CODE_ERROR && killedByExecd(execution)) {
+                // execd 强杀进程时报 signal: killed，SDK 不给数值退出码 ⇒ 平台侧原样读成 -1。
+                // 还原为 124（超时/环境终止），避免被验收机读成「通道错误、命令未真正执行」。
+                exitCode = ExecuteResponse.EXIT_CODE_TIMEOUT;
+                timeoutHint = "[helloai] 命令被沙箱强制终止（signal: killed；已按超时上限 "
+                        + timeoutSec + "s 执行 " + elapsedMillis / 1000 + "s）；这不是代码不通过。";
+            }
+            boolean truncated = output.length() > MAX_OUTPUT_CHARS;
+            if (truncated) {
+                output = output.substring(0, MAX_OUTPUT_CHARS);
+            }
+            if (timeoutHint != null && !truncated) {
+                output = output.isEmpty() ? timeoutHint : output + "\n" + timeoutHint;
+            }
+            log.info("OpenSandboxRuntime: command finished id={}, contextId={}, exitCode={}, "
+                            + "truncated={}, outputChars={}, costMs={}",
+                    sandboxId, contextId, exitCode, truncated, output.length(),
+                    System.currentTimeMillis() - start);
+            return new ExecuteResponse(output, exitCode, truncated);
+        } finally {
+            finished.set(true);
+            watchdog.interrupt();
+            if (Thread.interrupted()) {
+                interruptExecution(sandbox, executionId.get(), contextId);
+                Thread.currentThread().interrupt();
+            }
         }
-        boolean truncated = output.length() > MAX_OUTPUT_CHARS;
-        if (truncated) {
-            output = output.substring(0, MAX_OUTPUT_CHARS);
+    }
+
+    private void interruptExecution(Sandbox sandbox, String executionId, Long contextId) {
+        if (executionId == null || executionId.isBlank()) {
+            return;
         }
-        if (timeoutHint != null && !truncated) {
-            output = output.isEmpty() ? timeoutHint : output + "\n" + timeoutHint;
+        boolean wasInterrupted = Thread.interrupted();
+        try {
+            sandbox.commands().interrupt(executionId);
+            log.warn("OpenSandboxRuntime: 等待线程被中断，已请求沙箱终止远端命令 executionId={}, contextId={}",
+                    executionId, contextId);
+        } catch (Exception e) {
+            log.warn("OpenSandboxRuntime: 远端命令终止请求失败 executionId={}, contextId={}, err={}",
+                    executionId, contextId, e.getMessage());
+        } finally {
+            if (wasInterrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
-        log.info("OpenSandboxRuntime: command finished id={}, contextId={}, exitCode={}, "
-                        + "truncated={}, outputChars={}, costMs={}",
-                sandboxId, contextId, exitCode, truncated, output.length(),
-                System.currentTimeMillis() - start);
-        return new ExecuteResponse(output, exitCode, truncated);
     }
 
     @Override
@@ -473,22 +529,38 @@ public class OpenSandboxRuntime implements SandboxRuntime {
         }
     }
 
-    /** 解析命令超时（默认 300s；普通调用钳制到 [1, 300]，平台来源钳制到 [1, 1800]）。 */
+    /** 解析命令超时（默认 300s；普通调用钳制到 [1, 300]，平台来源/显式规格执行者钳制到上限）。 */
     static long resolveTimeoutSeconds(Integer timeoutSeconds) {
-        return resolveTimeoutSeconds(timeoutSeconds, SandboxCallOrigin.EXECUTOR);
+        return resolveTimeoutSeconds(timeoutSeconds, SandboxCallOrigin.EXECUTOR, null);
     }
 
     /**
      * 解析命令超时。
      *
-     * <p>普通调用（执行者 / 核验者）维持 300s 上限；平台验收来源允许 1800s，
-     * 否则 planner 按规范声明的 {@code timeoutSeconds: 1800} 会被静默截成 300s。</p>
+     * <p>普通调用（默认规格执行者 / 核验者）维持 300s 上限；平台验收来源允许 1800s，
+     * 否则 planner 按规范声明的 {@code timeoutSeconds: 1800} 会被静默截成 300s。
+     * 内部执行者显式选择了规格（如 java）时，上限取该规格预算（并封顶 1800s）——Maven 首次
+     * 拉依赖会超过 300s，否则「给了 Java/Maven」仍会在首次构建时被截断。</p>
      */
     static long resolveTimeoutSeconds(Integer timeoutSeconds, SandboxCallOrigin origin) {
+        return resolveTimeoutSeconds(timeoutSeconds, origin, null);
+    }
+
+    /**
+     * 解析命令超时（含显式规格预算）。
+     *
+     * @param spec 调用方显式传入的规格；{@code null} ⇒ 默认规格（不因默认规格 lifetime 放宽）
+     */
+    static long resolveTimeoutSeconds(Integer timeoutSeconds, SandboxCallOrigin origin, SandboxSpec spec) {
         long resolved = timeoutSeconds != null && timeoutSeconds > 0
                 ? timeoutSeconds : DEFAULT_TIMEOUT_SECONDS;
-        int limit = origin == SandboxCallOrigin.PLATFORM
-                ? MAX_PLATFORM_TIMEOUT_SECONDS : MAX_TIMEOUT_SECONDS;
+        long limit = MAX_TIMEOUT_SECONDS;
+        if (origin == SandboxCallOrigin.PLATFORM) {
+            limit = MAX_PLATFORM_TIMEOUT_SECONDS;
+        } else if (origin == SandboxCallOrigin.EXECUTOR && spec != null) {
+            long specBudget = spec.timeoutSeconds() > 0 ? spec.timeoutSeconds() : MAX_TIMEOUT_SECONDS;
+            limit = Math.min(Math.max(MAX_TIMEOUT_SECONDS, specBudget), MAX_PLATFORM_TIMEOUT_SECONDS);
+        }
         return Math.min(resolved, limit);
     }
 

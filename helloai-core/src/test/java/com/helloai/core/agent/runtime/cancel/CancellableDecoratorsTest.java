@@ -124,6 +124,25 @@ class CancellableDecoratorsTest {
     }
 
     @Test
+    @DisplayName("FIX-6：internal_run_in_sandbox 外层等待覆盖 1800s 规格，不被全局 300s/测试 50ms 截断")
+    void internalSandboxToolUsesSpecAlignedWaitBudget() {
+        com.helloai.core.agent.tool.ToolExecutor delegate = (name, args) -> {
+            try {
+                Thread.sleep(120L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return ToolExecutionResult.success(name, "ok");
+        };
+        CancellableToolExecutor executor =
+                new CancellableToolExecutor(delegate, CancellationToken.mutable(), 50L);
+
+        ToolExecutionResult result = executor.execute("internal_run_in_sandbox", "{}");
+
+        assertThat(result.success()).isTrue();
+    }
+
+    @Test
     @DisplayName("ToolExecutor：delegate 抛普通异常 ⇒ 转失败结果（不整链失败）")
     void toolExecutorConvertsDelegateFailure() {
         com.helloai.core.agent.tool.ToolExecutor delegate = (name, args) -> {

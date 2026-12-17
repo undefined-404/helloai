@@ -226,7 +226,7 @@ public class AgentRuntimeContextAssembler {
         // 合并成同一次轮末动作，避免「每轮两处写同一类进度事实」的分叉（判据 4）。
         LoopCheckpointListener loopCheckpointListener = checkpoint -> {
             agentSessionService.saveLoopCheckpoint(subTaskId, runTurn, checkpoint);
-            executionProgressRecorder.touch(subTaskId);
+            executionProgressRecorder.touch(subTaskId, command.getRecordId());
         };
 
         // 5) spec 装配可观测（与旧链同键同事件名）
@@ -262,6 +262,7 @@ public class AgentRuntimeContextAssembler {
                 .turn(runTurn)
                 .step(0)
                 .agentId(command.getAgentId())
+                .executionRecordId(command.getRecordId())
                 .skills(requiredSkills)
                 .tools(enabledTools)
                 .environment(environment)

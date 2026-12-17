@@ -2,6 +2,7 @@ package com.helloai.core.agent.command;
 
 import com.helloai.common.constant.AgentRole;
 import com.helloai.common.constant.SubTaskStatus;
+import com.helloai.common.constant.TimelineEventCode;
 import com.helloai.core.agent.domain.AgentResult;
 import com.helloai.core.agent.port.SubTaskCommandPort;
 import com.helloai.core.agent.port.SubTaskQueryPort;
@@ -346,8 +347,8 @@ class ExecutionResultHandlerTest {
     }
 
     @Test
-    @DisplayName("HIGH-2: 记录已被超时补偿抢先终态化（mark 返回 false）⇒ 仍继续回写，不中断")
-    void applyResultAtomicallyContinuesWhenRecordAlreadyCompensated() {
+    @DisplayName("HIGH-2: 记录已被超时补偿抢先终态化（mark 返回 false）⇒ 结果 fail-close，不提交")
+    void applyResultAtomicallyRejectsWhenRecordAlreadyCompensated() {
         when(subTaskQueryPort.findById(22L))
                 .thenReturn(snapshot(22L, 33L, SubTaskStatus.IN_PROGRESS));
         // 记录已被 ExecutionCompensationTask 终态化 ⇒ CAS 拒绝
@@ -356,8 +357,46 @@ class ExecutionResultHandlerTest {
         executionResultHandler.applyResultAtomically(44L, 22L, 11L,
                 AgentResult.success("done", "stop", "RuntimeTurnExecutor", 7));
 
-        // 关键：写入被拒不得阻断结果回写（与原第 5 步「只 warn 不返回」语义一致）
-        verify(subTaskCommandPort).submit(22L);
+        // 旧 attempt 的迟到结果不得被新 attempt 的状态放行。
+        verify(subTaskCommandPort, never()).submit(22L);
+        verify(taskTimelinePort).recordEvent(eq(33L), eq(22L),
+                eq(TimelineEventCode.SUB_TASK_EXECUTE_RESULT_DISCARDED.code()),
+                eq(AgentRole.EXECUTOR), eq(11L),
+                argThat(payload -> "record_not_running".equals(payload.get("reason"))));
+    }
+
+    @Test
+    @DisplayName("记录仍 RUNNING 但子任务已离开 IN_PROGRESS ⇒ 不写 SUCCESS，标记记录失败且不回写")
+    void applyResultAtomicallyRejectsWhenSubTaskNoLongerInProgress() {
+        when(subTaskQueryPort.findById(22L))
+                .thenReturn(snapshot(22L, 33L, SubTaskStatus.REVIEW));
+        when(agentExecutionRecordService.markFailed(eq(44L), anyString())).thenReturn(true);
+
+        executionResultHandler.applyResultAtomically(44L, 22L, 11L,
+                AgentResult.success("done", "stop", "RuntimeTurnExecutor", 7));
+
+        verify(agentExecutionRecordService, never()).markSuccess(any(), any());
+        verify(agentExecutionRecordService).markFailed(eq(44L),
+                eq("result discarded: subtask_status_not_in_progress"));
+        verify(subTaskCommandPort, never()).submit(22L);
+        verify(taskTimelinePort).recordEvent(eq(33L), eq(22L),
+                eq(TimelineEventCode.SUB_TASK_EXECUTE_RESULT_DISCARDED.code()),
+                eq(AgentRole.EXECUTOR), eq(11L),
+                argThat(payload -> "subtask_status_not_in_progress".equals(payload.get("reason"))));
+    }
+
+    @Test
+    @DisplayName("失败结果到达但记录 CAS 已被终态化 ⇒ 不 block 新 attempt")
+    void applyResultAtomicallyRejectsFailureWhenRecordAlreadyCompensated() {
+        when(subTaskQueryPort.findById(22L))
+                .thenReturn(snapshot(22L, 33L, SubTaskStatus.IN_PROGRESS));
+        when(agentExecutionRecordService.markFailed(eq(44L), any(), any())).thenReturn(false);
+
+        executionResultHandler.applyResultAtomically(44L, 22L, 11L,
+                AgentResult.failure("late boom", "error", "RuntimeTurnExecutor"));
+
+        verify(subTaskCommandPort, never()).block(any(), any(), any());
+        verify(subTaskCommandPort, never()).submit(any());
     }
 
     @Test

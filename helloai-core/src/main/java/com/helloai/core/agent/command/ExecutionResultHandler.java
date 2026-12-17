@@ -168,15 +168,36 @@ public class ExecutionResultHandler {
         if (result == null) {
             return;
         }
+        SubTaskSnapshot current = null;
+        if (recordId != null) {
+            // 记录仍 RUNNING 但子任务已不在 IN_PROGRESS（人工介入/重派等）时，
+            // 不能先 markSuccess 再被 handleReport 丢弃，否则会留下 SUCCESS 记录 + 未应用结果的僵尸态。
+            current = subTaskQueryPort.findById(subTaskId);
+            if (current == null || current.status() != SubTaskStatus.IN_PROGRESS) {
+                boolean marked = agentExecutionRecordService.markFailed(recordId,
+                        "result discarded: subtask_status_not_in_progress");
+                log.warn("执行结果丢弃：子任务已不在 IN_PROGRESS，recordId={}, subTaskId={}, status={}, markFailed={}",
+                        recordId, subTaskId, current == null ? null : current.status(), marked);
+                if (current != null) {
+                    recordResultDiscarded(current, recordId, agentId, result, "subtask_status_not_in_progress");
+                }
+                return;
+            }
+        }
         // 1) 执行记录 CAS：终态覆盖（成功 → markSuccess；失败 → markFailed）
         if (recordId != null) {
             boolean marked = result.isSuccess()
                     ? agentExecutionRecordService.markSuccess(recordId, result.getTokenUsage())
                     : agentExecutionRecordService.markFailed(recordId, result.getOutput(), result.getTokenUsage());
             if (!marked) {
-                // 记录已被超时补偿抢先终态化 —— 仍继续回写（与原语义一致），但留痕
-                log.warn("执行记录终态写入被拒绝(记录已超时补偿): recordId={}, success={}",
-                        recordId, result.isSuccess());
+                // 记录已被超时补偿/其他路径终态化：本次结果不得再应用。
+                // 否则旧 attempt 的迟到成功结果会在新 attempt IN_PROGRESS 时覆盖当前交付。
+                log.warn("执行记录终态写入被拒绝，结果丢弃: recordId={}, subTaskId={}, success={}",
+                        recordId, subTaskId, result.isSuccess());
+                if (current != null) {
+                    recordResultDiscarded(current, recordId, agentId, result, "record_not_running");
+                }
+                return;
             }
         }
         // 2) 结果回写（同事务；失败则第 1 步一并回滚，不再产生「记录终态但子任务未应用」的僵尸态）
@@ -188,8 +209,26 @@ public class ExecutionResultHandler {
             String errMsg = result.getOutput() != null
                     ? result.getOutput()
                     : (result.getErrorMessage() != null ? result.getErrorMessage() : "agent_runtime_failed");
+            // 记录已由本事务 markFailed；失败回写不再依赖 804 的 RUNNING 归属校验（该状态已终端），
+            // 但仍由上面的 precheck + CAS 保证只有当前持有者能把本次失败推进为 BLOCKED。
             handleFailure(subTaskId, agentId, result.getThinking(), new BizException(errMsg));
         }
+    }
+
+    private void recordResultDiscarded(SubTaskSnapshot subTask, Long recordId, Long agentId,
+                                       AgentResult result, String reason) {
+        taskTimelinePort.recordEvent(
+                subTask.taskId(),
+                subTask.id(),
+                TimelineEventCode.SUB_TASK_EXECUTE_RESULT_DISCARDED.code(),
+                AgentRole.EXECUTOR,
+                agentId,
+                safeMap(
+                        "reason", reason,
+                        "recordId", recordId,
+                        "currentStatus", subTask.status() == null ? null : subTask.status().name(),
+                        "source", "INTERNAL",
+                        "success", result.isSuccess()));
     }
 
     /**

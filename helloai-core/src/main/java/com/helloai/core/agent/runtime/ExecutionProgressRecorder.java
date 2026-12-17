@@ -48,13 +48,26 @@ public class ExecutionProgressRecorder {
      * @param subTaskId 子任务 ID（{@code null} 直接忽略——业务面循环没有子任务）
      */
     public void touch(Long subTaskId) {
+        touch(subTaskId, null);
+    }
+
+    /**
+     * FIX-5：有执行记录时按 recordId 精确更新进展，避免已超时的旧 attempt 刷新新尝试。
+     * recordId 为空时保留旧语义（兼容无记录的业务面/旧测试）。
+     */
+    public void touch(Long subTaskId, Long recordId) {
         if (subTaskId == null) {
             return;
         }
         try {
-            agentExecutionRecordService.touchProgress(subTaskId, OffsetDateTime.now());
+            if (recordId != null) {
+                agentExecutionRecordService.touchProgressByRecordId(recordId, OffsetDateTime.now());
+            } else {
+                agentExecutionRecordService.touchProgress(subTaskId, OffsetDateTime.now());
+            }
         } catch (Exception e) {
-            log.warn("进展记录失败（不影响执行）: subTaskId={}, err={}", subTaskId, e.getMessage());
+            log.warn("进展记录失败（不影响执行）: subTaskId={}, recordId={}, err={}",
+                    subTaskId, recordId, e.getMessage());
         }
     }
 

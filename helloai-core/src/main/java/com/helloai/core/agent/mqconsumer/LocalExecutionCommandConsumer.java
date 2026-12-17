@@ -8,6 +8,7 @@ import com.helloai.core.agent.command.ExecutionResultHandler;
 import com.helloai.core.agent.domain.AgentResult;
 import com.helloai.core.agent.domain.ExecutionCommand;
 import com.helloai.core.agent.entity.Agent;
+import com.helloai.core.agent.entity.AgentExecutionRecord;
 import com.helloai.core.agent.event.AgentEventContextResolver;
 import com.helloai.core.agent.runtime.AgentContext;
 import com.helloai.core.agent.runtime.AgentExecutionResult;
@@ -274,6 +275,14 @@ public class LocalExecutionCommandConsumer implements ExecutionCommandConsumer {
             ExecutionEnvironment environment = executionEnvironmentProvider.resolve(command.getAccessType());
             AgentContext ctx = contextAssembler.assemble(command, subTask, agent, tools, environment);
             result = agentRuntimes.get(0).execute(ctx);
+            // 旧执行可能已被超时/补偿/新尝试替代；在写草稿、会话、代码提交和结果之前先确认
+            // 本次仍持有当前 RUNNING 记录。否则旧执行会污染新尝试的工作区与 review。
+            if (!ownsRunningRecord(command.getRecordId())) {
+                log.warn("执行结果丢弃：记录已非当前 RUNNING 持有者: subTaskId={}, recordId={}",
+                        command.getSubTaskId(), command.getRecordId());
+                recordResultDiscarded(command, subTask, result, "record_not_running");
+                return;
+            }
             // ★①沙箱正文回传（`LOG-20261025-010`）：必须在结果落地之前——
             //   决定交出去的是哪份正文。（`SL-2` 后 turn 末不再释放工作区，原「先于 release」
             //   的时序约束消失；工作区由任务终态统一回收。）
@@ -309,6 +318,44 @@ public class LocalExecutionCommandConsumer implements ExecutionCommandConsumer {
                 command.getAgentId(), toAgentResult(result));
         log.info("执行命令消费成功(route=agent_runtime): subTaskId={}, agentId={}, recordId={}, status={}",
                 command.getSubTaskId(), command.getAgentId(), command.getRecordId(), result.getStatus());
+    }
+
+    /**
+     * 当前执行是否仍由本消费持有：recordId 为空时保持旧语义（无归属信息），非空时必须
+     * 仍为 RUNNING。查询异常按「未持有」fail-close，避免误写。
+     */
+    private boolean ownsRunningRecord(Long recordId) {
+        if (recordId == null) {
+            return true;
+        }
+        try {
+            AgentExecutionRecord record = agentExecutionRecordService.getById(recordId);
+            return record != null && record.getStatus() == ExecutionStatus.RUNNING;
+        } catch (Exception e) {
+            log.warn("执行记录归属校验异常（按未持有处理）: recordId={}, err={}", recordId, e.getMessage());
+            return false;
+        }
+    }
+
+    private void recordResultDiscarded(ExecutionCommand command, SubTaskSnapshot subTask,
+                                       AgentExecutionResult result, String reason) {
+        try {
+            taskTimelinePort.recordEvent(
+                    subTask.taskId(),
+                    command.getSubTaskId(),
+                    TimelineEventCode.SUB_TASK_EXECUTE_RESULT_DISCARDED.code(),
+                    AgentRole.EXECUTOR,
+                    command.getAgentId(),
+                    safeMap(
+                            "reason", reason,
+                            "recordId", command.getRecordId(),
+                            "currentStatus", subTask.status() == null ? null : subTask.status().name(),
+                            "source", "INTERNAL",
+                            "success", result != null && result.getStatus() == ExecutionStatus.SUCCESS));
+        } catch (Exception e) {
+            log.warn("丢弃结果时间线记录失败（不阻断）: subTaskId={}, err={}",
+                    command.getSubTaskId(), e.getMessage());
+        }
     }
 
     /**

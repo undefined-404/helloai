@@ -56,8 +56,10 @@ export const paths = {
     releaseWorkspaceLease: (id: string | number) => `/tasks/workspaceLease/releaseById/${enc(id)}`,
     // GT-15/B4-3 + GT-16b：任务 Git 交付面板（读四区 / 人工验收 / 人工驳回）
     gitDelivery: (id: string | number) => `/tasks/${enc(id)}/git-delivery`,
+    subTaskGitDelivery: (id: string | number) => `/sub-tasks/${enc(id)}/git-delivery`,
     deliveryAccept: (id: string | number) => `/tasks/${enc(id)}/delivery/accept`,
-    deliveryReject: (id: string | number) => `/tasks/${enc(id)}/delivery/reject`
+    deliveryReject: (id: string | number) => `/tasks/${enc(id)}/delivery/reject`,
+    deliveryRerun: (id: string | number) => `/tasks/${enc(id)}/delivery/rerun`
   },
   // GT-14-F2：工作台可选项目（只读，仅登录）
   projects: {

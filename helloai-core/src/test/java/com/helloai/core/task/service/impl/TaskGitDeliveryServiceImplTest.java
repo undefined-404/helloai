@@ -39,6 +39,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.nio.file.Path;
 import java.time.OffsetDateTime;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -522,6 +523,120 @@ class TaskGitDeliveryServiceImplTest {
         verify(deliveryStateService).moveTo(TASK_ID, DeliveryState.DELIVERY_BLOCKED,
                 "HUMAN_REJECTED");
         verify(taskTimelineService, never()).latestByTaskIdAndEventType(anyLong(), anyString());
+    }
+
+    @Test
+    @DisplayName("FIX-1：子任务范围只读取本子任务的 boundary / acceptance / review，任务级概览含全部子任务")
+    void subTaskScopeIsolatesOwnBoundaryAcceptanceAndReview() {
+        when(taskMapper.selectById(TASK_ID)).thenReturn(
+                task(DeliveryState.READY_FOR_HUMAN, null, new HashMap<>()));
+        SubTask codeSub = subTask(300L, "导入页面", AcceptanceKind.AUTOMATED);
+        SubTask docSub = subTask(301L, "验收文档", AcceptanceKind.STRUCTURAL);
+        when(subTaskMapper.selectById(300L)).thenReturn(codeSub);
+        when(subTaskMapper.selectList(any())).thenReturn(List.of(codeSub, docSub));
+
+        TaskTimeline codeAcceptance = timeline(501L, 300L, Map.of(
+                "status", "PASSED", "cmd", "mvn test", "exitCode", 0,
+                "verifiedSha", "cand300", "candidateSha", "cand300"));
+        codeAcceptance.setEventType(TimelineEventCode.GIT_ACCEPTANCE_VERIFIED.code());
+        TaskTimeline docAcceptance = timeline(502L, 301L, Map.of(
+                "status", "NOT_APPLICABLE", "candidateSha", "cand301"));
+        docAcceptance.setEventType(TimelineEventCode.GIT_ACCEPTANCE_VERIFIED.code());
+        TaskTimeline codeBoundary = timeline(503L, 300L, Map.of(
+                "baseSha", "base300", "candidateSha", "cand300",
+                "publishedSha", "cand300", "publishStatus", "PUBLISHED"));
+        codeBoundary.setEventType(TimelineEventCode.GIT_BOUNDARY_SYNCED.code());
+        TaskTimeline docBoundary = timeline(504L, 301L, Map.of(
+                "baseSha", "cand300", "candidateSha", "cand301",
+                "publishedSha", "cand301", "publishStatus", "PUBLISHED"));
+        docBoundary.setEventType(TimelineEventCode.GIT_BOUNDARY_SYNCED.code());
+        java.util.concurrent.atomic.AtomicInteger listCall = new java.util.concurrent.atomic.AtomicInteger();
+        when(taskTimelineService.list(
+                any(com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper.class))).thenAnswer(invocation ->
+                listCall.getAndIncrement() % 2 == 0
+                        ? List.of(codeAcceptance, docAcceptance)
+                        : List.of(codeBoundary, docBoundary));
+        when(reviewPort.latestReviewBySubTaskId(300L)).thenReturn(
+                new LatestReview(300L, 41L, ReviewResult.APPROVED, "代码已核验",
+                        OffsetDateTime.parse("2026-12-17T06:05:00Z")));
+
+        var codeView = service.getSubTask(300L);
+
+        assertThat(codeView.changes().baseSha()).isEqualTo("base300");
+        assertThat(codeView.changes().mergedSha()).isEqualTo("cand300");
+        assertThat(codeView.acceptance().kind()).isEqualTo(AcceptanceKind.AUTOMATED);
+        assertThat(codeView.acceptance().status()).isEqualTo("PASSED");
+        assertThat(codeView.acceptance().verifiedSha()).isEqualTo("cand300");
+        assertThat(codeView.acceptance().reviewer().verdict()).isEqualTo("APPROVED");
+        assertThat(codeView.actions().canApprove()).isFalse();
+        assertThat(codeView.actions().canRerun()).isFalse();
+        assertThat(codeView.warnings()).anyMatch(w -> w.contains("仓库不可读"));
+
+        TaskGitDeliveryView taskView = service.get(TASK_ID);
+        assertThat(taskView.subTasks()).extracting(TaskGitDeliveryView.SubTaskSummary::subTaskId)
+                .containsExactly(300L, 301L);
+        assertThat(taskView.subTasks().get(0).acceptanceStatus()).isEqualTo("PASSED");
+        assertThat(taskView.subTasks().get(1).acceptanceStatus()).isEqualTo("NOT_APPLICABLE");
+        assertThat(taskView.acceptance().status()).isEqualTo("PASSED");
+        assertThat(taskView.acceptance().kind()).isEqualTo(AcceptanceKind.AUTOMATED);
+    }
+
+    @Test
+    @DisplayName("FIX-3：stale blocked 且最新发布晚于阻断事件 ⇒ 仅恢复到 READY_FOR_HUMAN")
+    void rerunRecoversOnlyWhenLatestPublishIsNewerThanBlock() {
+        when(taskMapper.selectById(TASK_ID)).thenReturn(
+                task(DeliveryState.DELIVERY_BLOCKED, null, new HashMap<>()));
+        when(subTaskMapper.selectCount(any())).thenReturn(0L);
+        TaskTimeline blocked = timeline(601L, null, Map.of(
+                "from", "VERIFYING", "to", "DELIVERY_BLOCKED", "reason", "candidate_prepare_failed"));
+        blocked.setEventType(TimelineEventCode.TASK_DELIVERY_STATE_CHANGED.code());
+        TaskTimeline published = timeline(602L, 301L, Map.of(
+                "publishedSha", "pub-sha", "publishStatus", "PUBLISHED"));
+        published.setEventType(TimelineEventCode.GIT_BOUNDARY_SYNCED.code());
+        when(taskTimelineService.latestByTaskIdAndEventType(TASK_ID,
+                TimelineEventCode.GIT_BOUNDARY_SYNCED.code())).thenReturn(published);
+        when(taskTimelineService.latestByTaskIdAndEventType(TASK_ID,
+                TimelineEventCode.TASK_DELIVERY_STATE_CHANGED.code())).thenReturn(blocked);
+
+        service.rerun(TASK_ID);
+
+        verify(deliveryStateService).recoverBlockedToReadyForHuman(
+                TASK_ID, "RERUN_LATEST_PUBLISHED:pub-sha");
+        verify(deliveryStateService, never()).moveTo(anyLong(), any(), anyString());
+    }
+
+    @Test
+    @DisplayName("FIX-3：真正失败候选/阻断后无新发布 ⇒ 拒绝恢复并保留失败事实")
+    void rerunRejectsWhenLatestPublishNotNewerThanBlock() {
+        when(taskMapper.selectById(TASK_ID)).thenReturn(
+                task(DeliveryState.DELIVERY_BLOCKED, null, new HashMap<>()));
+        when(subTaskMapper.selectCount(any())).thenReturn(0L);
+        TaskTimeline blocked = timeline(612L, null,
+                Map.of("to", "DELIVERY_BLOCKED", "reason", "candidate_prepare_failed"));
+        blocked.setEventType(TimelineEventCode.TASK_DELIVERY_STATE_CHANGED.code());
+        TaskTimeline published = timeline(611L, 301L, Map.of(
+                "publishedSha", "old-sha", "publishStatus", "PUBLISHED"));
+        published.setEventType(TimelineEventCode.GIT_BOUNDARY_SYNCED.code());
+        when(taskTimelineService.latestByTaskIdAndEventType(TASK_ID,
+                TimelineEventCode.GIT_BOUNDARY_SYNCED.code())).thenReturn(published);
+        when(taskTimelineService.latestByTaskIdAndEventType(TASK_ID,
+                TimelineEventCode.TASK_DELIVERY_STATE_CHANGED.code())).thenReturn(blocked);
+
+        assertThatThrownBy(() -> service.rerun(TASK_ID))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("没有新的发布证据")
+                .extracting(e -> ((BizException) e).getCode())
+                .isEqualTo(400);
+        verifyNoInteractions(deliveryStateService);
+    }
+
+    private static SubTask subTask(Long id, String title, AcceptanceKind kind) {
+        SubTask subTask = new SubTask();
+        subTask.setId(id);
+        subTask.setTaskId(TASK_ID);
+        subTask.setTitle(title);
+        subTask.setAcceptanceKind(kind);
+        return subTask;
     }
 
     private static Task task(DeliveryState state, Long workspaceId, Map<String, Object> context) {

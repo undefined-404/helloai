@@ -311,6 +311,19 @@ public class AgentExecutionRecordServiceImpl extends ServiceImpl<AgentExecutionR
         }
     }
 
+    @Override
+    public void touchProgressByRecordId(Long recordId, OffsetDateTime at) {
+        if (recordId == null) {
+            return;
+        }
+        try {
+            baseMapper.touchProgressByRecordId(recordId, at != null ? at : OffsetDateTime.now());
+        } catch (Exception e) {
+            log.warn("记录级进展时间更新失败（best-effort，不影响执行）: recordId={}, err={}",
+                    recordId, e.getMessage());
+        }
+    }
+
     // ══════════════════════════════════════════════════════════════
     //  B5.2 Fleet 成本选人：成本画像聚合
     // ══════════════════════════════════════════════════════════════

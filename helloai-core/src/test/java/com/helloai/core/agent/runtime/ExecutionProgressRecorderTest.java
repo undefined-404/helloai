@@ -55,6 +55,15 @@ class ExecutionProgressRecorderTest {
     }
 
     @Test
+    @DisplayName("FIX-5：有 recordId 时按执行记录精确刷新，旧 attempt 不能刷到新尝试")
+    void touchWithRecordIdWritesByRecordOnly() {
+        recorder.touch(123L, 456L);
+
+        verify(agentExecutionRecordService).touchProgressByRecordId(eq(456L), any(OffsetDateTime.class));
+        verify(agentExecutionRecordService, never()).touchProgress(anyLong(), any(OffsetDateTime.class));
+    }
+
+    @Test
     @DisplayName("★ touch：subTaskId 为 null ⇒ 不写库（业务面循环无子任务）")
     void touchIgnoresNullSubTaskId() {
         recorder.touch(null);

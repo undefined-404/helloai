@@ -221,7 +221,7 @@ public class SubTaskNotificationServiceImpl implements SubTaskNotificationServic
 
     /**
      * 从 {@code context.reviewHistory} 最新一轮（格式 {@code {round,ts,reviewerAgentId,issues,comment,score,...}}）
-     * 提取驳回摘要；无历史（如人工直接驳回）时回退默认文案。
+     * 提取驳回摘要；仅存量任务无历史时回退默认文案（人工驳回由 ReviewServiceImpl 补写 reviewHistory）。
      */
     @SuppressWarnings("unchecked")
     public String buildReworkSummary(SubTask subTask) {

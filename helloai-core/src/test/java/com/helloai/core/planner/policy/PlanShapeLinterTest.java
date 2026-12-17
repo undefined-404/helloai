@@ -137,7 +137,7 @@ class PlanShapeLinterTest {
                 .filteredOn(f -> f.ruleId().equals(DraftGateChecker.G5_DUPLICATE_UNCERTAINTY))
                 .singleElement();
 
-        String copied = "验收命令不得包含 git（执行沙箱无 git），只断言文件与内容。";
+        String copied = "验收命令不得包含 git（验收层按 no-git 契约禁止 git），只断言文件与内容。";
         SubTaskView copy = draft("c3", "实现", "代码", "运行测试", AcceptanceKind.AUTOMATED,
                 Map.of(SubTaskContextKeys.ACCEPTANCE_KIND_DECLARED, "AUTOMATED"), copied, null, List.of());
         List<DraftGateChecker.Finding> copyFindings =

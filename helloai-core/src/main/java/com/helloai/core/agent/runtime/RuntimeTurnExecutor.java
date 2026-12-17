@@ -7,7 +7,9 @@ import com.helloai.common.constant.AgentEventType;
 import com.helloai.common.constant.ExecutionStatus;
 import com.helloai.core.agent.event.AgentEventRecorder;
 import com.helloai.core.agent.runtime.cancel.AgentCancelledException;
+import com.helloai.core.agent.runtime.cancel.CancellationToken;
 import com.helloai.core.agent.runtime.cancel.LoopCancellation;
+import com.helloai.core.agent.service.AgentExecutionRecordService;
 import com.helloai.core.agent.runtime.loop.AgentLoop;
 import com.helloai.core.agent.runtime.loop.AgentLoopInput;
 import com.helloai.core.agent.runtime.loop.AgentLoopResult;
@@ -94,6 +96,10 @@ public class RuntimeTurnExecutor implements AgentRuntime {
      */
     @Autowired
     private ToolCatalogProperties toolCatalogProperties;
+
+    /** FIX-5：内部执行的记录级取消事实源；单测未注入时不启用取消令牌。 */
+    @Autowired(required = false)
+    private AgentExecutionRecordService agentExecutionRecordService;
 
     @Override
     public AgentExecutionResult execute(AgentContext ctx) {
@@ -183,7 +189,7 @@ public class RuntimeTurnExecutor implements AgentRuntime {
                     ctx.getEventRecorder(),
                     ctx.getLoopCheckpointListener(),
                     ctx.getAccessType(),
-                    resolveCancellation(),
+                    resolveCancellation(ctx),
                     null,
                     ctx.getMedia()));
         } catch (AgentCancelledException e) {
@@ -414,12 +420,16 @@ public class RuntimeTurnExecutor implements AgentRuntime {
      *
      * <p>配置 Bean 缺失（单测显式构造）⇒ {@link LoopCancellation#none()}，行为与改造前逐字一致。</p>
      */
-    private LoopCancellation resolveCancellation() {
+    private LoopCancellation resolveCancellation(AgentContext ctx) {
         AgentExecutionProperties props = executionProperties;
         if (props == null) {
             return LoopCancellation.none();
         }
-        return LoopCancellation.ofToolTimeoutOnly(props.getToolCallTimeoutMillis());
+        CancellationToken token = CancellationToken.NONE;
+        if (ctx != null && ctx.getExecutionRecordId() != null && agentExecutionRecordService != null) {
+            token = new ExecutionRecordCancellationToken(ctx.getExecutionRecordId(), agentExecutionRecordService);
+        }
+        return LoopCancellation.ofToken(token, props.getToolCallTimeoutMillis());
     }
 
     /**

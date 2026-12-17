@@ -506,6 +506,9 @@ class GitBoundarySyncServiceTest {
             assertThat(String.valueOf(deliveryEvidence().get("candidateDiff")))
                     .contains("legacy-workdir.txt");
             assertThat(String.valueOf(deliveryEvidence().get("candidateDiff")))
+                    .contains("### 变更文件（1）")
+                    .contains("- ADD legacy-workdir.txt");
+            assertThat(String.valueOf(deliveryEvidence().get("candidateDiff")))
                     .contains("from remote agent");
         }
 
@@ -521,6 +524,22 @@ class GitBoundarySyncServiceTest {
             assertThat(prepared.outcome()).isEqualTo(GitBoundarySyncService.Outcome.CANDIDATE_READY);
             assertThat(String.valueOf(deliveryEvidence().get("candidateDiff")))
                     .contains("shallow-platform.txt");
+        }
+
+        @Test
+        @DisplayName("FIX-7：patch 超过 64k 被截断时，从候选提交补全 changed 文件正文")
+        void truncatedPatchIncludesCandidateFileContentFallback() throws Exception {
+            externalAgentPush(SOURCE_BRANCH, "large-patch.txt", "x".repeat(70_000));
+
+            GitBoundarySyncService.Result prepared =
+                    service.prepareAndVerifyForReview(SUB_TASK_ID);
+
+            assertThat(prepared.outcome()).isEqualTo(GitBoundarySyncService.Outcome.CANDIDATE_READY);
+            String diff = String.valueOf(deliveryEvidence().get("candidateDiff"));
+            assertThat(diff).contains("[... candidate diff 已截断，原长");
+            assertThat(diff).contains("### 候选文件正文补全");
+            assertThat(diff).contains("#### large-patch.txt（70000 字符）");
+            assertThat(diff).contains("x".repeat(1_000));
         }
 
         @Test

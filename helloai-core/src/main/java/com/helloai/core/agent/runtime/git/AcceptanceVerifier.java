@@ -101,18 +101,6 @@ public class AcceptanceVerifier {
     static final String PIPE_FAIL_PREFIX = "set -o pipefail || echo"
             + " '[helloai] 警告: 当前 shell 不支持 pipefail，管道可能吞掉退出码' >&2";
 
-    /**
-     * 命令里是否调用了 {@code git}（独立词，允许被 {@code ; & | ( } 空格} 等分隔）。
-     *
-     * <p><b>为什么要在执行前拦</b>：沙箱镜像按架构约定<b>不提供 git</b>（GT-11 写者切分：
-     * 提交/推送/跟踪状态由平台 JGit 完成，沙箱内不执行 git）。命令里出现 git 时，
-     * 容器只会给出 {@code 127 command not found}，与「脚本自己写错返回 127」同形，
-     * 会被误记成代码不通过。故按环境不可用处置（不触发返工、不拦审核结论），
-     * 提示把这类断言交回平台。</p>
-     */
-    static final Pattern GIT_INVOCATION =
-            Pattern.compile("(^|[\\s;&|()])git(\\s|$)", Pattern.MULTILINE);
-
     private final SandboxExecutionService sandboxExecutionService;
     private final OpenSandboxProperties sandboxProperties;
 
@@ -247,8 +235,9 @@ public class AcceptanceVerifier {
             return Result.environment("沙箱未启用（helloai.sandbox.opensandbox.enabled=false），"
                     + "验收命令未执行；★这不是验收不通过", command.cmd(), expectedSha);
         }
-        if (GIT_INVOCATION.matcher(command.cmd()).find()) {
-            return Result.environment("验收命令包含 git 调用，但沙箱镜像按架构约定不提供 git（no-git），"
+        if (GitInvocationGuard.contains(command.cmd())) {
+            return Result.environment("验收命令包含 git 调用；验收层按 no-git 契约禁止 git"
+                    + "（提交 / 推送由平台统一校验），"
                     + "命令未执行；请把「已提交 / 已跟踪 / 已推送」交给平台校验，"
                     + "命令只断言文件与内容；★这不是验收不通过", command.cmd(), expectedSha);
         }

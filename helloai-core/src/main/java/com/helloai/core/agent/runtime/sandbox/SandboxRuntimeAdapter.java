@@ -113,24 +113,48 @@ public class SandboxRuntimeAdapter implements SandboxExecutionService {
         if (command == null || command.isBlank()) {
             return new ExecuteResponse("验收命令为空", ExecuteResponse.EXIT_CODE_ERROR, false);
         }
-        SandboxSpec spec = null;
-        if (specName != null && !specName.isBlank()) {
-            OpenSandboxProperties.Spec preset = properties.findSpecPreset(specName.trim());
-            if (preset == null) {
-                // ★不回落默认：声明 java 却跑在 node 镜像里会报 command not found，
-                //   被读成「代码不过」并触发返工，而归因完全错
-                return new ExecuteResponse("声明的沙箱规格不存在: " + specName
-                        + "（检查 helloai.sandbox.opensandbox.spec-presets）",
-                        EXIT_CODE_SPEC_NOT_FOUND, false);
-            }
-            spec = SandboxSpecMapper.toDomain(preset);
+        SpecResolution spec = resolveSpecName(specName);
+        if (spec.error() != null) {
+            return spec.error();
         }
         // 与 writeReviewerArtifact 同一回落口径：scope=subtask 回滚模式下工作区是子任务级的，
         // 强行用任务级槽会让命令跑在另一份工作区上。回滚模式是过渡形态，跟它保持一致即可。
         WorkspaceRef ref = taskScopeEnabled() || subTaskId == null
                 ? taskRef(taskId, subTaskId, false)
                 : WorkspaceRef.subtask(subTaskId);
-        return runtime.exec(ref, spec, command, timeoutSeconds, SandboxCallOrigin.PLATFORM, 0);
+        return runtime.exec(ref, spec.spec(), command, timeoutSeconds, SandboxCallOrigin.PLATFORM, 0);
+    }
+
+    @Override
+    public ExecuteResponse executeWithSpecName(Long subTaskId, String specName, String command,
+                                               Integer timeoutSeconds, SandboxCallOrigin origin, int round) {
+        SpecResolution resolved = resolveSpecName(specName);
+        if (resolved.error() != null) {
+            return resolved.error();
+        }
+        return execute(subTaskId, resolved.spec(), command, timeoutSeconds, origin, round);
+    }
+
+    /**
+     * 规格名 → {@link SandboxSpec}（`executeForTask` / `executeWithSpecName` 共用）。
+     *
+     * <p>名字声明了却找不到时返回错误而不是默认规格：声明 java 却在 python 镜像里跑，
+     * 会以 {@code command not found} 结束并被误读成代码问题。</p>
+     */
+    private SpecResolution resolveSpecName(String specName) {
+        if (specName == null || specName.isBlank()) {
+            return new SpecResolution(null, null);
+        }
+        OpenSandboxProperties.Spec preset = properties.findSpecPreset(specName.trim());
+        if (preset == null) {
+            return new SpecResolution(null, new ExecuteResponse("声明的沙箱规格不存在: " + specName
+                    + "（检查 helloai.sandbox.opensandbox.spec-presets）",
+                    EXIT_CODE_SPEC_NOT_FOUND, false));
+        }
+        return new SpecResolution(SandboxSpecMapper.toDomain(preset), null);
+    }
+
+    private record SpecResolution(SandboxSpec spec, ExecuteResponse error) {
     }
 
     @Override

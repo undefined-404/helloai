@@ -44,6 +44,11 @@ public interface AgentExecutionRecordMapper extends BaseMapper<AgentExecutionRec
             + "WHERE sub_task_id = #{subTaskId} AND status = 'RUNNING' AND deleted = 0")
     int touchProgress(@Param("subTaskId") Long subTaskId, @Param("at") OffsetDateTime at);
 
+    /** FIX-5：按执行记录精确归属更新进展，旧 attempt 不能刷新新尝试。 */
+    @Update("UPDATE agent_execution_record SET last_progress_at = #{at}, update_time = CURRENT_TIMESTAMP "
+            + "WHERE id = #{recordId} AND status = 'RUNNING' AND deleted = 0")
+    int touchProgressByRecordId(@Param("recordId") Long recordId, @Param("at") OffsetDateTime at);
+
     @Update("UPDATE agent_execution_record SET status = #{status}, error_msg = #{errorMsg}, update_time = CURRENT_TIMESTAMP WHERE id = #{id}")
     int updateStatus(@Param("id") Long id, @Param("status") ExecutionStatus status, @Param("errorMsg") String errorMsg);
 

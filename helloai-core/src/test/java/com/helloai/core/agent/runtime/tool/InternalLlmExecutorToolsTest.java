@@ -1,7 +1,9 @@
 package com.helloai.core.agent.runtime.tool;
 
 import com.helloai.common.base.BizException;
+import com.helloai.common.constant.SubTaskContextKeys;
 import com.helloai.core.agent.port.AttachmentPort;
+import com.helloai.core.agent.port.SubTaskSnapshot;
 import com.helloai.core.agent.runtime.sandbox.ExecuteResponse;
 import com.helloai.core.agent.runtime.sandbox.SandboxArtifact;
 import com.helloai.core.agent.runtime.sandbox.SandboxCallOrigin;
@@ -592,6 +594,70 @@ class InternalLlmExecutorToolsTest {
 
         verify(sandboxExecutionService).execute(22L, null, "echo ok", null,
                 SandboxCallOrigin.EXECUTOR, 0);
+    }
+
+    @Test
+    @DisplayName("内部执行规格：executorSpec=java ⇒ 按规格名执行，未给超时时默认 1800")
+    void shouldUseExplicitExecutorSpecAndLongDefaultTimeout() {
+        when(subTaskQueryPort.findById(22L)).thenReturn(SubTaskSnapshot.builder()
+                .id(22L).taskId(33L)
+                .context(Map.of(SubTaskContextKeys.EXECUTOR_SPEC, "java"))
+                .build());
+        ExecuteResponse response = new ExecuteResponse("maven ok", 0, false);
+        when(sandboxExecutionService.executeWithSpecName(22L, "java", "mvn -v", 1800,
+                SandboxCallOrigin.EXECUTOR, 0)).thenReturn(response);
+
+        Object result = tools.internalRunInSandbox(11L, 22L, "mvn -v", null);
+
+        assertThat(result).isSameAs(response);
+        verify(sandboxExecutionService).executeWithSpecName(22L, "java", "mvn -v", 1800,
+                SandboxCallOrigin.EXECUTOR, 0);
+    }
+
+    @Test
+    @DisplayName("内部执行规格：无 executorSpec 时从 acceptanceCommand.spec 兼容回落")
+    void shouldFallbackToAcceptanceSpecForExecutor() {
+        when(subTaskQueryPort.findById(22L)).thenReturn(SubTaskSnapshot.builder()
+                .id(22L).taskId(33L)
+                .context(Map.of(SubTaskContextKeys.ACCEPTANCE_COMMAND, Map.of(
+                        "cmd", "mvn test", "spec", "java", "timeoutSeconds", 1800)))
+                .build());
+        ExecuteResponse response = new ExecuteResponse("maven ok", 0, false);
+        when(sandboxExecutionService.executeWithSpecName(22L, "java", "mvn test", 600,
+                SandboxCallOrigin.EXECUTOR, 0)).thenReturn(response);
+
+        Object result = tools.internalRunInSandbox(11L, 22L, "mvn test", 600);
+
+        assertThat(result).isSameAs(response);
+        verify(sandboxExecutionService).executeWithSpecName(22L, "java", "mvn test", 600,
+                SandboxCallOrigin.EXECUTOR, 0);
+    }
+
+    @Test
+    @DisplayName("内部执行工具：沙箱内 git 调用在入口被拒（含 /usr/bin/git），不调用沙箱通道")
+    void shouldBlockGitInvocationInsideSandbox() {
+        Object plain = tools.internalRunInSandbox(11L, 22L, "git status", 30);
+        Object pathQualified = tools.internalRunInSandbox(11L, 22L, "/usr/bin/git push origin HEAD", 30);
+
+        assertThat(plain).isInstanceOf(ExecuteResponse.class);
+        assertThat(((ExecuteResponse) plain).output()).contains("禁止").contains("git");
+        assertThat(((ExecuteResponse) pathQualified).output()).contains("禁止");
+        verifyNoInteractions(sandboxExecutionService);
+    }
+
+    @Test
+    @DisplayName("reviewer 不继承 executorSpec：仍走默认规格，避免只读槽误用写型 Java 规格")
+    void reviewerShouldNotUseExecutorSpec() {
+        ToolInvocationContext.bind(11L, 33L, 22L, 2, true);
+        when(sandboxExecutionService.execute(22L, null, "echo ok", 30,
+                SandboxCallOrigin.REVIEWER, 2))
+                .thenReturn(new ExecuteResponse("ok", 0, false));
+
+        tools.internalRunInSandbox(11L, 22L, "echo ok", 30);
+
+        verify(sandboxExecutionService).execute(22L, null, "echo ok", 30,
+                SandboxCallOrigin.REVIEWER, 2);
+        verifyNoInteractions(subTaskQueryPort);
     }
 
     @Test

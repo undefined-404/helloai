@@ -240,6 +240,18 @@ public final class SubTaskContextKeys {
     public static final String ACCEPTANCE_COMMAND = com.helloai.common.util.AcceptanceCommand.CONTEXT_KEY;
 
     /**
+     * 内部执行者沙箱规格名（{@code String}，如 {@code java}）：任务需要与默认 Python 规格不同的
+     * 运行时（典型是 JDK/Maven 自检）时，由拆解草案显式声明。
+     *
+     * <p>解析优先级见 {@link com.helloai.common.util.ExecutorSandboxSpec#resolveName(java.util.Map)}：
+     * 显式 {@code executorSpec} 优先；缺失时沿用 {@code acceptanceCommand.spec}，兼容既有任务；
+     * 再缺失则走全局默认规格（Python/no-git）。内部执行链外的 reviewer / 平台验收不受本键影响。</p>
+     *
+     * <p><b>键缺失不是环境错误</b>：只表示使用平台默认规格；沙箱执行链会选择对应镜像与网络策略。</p>
+     */
+    public static final String EXECUTOR_SPEC = "executorSpec";
+
+    /**
      * 执行中阶段提交登记（`GT-4②`）：`[{sha, branch, note, paths, at, storageUrl}]`，保留最近 20 条。
      *
      * <p>写方是执行者工具 {@code internal_commit_stage}（经 task 域端口追加），读方是 reviewer prompt。

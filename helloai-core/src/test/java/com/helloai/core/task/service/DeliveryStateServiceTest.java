@@ -237,6 +237,28 @@ class DeliveryStateServiceTest {
                 .hasMessageContaining("任务不存在");
     }
 
+    @Test
+    @DisplayName("FIX-3：受控恢复专用出口仅允许 DELIVERY_BLOCKED -> READY_FOR_HUMAN，并写审计事件")
+    void recoverBlockedToReadyWritesAuditAndPublishesEvent() {
+        Task blocked = task(DeliveryState.DELIVERY_BLOCKED);
+        blocked.setContext(Map.of("repoUrl", "https://example.com/repo.git"));
+        when(taskMapper.selectById(TASK_ID)).thenReturn(blocked);
+        when(taskMapper.updateDeliveryState(TASK_ID, DeliveryState.READY_FOR_HUMAN)).thenReturn(1);
+
+        boolean recovered = service.recoverBlockedToReadyForHuman(TASK_ID, "RERUN_LATEST_PUBLISHED:abc");
+
+        assertThat(recovered).isTrue();
+        verify(taskMapper).updateDeliveryState(TASK_ID, DeliveryState.READY_FOR_HUMAN);
+        ArgumentCaptor<Map<String, Object>> payload = mapCaptor();
+        verify(taskTimelineService).recordEvent(eq(TASK_ID), isNull(),
+                eq(TimelineEventCode.TASK_DELIVERY_STATE_CHANGED.code()), eq(AgentRole.SYSTEM),
+                isNull(), payload.capture());
+        assertThat(payload.getValue()).containsEntry("from", "DELIVERY_BLOCKED")
+                .containsEntry("to", "READY_FOR_HUMAN")
+                .containsEntry("reason", "RERUN_LATEST_PUBLISHED:abc");
+        verify(eventPublisher).publishEvent(any(TaskDeliveryReadyForHumanEvent.class));
+    }
+
     private static Task task(DeliveryState state) {
         Task task = new Task();
         task.setId(TASK_ID);

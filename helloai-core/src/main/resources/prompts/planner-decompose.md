@@ -180,6 +180,10 @@
     | `expectExitCode` | 期望退出码 | 省略即 0。**只有「非零也算通过」时才写** |
     | `verifiesCode` | 这条命令是否在验代码产物 | 省略即平台按关键词启发式判断。**勘察类命令（`ls` / `git rev-parse` 等不验码的）应显式写 `false`**；验码命令不必写 |
 
+    > 内部 LLM 执行者的自检容器由草案顶层 `executorSpec` 指定（见输出格式），不改变验收机的
+    > `spec`；两者按各自需要分别声明。需要 JDK/Maven 自检的 Java 实现子任务应在草案写
+    > `"executorSpec": "java"`，不要把执行环境塞进验收命令来替代。
+
     **写命令的硬约束**（写错不报错，只会让验收恒过或恒不过）：
     - **网络口径**：默认镜像（python）**无外网**；声明 `"spec": "java"` 时只放行 Maven Central，
       `mvn` 首次会联网拉依赖 ⇒ `timeoutSeconds` 必须给足（如 1800），且**不要写 `-o`**
@@ -191,9 +195,9 @@
       验收是**只读判定**，改了文件会让后续合并把验收动作混进产出。
     - **`mvn` 跑测试必须带 `-DskipTests=false`**：根 POM 默认 `<skipTests>true</skipTests>`，
       漏掉会打印 "Tests are skipped" 且退出 0（**假通过**，比失败更危险）。
-    - **禁止 git 命令**：验收沙箱镜像不提供 git（`git ls-files` / `git status` / `git branch -r`
-      会以 `command not found` 失败并被判「环境不可用」）；「已提交 / 已跟踪 / 已推送」由平台
-      按执行者分支自行校验，不要写进命令。
+    - **禁止 git 命令**：验收层按 no-git 契约禁止任何 git 调用（`git ls-files` / `git status` /
+      `git branch -r` 会被判「环境不可用」）；不依赖镜像是否带 git。「已提交 / 已跟踪 / 已推送」
+      由平台按执行者分支校验，不要写进命令。
     - **cwd 必须是代码真正所在目录**：cwd 不存在时命令自己非零退出（平台不预判），
       会被记成「代码不合格」——排查方向就此偏掉。
 
@@ -253,7 +257,7 @@
 - {{SUBTASK_COUNT_RULE}}
 - **从 Plan 派生（有 ChangePlan 时）**：任务只承接 Plan 的当前可执行范围；优先落实 `impactedModules` / `contractChanges` / `verificationStrategy`；Plan 未覆盖的内容不凭空新增；`nonGoals` 不写成任务目标，`openDecisions` 未决时不得静默假设。
 - 每个子任务必须是**最小可独立交付、可独立评审单元**：一名执行者能独立交付并完成评审，且评审能单独驳回/放行它而不影响相邻项；setup / scaffold / 配置 / 文档 / 测试折入真正需要它们的交付任务，不单独成项（除这些本身就是独立交付物）。
-- **git 任务子任务边界**：声明 `repoUrl` 的任务，每个子任务必须自包含「写文件 → git add → git commit → git push 到执行者分支」；**变更集纯净性 / 提交完整性 / 基线核对由平台 diff 审计与评审覆盖**，不得拆成「只读核验 / 变更集纯净性审查 / 复核 / 取证」子任务，相应判据并入写入子任务的 acceptance。**同一交付物只对应一条子任务**：不得在写入子任务之后再拆出「终检 / 编码校验 / 远端同源核对 / 幂等复核」等只修改前序已创建文件的续拆子任务，这些判据一律写进创建者的 acceptance。
+- **git 任务子任务边界**：声明 `repoUrl` 的任务，每个子任务必须自包含代码修改、必要自检与交付；**提交与推送由平台按执行者接入类型处理**（内部 LLM 由平台 JGit 代提交/推送；外部 CLI 按其接入契约自行 commit/push），计划内容不要要求执行者执行 git 命令；若本任务追加了外部执行者契约，以该契约为准。**变更集纯净性 / 提交完整性 / 基线核对由平台 diff 审计与评审覆盖**，不得拆成「只读核验 / 变更集纯净性审查 / 复核 / 取证」子任务，相应判据并入写入子任务的 acceptance。**同一交付物只对应一条子任务**：不得在写入子任务之后再拆出「终检 / 编码校验 / 远端同源核对 / 幂等复核」等只修改前序已创建文件的续拆子任务，这些判据一律写进创建者的 acceptance。
 - 按建议执行顺序排列（前置依赖在前）：dependsOn 只能引用比当前序号更小的元素。
 - 依赖关系不得成环，也不得引用不存在的序号或自身。
 - 每条验收标准必须至少含一个可观察验证点（判定动作 + 预期结果），与 VERIFICATION 围栏形成拆解侧 / 审查侧闭环。
@@ -366,6 +370,7 @@
     "acceptance": "验收标准",
     "acceptanceKind": "AUTOMATED",
     "acceptanceCommand": {"cmd": "mvn -B test -Dtest=EnvUtilsTest -DskipTests=false && echo ACCEPTANCE_OK", "spec": "java", "timeoutSeconds": 1800},
+    "executorSpec": "java",
     "priority": "HIGH",
     "dependsOn": [],
     "contract": false,
@@ -385,7 +390,7 @@
   ]
 }
 
-`drafts` 元素字段全部必填；acceptanceKind 只能取 AUTOMATED / STRUCTURAL / REVIEWED / ATTESTED，且必须与 acceptance 的写法一致（见第 11 条表格）；priority 只能取 HIGH / MEDIUM / LOW；dependsOn 是整数数组（前置子任务序号，无依赖填 []）；contract 只能取 true / false（仅多独立执行者 / 需先对齐接口的并行边界可单列契约定义子任务，全任务至多 1 个且必须排第 1 位；仅 BUILD 原型可为 true）；covers 是字符串数组（元素只能取需求规格中的 R-/AC- ID；支撑类任务填 [] 并写 enablingReason；默认非支撑任务不得空）；enablingReason 是字符串（无直接覆盖时说明存在理由，否则可填 ""）；evidenceRefs 是字符串数组（可为 []，不得编造）；requiredSkills 只能取「平台技能目录」内已登记标签（无则填 []）；constraints 仅 COARSE 粒度必填、其余档位可空；constraintRefs 数组（**默认取「平台默认契约集」骨架并按子任务裁剪，不得输出空数组**——若 constraints 写了 code-style 的适用章节，此处必须给出同 scope 的 code-style 条目；仅在完全不涉及任何产物质量判定时省略，并在 constraints 首句写 `【无契约引用】` + 理由；kind 只能取 TEXT / DOCUMENT / SKILL——本平台现支持 DOCUMENT，每条的 ref 必须命中「平台约束文档目录」，scope 为章节 id 数组、可省略表示整文档、省略字段将被平台丢弃）；uncertainties 可空数组（无不确定性时填 []，kind 只能取 ASSUMPTION / UNCONFIRMED / TO_LOOK_UP / TO_DERIVE，每条须带本子任务内唯一的 `ref` 与一个 `blockedBy` 整数数组——填该缺口除本草案外还卡住的草案序号，只卡自己就填 []，越界 / 自身序号会被平台丢弃；`UNCONFIRMED` 还须带 `impact`，只能取 LOW / MEDIUM / HIGH，其余类别可省略、省略按 MEDIUM）；attachmentRefs 是整数数组（**「会话附件清单」里的序号，1-based，见第 13 条**；无相关附件填 []）；acceptanceCommand 是**对象**（见第 11.1 条：`AUTOMATED` 必填，`cmd` 必填、`cwd`/`spec`/`timeoutSeconds`/`expectExitCode` 省略即默认、`verifiesCode` 仅在命令不验代码时显式写 `false`；命令必须离线可跑、不依赖交互、末尾带 `ACCEPTANCE_OK` 式自证标记、不得改动受控文件；`STRUCTURAL` / `REVIEWED` / `ATTESTED` 省略本字段）。
+`drafts` 元素字段全部必填；acceptanceKind 只能取 AUTOMATED / STRUCTURAL / REVIEWED / ATTESTED，且必须与 acceptance 的写法一致（见第 11 条表格）；priority 只能取 HIGH / MEDIUM / LOW；dependsOn 是整数数组（前置子任务序号，无依赖填 []）；contract 只能取 true / false（仅多独立执行者 / 需先对齐接口的并行边界可单列契约定义子任务，全任务至多 1 个且必须排第 1 位；仅 BUILD 原型可为 true）；covers 是字符串数组（元素只能取需求规格中的 R-/AC- ID；支撑类任务填 [] 并写 enablingReason；默认非支撑任务不得空）；enablingReason 是字符串（无直接覆盖时说明存在理由，否则可填 ""）；evidenceRefs 是字符串数组（可为 []，不得编造）；requiredSkills 只能取「平台技能目录」内已登记标签（无则填 []）；constraints 仅 COARSE 粒度必填、其余档位可空；constraintRefs 数组（**默认取「平台默认契约集」骨架并按子任务裁剪，不得输出空数组**——若 constraints 写了 code-style 的适用章节，此处必须给出同 scope 的 code-style 条目；仅在完全不涉及任何产物质量判定时省略，并在 constraints 首句写 `【无契约引用】` + 理由；kind 只能取 TEXT / DOCUMENT / SKILL——本平台现支持 DOCUMENT，每条的 ref 必须命中「平台约束文档目录」，scope 为章节 id 数组、可省略表示整文档、省略字段将被平台丢弃）；uncertainties 可空数组（无不确定性时填 []，kind 只能取 ASSUMPTION / UNCONFIRMED / TO_LOOK_UP / TO_DERIVE，每条须带本子任务内唯一的 `ref` 与一个 `blockedBy` 整数数组——填该缺口除本草案外还卡住的草案序号，只卡自己就填 []，越界 / 自身序号会被平台丢弃；`UNCONFIRMED` 还须带 `impact`，只能取 LOW / MEDIUM / HIGH，其余类别可省略、省略按 MEDIUM）；attachmentRefs 是整数数组（**「会话附件清单」里的序号，1-based，见第 13 条**；无相关附件填 []）；executorSpec 是可选字符串（内部 LLM 执行者的沙箱规格名；需要 JDK/Maven 自检的 Java 实现子任务写 `"java"`，其他省略；省略时平台按 `acceptanceCommand.spec` 选择，再缺省走平台默认规格；外部 CLI 执行者不消费此字段）；acceptanceCommand 是**对象**（见第 11.1 条：`AUTOMATED` 必填，`cmd` 必填、`cwd`/`spec`/`timeoutSeconds`/`expectExitCode` 省略即默认、`verifiesCode` 仅在命令不验代码时显式写 `false`；命令必须离线可跑、不依赖交互、末尾带 `ACCEPTANCE_OK` 式自证标记、不得改动受控文件；`STRUCTURAL` / `REVIEWED` / `ATTESTED` 省略本字段）。
 
 **`reviewFocus` 是计划级审查注意力清单**：整个计划最多 5 条；`draftRef` 是本批 `drafts` 的 1-based 序号（整数），必须指向真实草案；每条只写「验收标准覆盖不到、但审查时必须特别留意的输入或失败模式」与合理预期，**不要复述 acceptance**。没有可写的就给空数组 `[]`。平台会按 `draftRef` 注入对应子任务的审查提示词，只作注意力提醒，不改变验收判定。
 

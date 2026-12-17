@@ -57,6 +57,15 @@ public class ReviewProperties {
     private long lockTtlSeconds = 240;
 
     /**
+     * FIX-6：核验锁内除 LLM 外的确定性门禁预算（秒）。
+     *
+     * <p>锁内还会执行候选验收（{@code prepareAndVerifyForReview}）与 reviewer 复验；
+     * 平台验收来源单次上限 1800s，两次最坏约 3600s。该预算与 LLM 读超时预算相加，
+     * 而不是只按模型调用时长推导 TTL。</p>
+     */
+    private long candidateGateBudgetSeconds = 3600;
+
+    /**
      * 双审单侧核验超时（秒）。默认 90。
      *
      * <p><b>必须严格收进核验互斥锁 TTL（{@link #lockTtlSeconds}）内</b>：

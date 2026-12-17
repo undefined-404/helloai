@@ -64,6 +64,17 @@ public record LoopCancellation(CancellationToken token, long toolTimeoutMillis) 
         return new LoopCancellation(CancellationToken.NONE, toolTimeoutMillis);
     }
 
+    /**
+     * 记录级取消令牌 + 单工具超时（FIX-5）。token 为空时退回不限取消。
+     */
+    public static LoopCancellation ofToken(CancellationToken token, long toolTimeoutMillis) {
+        CancellationToken effective = token == null ? CancellationToken.NONE : token;
+        if (effective == CancellationToken.NONE && toolTimeoutMillis <= 0) {
+            return NONE;
+        }
+        return new LoopCancellation(effective, toolTimeoutMillis);
+    }
+
     /** 是否需要装配装饰器（token 非「不限」或工具超时开启）。 */
     public boolean active() {
         return token != CancellationToken.NONE || toolTimeoutMillis > 0;

@@ -241,5 +241,14 @@ public interface PlannerAnalysisService {
          */
         @JsonProperty("acceptanceCommand")
         private JsonNode acceptanceCommandNode;
+
+        /**
+         * 内部执行者沙箱规格名（可选）：如 {@code java}。
+         *
+         * <p>用 JsonNode 承接，非法形态在拆解侧丢弃，不击穿整批解析；只作内部执行链的显式运行时选择，
+         * 不替代 {@code acceptanceCommand.spec}（验收规格仍由验收命令独立声明）。</p>
+         */
+        @JsonProperty("executorSpec")
+        private JsonNode executorSpecNode;
     }
 }

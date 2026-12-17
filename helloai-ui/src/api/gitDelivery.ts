@@ -1,6 +1,6 @@
 import request from './request'
 import { paths } from './paths'
-import type { GitDelivery } from '@/types'
+import type { GitDelivery, SubTaskGitDelivery } from '@/types'
 
 /**
  * Git 交付面板数据源（`GT-15` / `B4-3` + `GT-16b`）。
@@ -13,10 +13,16 @@ export const gitDeliveryApi = {
   getByTask(taskId: number | string): Promise<GitDelivery> {
     return request.get<any, GitDelivery>(paths.tasks.gitDelivery(taskId))
   },
+  getBySubTask(subTaskId: number | string): Promise<SubTaskGitDelivery> {
+    return request.get<any, SubTaskGitDelivery>(paths.tasks.subTaskGitDelivery(subTaskId))
+  },
   accept(taskId: number | string): Promise<void> {
     return request.post<any, void>(paths.tasks.deliveryAccept(taskId))
   },
   reject(taskId: number | string, reason: string): Promise<void> {
     return request.post<any, void>(paths.tasks.deliveryReject(taskId), { reason })
+  },
+  rerun(taskId: number | string): Promise<void> {
+    return request.post<any, void>(paths.tasks.deliveryRerun(taskId))
   }
 }

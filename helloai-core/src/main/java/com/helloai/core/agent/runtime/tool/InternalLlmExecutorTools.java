@@ -4,7 +4,9 @@ import com.helloai.common.base.BizException;
 import com.helloai.common.constant.ManualInterventionReasons;
 import com.helloai.common.constant.SubTaskContextKeys;
 import com.helloai.common.constant.TimelineEventCode;
+import com.helloai.common.util.ExecutorSandboxSpec;
 import com.helloai.core.agent.runtime.git.ExecutorCommitCoordinator;
+import com.helloai.core.agent.runtime.git.GitInvocationGuard;
 import com.helloai.core.agent.port.AttachmentPort;
 import com.helloai.core.agent.port.AttachmentRef;
 import com.helloai.core.agent.port.ChatAttachmentMediaPort;
@@ -137,6 +139,9 @@ public class InternalLlmExecutorTools {
     private static final String TOOL_GET_SUB_TASK_DETAIL = "internal_get_sub_task_detail";
     /** 阻塞原因最短长度（防敷衍式「做不到」）。 */
     private static final int MIN_BLOCKED_REASON_CHARS = 10;
+
+    /** 显式选择执行规格（如 java）且调用方未给超时时的默认值：覆盖 Maven 首次依赖下载。 */
+    private static final int DEFAULT_EXECUTOR_SPEC_TIMEOUT_SECONDS = 1_800;
 
     /** 有界取全工具单次输出上限（`RV-12`）：与 {@code ToolResultPruner} 阈值一致，避免二次裁剪。 */
     public static final int RANGE_MAX_CHARS = 8_192;
@@ -995,7 +1000,12 @@ public class InternalLlmExecutorTools {
             【Gotchas】
             - 命令在 OpenSandbox 容器内执行：默认禁网（egress 白名单外不可达）、零平台凭据 env、
               文件系统/资源/进程受容器隔离——执行不可信脚本的安全边界
-            - 返回 {output, exitCode, truncated}；exitCode=124 表示命令超时（默认 300s，上限 300s），
+            - 平台按任务声明的执行规格选镜像：Java/Maven 任务会使用 java 规格（可跑 mvn，网络仅放行
+              Maven Central），其余任务使用默认规格；Java 规格首次 `mvn` 依赖下载可能超过 300s
+            - **平台禁止在沙箱内执行 git**（no-git 契约）：仓库状态 / 差异用 internal_git_status /
+              internal_git_diff，提交用 internal_commit_stage 或平台自动代提交；不要尝试 git push
+            - 返回 {output, exitCode, truncated}；exitCode=124 表示命令超时（默认 300s；显式规格如
+              java 默认 1800s、上限 1800s），
               超时（124）与 SDK 异常（-1）都**不销毁容器**：工作区文件保留，可直接继续增量编辑
             - 同一沙箱内的命令**串行执行**，不会并发
             - 不能访问宿主文件系统 / 平台凭据 / 外部网络（白名单外）
@@ -1007,15 +1017,56 @@ public class InternalLlmExecutorTools {
             @ToolParam(description = "内部执行链鉴定的执行者 Agent ID（平台自动注入，无需填写）", required = false) Long agentId,
             @ToolParam(description = "目标子任务 ID（平台自动注入，无需填写）", required = false) Long subTaskId,
             @ToolParam(description = "要在沙箱内执行的命令（bash -lc 语义）或脚本正文", required = true) String command,
-            @ToolParam(description = "命令超时秒数（默认 300，上限 300）", required = false) Integer timeoutSeconds) {
+            @ToolParam(description = "命令超时秒数（默认 300；显式执行规格如 java 默认 1800，上限 1800）",
+                    required = false) Integer timeoutSeconds) {
         ToolInvocationContext.Ids ids = requireInternalChain();
         // `SL-4`：来源 = 执行者；轮次由执行链绑定（证据轮次优先 / 台账条目可被引用）。
         // `SL-10`：审查者身份（核验/终报告审查循环带出）→ REVIEWER 来源，工作区静态检查
         // 落到只读卷（写 /workspace 在容器层被拒），台账按来源区分 executor/reviewer 证据链。
         SandboxCallOrigin origin = ToolInvocationContext.currentReviewer()
                 ? SandboxCallOrigin.REVIEWER : SandboxCallOrigin.EXECUTOR;
-        return sandboxExecutionService.execute(ids.subTaskId(), null, command, timeoutSeconds,
+        if (GitInvocationGuard.contains(command)) {
+            log.info("internal_run_in_sandbox 拦截 git 调用: subTaskId={}", ids.subTaskId());
+            return new ExecuteResponse("平台禁止在沙箱内执行 git 命令（no-git 契约）；"
+                    + "请用 internal_git_status / internal_git_diff 查看状态与差异，"
+                    + "提交用 internal_commit_stage 或平台自动代提交，不要执行 git push。",
+                    ExecuteResponse.EXIT_CODE_ERROR, false);
+        }
+        // 执行规格只对执行者生效；reviewer 仍走默认只读规格（验收机才是代码验收的权威）。
+        String executorSpec = origin == SandboxCallOrigin.EXECUTOR
+                ? resolveExecutorSpecName(ids.subTaskId()) : null;
+        Integer effectiveTimeout = timeoutSeconds;
+        if (executorSpec != null && (effectiveTimeout == null || effectiveTimeout <= 0)) {
+            // Java/Maven 首次依赖下载远超 300s；显式规格下默认给足，调用方仍可显式传更小值。
+            effectiveTimeout = DEFAULT_EXECUTOR_SPEC_TIMEOUT_SECONDS;
+        }
+        if (executorSpec != null) {
+            return sandboxExecutionService.executeWithSpecName(ids.subTaskId(), executorSpec, command,
+                    effectiveTimeout, origin, ids.round());
+        }
+        return sandboxExecutionService.execute(ids.subTaskId(), null, command, effectiveTimeout,
                 origin, ids.round());
+    }
+
+    /**
+     * 解析本子任务的内部执行规格名（显式 {@code executorSpec} 优先，缺失回落验收命令规格）。
+     *
+     * <p>查询失败 / 快照缺失时回落默认规格，保持既有链路可用；显式声明却查不到配置由沙箱层
+     * 返回 {@code EXIT_CODE_SPEC_NOT_FOUND}，不会静默跑到 Python 镜像里。</p>
+     */
+    private String resolveExecutorSpecName(Long subTaskId) {
+        if (subTaskId == null) {
+            return null;
+        }
+        SubTaskSnapshot subTask;
+        try {
+            subTask = subTaskQueryPort.findById(subTaskId);
+        } catch (Exception e) {
+            log.warn("读取内部执行规格失败，按默认规格执行: subTaskId={}, err={}",
+                    subTaskId, e.getMessage());
+            return null;
+        }
+        return subTask == null ? null : ExecutorSandboxSpec.resolveName(subTask.context());
     }
 
     /**
@@ -1037,7 +1088,7 @@ public class InternalLlmExecutorTools {
             【不要滥用】它不是最终交付：最终提交由平台在执行结束时自动完成；
             一次任务建议 1~5 次，note 必须说明「这一阶段做了什么」。
             【限制】只对声明了 gitDispatch 的子任务有效；分支由平台决定（执行者分支），
-            不接受分支名 / 凭据参数；沙箱内不要自己跑 git（镜像无 git）。
+            不接受分支名 / 凭据参数；平台禁止在沙箱内执行 git（no-git 契约）。
             【返回】{status, sha, branch, registered}；status=COMMITTED 表示已提交，
             UNCHANGED 表示本阶段无改动，FAILED 表示提交失败（原因见 message），
             NOT_APPLICABLE 表示非 git 任务。

@@ -46,6 +46,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -188,6 +189,7 @@ public class ReviewServiceImpl extends ServiceImpl<ReviewRecordMapper, ReviewRec
                                         String issues, String comment, Long reworkAgentId) {
         Long subTaskId = subTask.id();
         Long executorAgentId = subTask.assignedAgentId();
+        issues = issues == null ? null : issues.trim();
 
         if (result == ReviewResult.APPROVED) {
             // B4-2：候选准备是长耗时/非幂等外部操作，必须在事务外由 prepareCandidateForManualApproval
@@ -237,6 +239,9 @@ public class ReviewServiceImpl extends ServiceImpl<ReviewRecordMapper, ReviewRec
             // 为 review_rejected/rework_started），与自动核验驳回路径对称
             recordReviewEventSafely(subTask, reviewerAgentId, AgentEventType.REVIEW_REJECTED,
                     score, issues, comment, round);
+            // 人工驳回的原因不只落 review_record / timeline，还要进入返工上下文：
+            // 内部 LLM 的返工 prompt 与外部 Agent 的收件箱摘要都读取 reviewHistory。
+            appendManualRejectHistory(subTaskId, reviewerAgentId, score, issues, comment);
             // §6.57 人工驳回 = 用户拍板开启新一轮：reworkFresh 重置返工计数并清除人工介入标记，
             // 避免改派后的新执行者提交时仍命中 skip_max_rework 跳过自动核验、无节点流转
             subTaskService.reworkFresh(subTaskId, reworkAgentId);
@@ -280,6 +285,62 @@ public class ReviewServiceImpl extends ServiceImpl<ReviewRecordMapper, ReviewRec
         log.info("审查完成: subTaskId={}, result={}, score={}, round={}",
                 subTaskId, result.name(), score, round);
         return record;
+    }
+
+    /**
+     * 把人工驳回意见写入 {@code sub_task.context.reviewHistory}（与自动核验驳回同形）。
+     *
+     * <p>人工审查原先只落 {@code review_record} / timeline；内部 LLM 的返工 prompt 与外部
+     * Agent 的收件箱摘要都从 {@code reviewHistory} 读取返工原因，不补这一笔时人工填写的
+     * 驳回内容只能人工去查，执行者拿不到。结构沿用自动路径的字段，避免两套 schema。</p>
+     */
+    @SuppressWarnings("unchecked")
+    private void appendManualRejectHistory(Long subTaskId, Long reviewerAgentId,
+                                           int score, String issues, String comment) {
+        try {
+            SubTaskView fresh = subTaskService.getView(subTaskId);
+            if (fresh == null) {
+                return;
+            }
+            Map<String, Object> ctx = new HashMap<>(
+                    fresh.context() != null ? fresh.context() : Map.of());
+            List<Map<String, Object>> history = new ArrayList<>();
+            Object existing = ctx.get("reviewHistory");
+            if (existing instanceof List<?> existingList) {
+                for (Object item : existingList) {
+                    if (item instanceof Map<?, ?> map) {
+                        history.add(new HashMap<>((Map<String, Object>) map));
+                    }
+                }
+            } else if (ctx.get("lastAutoReview") instanceof Map<?, ?> legacy) {
+                Map<String, Object> first = new HashMap<>();
+                first.put("round", 1);
+                first.put("ts", OffsetDateTime.now().toString());
+                first.put("reviewerAgentId", legacy.get("reviewerAgentId"));
+                first.put("issues", legacy.get("issues"));
+                first.put("comment", legacy.get("comment"));
+                first.put("score", legacy.get("score"));
+                first.put("executorDoneIssues", List.of());
+                history.add(first);
+            }
+            Map<String, Object> current = new HashMap<>();
+            current.put("round", history.size() + 1);
+            current.put("ts", OffsetDateTime.now().toString());
+            current.put("reviewerAgentId", reviewerAgentId);
+            current.put("issues", issues);
+            current.put("comment", comment);
+            current.put("score", score);
+            current.put("executorDoneIssues", List.of());
+            history.add(current);
+
+            Map<String, Object> patch = new HashMap<>();
+            patch.put("reviewHistory", history);
+            patch.put("lastAutoReview", current);
+            subTaskService.mergeContextInTx(subTaskId, patch);
+        } catch (Exception e) {
+            log.warn("人工驳回意见写入 reviewHistory 失败（不阻断驳回）: subTaskId={}, err={}",
+                    subTaskId, e.getMessage());
+        }
     }
 
     /**

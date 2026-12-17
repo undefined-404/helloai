@@ -9,7 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class PlatformInlineConstraintSanitizerTest {
 
     private static final String PLATFORM_LINE =
-            "验收命令不得包含 git（执行沙箱无 git），只断言文件与内容。";
+            "验收命令不得包含 git（验收层按 no-git 契约禁止 git），只断言文件与内容。";
 
     @Test
     @DisplayName("整行复制 → 剥离；剩余任务特有约束保留")
@@ -27,12 +27,12 @@ class PlatformInlineConstraintSanitizerTest {
     @DisplayName("改写标点 / 空格后仍能识别核心句")
     void stripsPunctuationVariants() {
         PlatformInlineConstraintSanitizer.Result result = PlatformInlineConstraintSanitizer.sanitize(
-                "验收命令不得包含 git(执行沙箱无 git),只断言文件与内容");
+                "验收命令不得包含 git(验收层按 no-git 契约禁止 git),只断言文件与内容");
 
         assertThat(result.strippedCount()).isEqualTo(1);
         assertThat(result.constraints()).isEmpty();
         assertThat(PlatformInlineConstraintSanitizer.containsCopiedLine(
-                "只允许改 src，验收命令不得包含 git(执行沙箱无 git),只断言文件与内容")).isTrue();
+                "只允许改 src，验收命令不得包含 git(验收层按 no-git 契约禁止 git),只断言文件与内容")).isTrue();
     }
 
     @Test
@@ -57,5 +57,16 @@ class PlatformInlineConstraintSanitizerTest {
 
         assertThat(result.strippedCount()).isZero();
         assertThat(result.constraints()).isEqualTo(taskConstraint);
+    }
+
+    @Test
+    @DisplayName("基础约束不含外部专属提交/推送规则；外部专属由 renderExternal 单独追加")
+    void baseRenderShouldNotLeakExternalRules() {
+        assertThat(PlatformInlineConstraints.render())
+                .doesNotContain("外部执行者")
+                .doesNotContain("先 push");
+        assertThat(PlatformInlineConstraints.renderExternal())
+                .contains("外部执行者")
+                .contains("先 push");
     }
 }
