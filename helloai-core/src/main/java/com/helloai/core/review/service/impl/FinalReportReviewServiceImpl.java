@@ -30,6 +30,7 @@ import com.helloai.core.task.service.TaskRunningSpecService;
 import com.helloai.core.task.service.TaskService;
 import com.helloai.core.task.service.TaskTimelineService;
 import com.helloai.core.task.spec.ExecutionRecord;
+import com.helloai.core.task.support.FinalReportDeliveryFactsService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RLock;
@@ -131,6 +132,8 @@ public class FinalReportReviewServiceImpl implements FinalReportReviewService {
     private final FinalReportReviewFallbackWriter fallbackWriter;
     /** RM12（B4 Quality Gate 泛化）：最终报告保真机械闸门（持有纯静态 {@link FinalReportFidelityChecker}）。 */
     private final FinalReportFidelityGate fidelityGate;
+    /** 最终 Git 交付事实快照（最高优先级；报告不得把旧子任务结论写成当前事实）。 */
+    private final FinalReportDeliveryFactsService finalReportDeliveryFactsService;
 
     /**
      * L1 入口：AFTER_COMMIT 只做<b>提交</b>不阻塞发布线程。<p>
@@ -455,6 +458,8 @@ public class FinalReportReviewServiceImpl implements FinalReportReviewService {
                                 ? task.description() : "（无补充描述）")
                 .replace("{{FINAL_REPORT}}", task.finalReport() != null ? task.finalReport() : "")
                 .replace("{{SUB_TASK_EVIDENCE}}", buildSubTaskEvidence(event.getTaskId()))
+                .replace("{{FINAL_DELIVERY_FACTS}}",
+                        finalReportDeliveryFactsService.build(task.id(), task.context()))
                 .replace("{{ATTEMPT}}", String.valueOf(event.getAttempt()))
                 .replace("{{REPORT_LENGTH}}", String.valueOf(event.getReportLength()));
     }

@@ -33,6 +33,7 @@ import com.helloai.core.task.service.TaskService;
 import com.helloai.core.task.service.TaskTimelineService;
 import com.helloai.core.task.spec.ExecutionRecord;
 import com.helloai.core.task.statemachine.FinalReportStateMachine;
+import com.helloai.core.task.support.FinalReportDeliveryFactsService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.event.EventListener;
@@ -92,6 +93,8 @@ public class TaskFinalReportServiceImpl implements TaskFinalReportService {
      * （本类内自调用不走代理）。
      */
     private final FinalReportPersistService finalReportPersistService;
+    /** 最终 Git 交付事实快照（最高优先级；旧子任务产出不得覆盖它）。 */
+    private final FinalReportDeliveryFactsService finalReportDeliveryFactsService;
 
     /** 任务自动收口后异步生成报告；已有报告或开关关闭时跳过，异常吞掉（手动端点兜底）。 */
     @Override
@@ -500,6 +503,8 @@ public class TaskFinalReportServiceImpl implements TaskFinalReportService {
                 .replace("{{TASK_DESCRIPTION}}",
                         task.getDescription() != null && !task.getDescription().isBlank()
                                 ? task.getDescription() : "（无补充描述）")
+                .replace("{{FINAL_DELIVERY_FACTS}}",
+                        finalReportDeliveryFactsService.build(task.getId(), task.getContext()))
                 .replace("{{SUB_TASK_OUTLINE_INPUTS}}", sb.toString().trim());
     }
 
@@ -549,12 +554,14 @@ public class TaskFinalReportServiceImpl implements TaskFinalReportService {
         // 全局上下文段（基线/进度摘要）：非空才拼（模板占位符独占一行，空时整行消失）
         String contextSection = taskRunningSpecService.buildExecutorPromptSection(task.getId());
         String taskContext = contextSection == null ? "" : contextSection;
+        String finalDeliveryFacts = finalReportDeliveryFactsService.build(task.getId(), task.getContext());
         return template
                 .replace("{{TASK_TITLE}}", task.getTitle() != null ? task.getTitle() : "")
                 .replace("{{TASK_DESCRIPTION}}",
                         task.getDescription() != null && !task.getDescription().isBlank()
                                 ? task.getDescription() : "（无补充描述）")
                 .replace("{{TASK_CONTEXT_SECTION}}", taskContext)
+                .replace("{{FINAL_DELIVERY_FACTS}}", finalDeliveryFacts)
                 .replace("{{OUTLINE_SECTION}}", outlineSection)
                 .replace("{{REVIEW_FEEDBACK}}", reviewFeedback != null ? reviewFeedback : "")
                 .replace("{{SUB_TASK_SECTIONS}}", sectionsText);

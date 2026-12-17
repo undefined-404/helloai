@@ -39,6 +39,20 @@ public interface TaskDispatchPort {
     void assignNext(Long agentId, Long subTaskId, DispatchConstraints constraints);
 
     /**
+     * 人工指定执行者的直接派发（「人工指定优先」）：跳过任务级选人约束（白名单 / 技能）与
+     * 平台的能力预检（执行密集 / 需读原始附件），不再因为「外部执行者没声明某技能标记」或
+     * 「平台判断它没有某类能力」而把人工选中的 Agent 换掉。能力不足由执行者自报阻塞 / 失败兜底。
+     *
+     * <p>仍保留 Agent 存在、在线 / 心跳新鲜等「这条命令能否送达」的检查；首选不可达时同样
+     * 走 fallback。外部 AI Agent（CLI_CLIENT）能力全面，不需要为了被选中而维护一套平台技能标记。</p>
+     *
+     * <p><b>为什么单独一个方法而不是把 constraints 传 null</b>：null 只表达「没有选人约束」，
+     * 仍会走 {@code isExecutionDenseMismatch / isAttachmentReadMismatch} 两道能力预检；
+     * 人工指定要连同这两道启发式闸一起跳过，做成显式契约让调用方与测试都能看见。</p>
+     */
+    void assignNextManual(Long agentId, Long subTaskId);
+
+    /**
      * 派发前置：作废该子任务<b>在飞</b>的平台执行记录（旧执行的结果不再被采信）。
      *
      * <p><b>为什么挂在本端口</b>：这是「派发」这一动作的前置条件，不是通用执行记录管理——

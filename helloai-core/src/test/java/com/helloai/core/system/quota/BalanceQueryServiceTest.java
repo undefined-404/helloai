@@ -3,8 +3,10 @@ package com.helloai.core.system.quota;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helloai.common.config.QuotaProperties;
 import com.helloai.core.system.entity.LlmBalanceSnapshot;
+import com.helloai.core.system.entity.LlmProvider;
 import com.helloai.core.system.mapper.LlmBalanceSnapshotMapper;
 import com.helloai.core.system.quota.impl.BalanceCredentialResolverRegistry;
+import com.helloai.core.system.service.LlmProviderService;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,6 +23,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -48,6 +51,7 @@ class BalanceQueryServiceTest {
     @Mock private LlmBalanceSnapshotMapper snapshotMapper;
     @Mock private RedissonClient redissonClient;
     @Mock private RBucket<String> bucket;
+    @Mock private LlmProviderService llmProviderService;
 
     private final QuotaProperties properties = new QuotaProperties();
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -59,7 +63,8 @@ class BalanceQueryServiceTest {
         lenient().when(redissonClient.<String>getBucket(anyString())).thenReturn(bucket);
         service = new BalanceQueryService(
                 providerRegistry, credentialResolverRegistry, properties,
-                snapshotMapper, redissonClient, CircuitBreakerRegistry.ofDefaults(), objectMapper);
+                snapshotMapper, redissonClient, CircuitBreakerRegistry.ofDefaults(), objectMapper,
+                llmProviderService);
     }
 
     @AfterEach
@@ -126,6 +131,33 @@ class BalanceQueryServiceTest {
 
         assertThat(result).extracting(BalanceSnapshot::providerKey)
                 .containsExactly("deepseek", "moonshot", "minimax", "bocha");
+    }
+
+    private static LlmProvider provider(String code, int enabled) {
+        LlmProvider p = new LlmProvider();
+        p.setProviderCode(code);
+        p.setEnabled(enabled);
+        return p;
+    }
+
+    @Test
+    @DisplayName("已配置生效 Key 但无余额接口的供应商：末尾追加 failed 行，不静默消失")
+    void listsConfiguredProviderWithoutBalanceApi() {
+        FakeProvider deepseek = new FakeProvider("deepseek", true, live("deepseek", "1"), false);
+        when(providerRegistry.all()).thenReturn(List.of(deepseek));
+        when(bucket.get()).thenReturn(null);
+        when(llmProviderService.list()).thenReturn(List.of(
+                provider("deepseek", 1), provider("dashscope", 1), provider("openai", 1),
+                provider("disabled", 0)));
+        when(credentialResolverRegistry.resolve("dashscope")).thenReturn(Optional.of("k"));
+
+        List<BalanceSnapshot> result = service.overview();
+
+        assertThat(result).extracting(BalanceSnapshot::providerKey).containsExactly("deepseek", "dashscope");
+        BalanceSnapshot dash = result.get(1);
+        assertThat(dash.available()).isFalse();
+        assertThat(dash.amount()).isNull();
+        assertThat(dash.error()).contains("暂无余额查询接口");
     }
 
     @Test

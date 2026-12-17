@@ -220,4 +220,23 @@ class ReviewEvidenceAssemblerMediaTest {
             assertThat(content.mediaVisibility()).contains("随本条消息一并提供");
         }
     }
+
+    @Test
+    @DisplayName("⑨ SVG 是文本型矢量图：走正文注入，不计入视觉证据（纯文本 reviewer 可审）")
+    void svgIsTextualEvidenceNotUnviewableVisual() {
+        when(attachmentService.listActiveViews(any()))
+                .thenReturn(List.of(new AttachmentView(9L, "flow.svg", "image",
+                        "image/svg+xml", 1024L, true)));
+        when(attachmentService.loadContent(9L)).thenReturn(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\"><text>订单完成</text></svg>"
+                        .getBytes(StandardCharsets.UTF_8));
+
+        ReviewEvidenceAssembler.EvidenceContent content =
+                assembler.buildEvidenceContent(subTask(), false);
+
+        assertThat(content.unviewableImageCount()).isZero();
+        assertThat(content.mediaRefs()).isEmpty();
+        assertThat(content.mediaVisibility()).isEmpty();
+        assertThat(content.attachmentContent()).contains("<svg").contains("订单完成");
+    }
 }

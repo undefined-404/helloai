@@ -10,6 +10,7 @@ import com.helloai.core.planner.attachment.ContentKind;
 import com.helloai.core.planner.entity.ChatAttachment;
 import com.helloai.core.planner.mapper.ChatAttachmentMapper;
 import com.helloai.core.planner.service.ChatAttachmentService;
+import com.helloai.core.shared.util.AttachmentContentPolicy;
 import com.helloai.core.system.port.ArtifactReferencePort;
 import com.helloai.core.system.storage.ArtifactStorage;
 import com.helloai.core.system.storage.StoredArtifact;
@@ -169,12 +170,18 @@ public class ChatAttachmentServiceImpl extends ServiceImpl<ChatAttachmentMapper,
     private static String mimeOfExtension(String fileName) {
         String ext = extensionOf(fileName);
         return switch (ext) {
-            case "html", "htm" -> "text/html";
+            case "md", "markdown" -> "text/markdown";
             case "json" -> "application/json";
-            case "md" -> "text/markdown";
+            case "html", "htm" -> "text/html";
             case "svg" -> "image/svg+xml";
             case "png" -> "image/png";
-            default -> "application/octet-stream";
+            case "jpg", "jpeg" -> "image/jpeg";
+            case "gif" -> "image/gif";
+            case "pdf" -> "application/pdf";
+            case "xml" -> "application/xml";
+            case "yaml", "yml" -> "application/yaml";
+            default -> AttachmentContentPolicy.TEXTUAL_EXTENSIONS.contains(ext)
+                    ? "text/plain" : "application/octet-stream";
         };
     }
 
@@ -366,6 +373,12 @@ public class ChatAttachmentServiceImpl extends ServiceImpl<ChatAttachmentMapper,
      * {@code application/octet-stream}，纯信声明会把文本文件判成二进制、白白 SKIPPED。</p>
      */
     private static String detectMime(UploadFile file) {
+        // 源码/文本扩展名优先于 Tika：.ts 会被部分探测库误判成 MPEG-TS、.vue/.java 在无魔数时
+        // 可能落成 octet-stream；按文件名确认的文本族不应因此被预览门禁/解析链误拒。
+        String ext = extensionOf(file.fileName());
+        if (AttachmentContentPolicy.TEXTUAL_EXTENSIONS.contains(ext)) {
+            return mimeOfExtension(file.fileName());
+        }
         try {
             String detected = TIKA.detect(file.content(), file.fileName());
             if (detected != null && !detected.isBlank() && !"application/octet-stream".equals(detected)) {

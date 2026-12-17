@@ -453,20 +453,6 @@
     </el-card>
 
     <!-- V28: 执行对话流（按轮次展示 Agent ↔ LLM 的完整请求/返回）。版本三第二轮：卡内页签含执行时序图，左主栏 -->
-    <!-- FIX-2：子任务级 Git 交付，与任务级共用同一面板，只读本子任务 boundary / acceptance / review -->
-    <el-card
-      v-if="item"
-      id="sec-git-delivery"
-      class="main-col delivery-card"
-    >
-      <template #header>
-        <div class="card-header">
-          <span>Git 交付（本子任务）</span>
-        </div>
-      </template>
-      <TaskGitDeliveryPanel :sub-task-id="item.id" />
-    </el-card>
-
     <el-card
       v-if="item"
       id="sec-conv"
@@ -660,6 +646,15 @@
             :events="timeline"
             :resolve-agent-name="resolveAgentName"
           />
+        </el-tab-pane>
+        <!-- Git 交付：仅 Git 任务显示（deliveryState 缺值 fail-close 不显示）；lazy 不点开不请求 -->
+        <el-tab-pane
+          v-if="subTaskIsGit"
+          label="Git 交付"
+          name="git"
+          lazy
+        >
+          <TaskGitDeliveryPanel :sub-task-id="item.id" />
         </el-tab-pane>
       </el-tabs>
     </el-card>
@@ -874,8 +869,8 @@ const conversation = ref<ConversationMessageItem[]>([])
 const executionResult = ref<SubTaskExecutionResult | null>(null)
 let pollTimer: number | null = null
 const timelinePolling = ref(false)
-// 对话流卡内页签：执行对话流 / 执行时序图（时序图从时间线卡迁入，左主栏画布更宽）
-const convView = ref<'conv' | 'seq'>('conv')
+// 对话流卡内页签：执行对话流 / 执行时序图 / Git 交付（后两者从独立卡片迁入，一屏只看一件事）
+const convView = ref<'conv' | 'seq' | 'git'>('conv')
 
 // 版本三：时间线默认只呈现关键里程碑，例行内部事件静默过滤（技术详情不再露出）
 const timelineFull = ref(false)
@@ -1071,7 +1066,12 @@ const TRIGGER_LABEL: Record<string, string> = {
 const REASON_LABEL: Record<string, string> = {
   dependency_not_ready: '依赖任务未完成',
   not_in_executor_whitelist: '不在执行者白名单内',
-  skill_not_matched: '缺少必需技能'
+  skill_not_matched: '缺少必需技能',
+  review_verdict_invalid: '核验判定不可采信（判定矛盾）',
+  review_evidence_unavailable: '核验证据不可得',
+  review_visual_evidence_unavailable: '视觉证据不可得',
+  reviewer_score_inconsistent: '评分与判定不一致',
+  reviewer_disagreement: '双审结论分歧'
 }
 function reasonText(reason: unknown): string {
   const r = String(reason || '')
@@ -1275,6 +1275,19 @@ function eventDescription(ev: TaskTimelineItem): string {
     if (p.issues) parts.push(abbreviateText(String(p.issues), 160))
     if (parts.length) return base + '（' + parts.join('；') + '）'
   }
+  // 静态判定告警：WARN 只观测，BLOCK 会真正拦截本轮判定（payload 的 enforced=true）。
+  // 事件字典是通用文案，这里按 blockCount 说清楚是哪一种，避免「只记录不改变判定」与随后「核验不可判定」看起来自相矛盾。
+  if (ev.eventType === 'sub_task_auto_review_verdict_warn' && Number(p.blockCount) > 0) {
+    const codes = Array.isArray(p.findings)
+      ? (p.findings as Array<Record<string, unknown>>)
+        .filter(f => f.severity === 'BLOCK')
+        .map(f => String(f.code || ''))
+        .filter(Boolean)
+      : []
+    return '判定静态校验命中 ' + p.blockCount + ' 条拦截项'
+      + (codes.length ? '（' + codes.join('、') + '）' : '')
+      + '，本轮判定按 RV-2 落 INCONCLUSIVE 转人工（不消耗返工预算）'
+  }
   const extras: string[] = []
   if (p.trigger) extras.push('触发方式：' + (TRIGGER_LABEL[p.trigger] || p.trigger))
   // 准备分发：具体到 Agent 名字——有原负责人先标原负责人，否则标首选目标（如自动分配）
@@ -1312,6 +1325,15 @@ function goBackToList() {
 // 上钻指针：task.parent_sub_task_id，即「本子任务所属任务是哪个子任务派生出来的」。
 const currentTask = ref<Task | null>(null)
 
+/**
+ * 本子任务所属任务是否 Git 交付任务（判定标准=任务 deliveryState，不另立标记）。
+ * 字段缺失时按 fail-close 不显示 Git 页签——非 Git 任务不出现一个只有「无需交付」的空面板。
+ */
+const subTaskIsGit = computed(() => {
+  const state = currentTask.value?.deliveryState
+  return !!state && state !== 'NOT_REQUIRED'
+})
+
 const derivedTaskId = computed(() => {
   const fromCtx = item.value?.context?.derivedTaskId
   if (fromCtx != null && String(fromCtx) !== '') return String(fromCtx)
@@ -1330,12 +1352,16 @@ const parentSubTaskId = computed(() => {
 
 /** 拉所属任务的血缘锚（失败静默：导航箭头是辅助入口，不该阻断主体渲染）。 */
 async function loadTaskRelation(taskId: LongId | null | undefined) {
-  currentTask.value = null
-  if (taskId == null || taskId === '') return
+  if (taskId == null || taskId === '') {
+    currentTask.value = null
+    return
+  }
+  // 同一任务的 5s 轮询刷新不清空旧值：否则依赖 deliveryState 的 Git 页签会每轮闪没一次
+  if (!sameId(currentTask.value?.id, taskId)) currentTask.value = null
   try {
     currentTask.value = await taskApi.getById(taskId)
   } catch {
-    currentTask.value = null
+    if (!sameId(currentTask.value?.id, taskId)) currentTask.value = null
   }
 }
 
@@ -1398,6 +1424,8 @@ const manualReasonText = computed(() => {
       return '核验判定不可采信（结论与验收覆盖 / UNCONFIRMED 处置不一致），已转人工复核'
     case 'review_evidence_unavailable':
       return '证据不可得：核验依赖的附件内容被截断/不可读且无可返工目标，已转人工补证据'
+    case 'review_visual_evidence_unavailable':
+      return '视觉证据未被核验：受审产物含图片，而本次核验模型不具备图片理解能力，已转人工复核（换能看图的 reviewer 或人工看图裁决）'
     case 'reviewer_score_inconsistent':
       return '核验评分与判定不一致（通过但评分过低 / 驳回却给高分），已转人工复核'
     case 'reviewer_disagreement':

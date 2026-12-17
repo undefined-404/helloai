@@ -343,6 +343,10 @@ public class ChatAttachmentPromptRenderer {
      * {@link AttachmentContentPolicy}，不新造一个字面量表。</p>
      */
     private static boolean isImageAttachment(ChatAttachment a) {
+        // SVG 是 XML 文本（走附件正文通道），不进视觉媒体通道
+        if (AttachmentContentPolicy.isSvg(a.getMimeType(), a.getFileName())) {
+            return false;
+        }
         String mime = a.getMimeType() != null ? a.getMimeType().toLowerCase(Locale.ROOT) : "";
         if (!mime.isEmpty() && !"application/octet-stream".equals(mime)) {
             return mime.startsWith("image/");

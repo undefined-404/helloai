@@ -84,6 +84,21 @@ class ConversationMediaRefPortAdapterTest {
     }
 
     @Test
+    @DisplayName("SVG 是文本型矢量图：不进会话图片引用（改走文本附件注入，不需要视觉模型）")
+    void shouldSkipSvgAsTextNotImage() {
+        when(taskService.getView(7L)).thenReturn(taskView(Map.of(TaskContextKeys.CONVERSATION_ID, 42L)));
+        when(chatAttachmentService.listByConversation(42L)).thenReturn(List.of(
+                attachment(1L, "flow.svg", "image/svg+xml"),
+                attachment(2L, "chart.svg", null),
+                attachment(3L, "shot.png", "image/png")));
+
+        ScopedMediaRefs result = adapter.listScopedImages(7L, 11L, null);
+
+        assertThat(result.refs()).hasSize(1);
+        assertThat(result.refs().get(0).fileName()).isEqualTo("shot.png");
+    }
+
+    @Test
     @DisplayName("MIME 缺失 / octet-stream：按扩展名兜底判为图片（浏览器对 .png 常给 octet-stream）")
     void shouldFallbackToExtensionWhenMimeMissing() {
         when(taskService.getView(7L)).thenReturn(taskView(Map.of(TaskContextKeys.CONVERSATION_ID, 42L)));

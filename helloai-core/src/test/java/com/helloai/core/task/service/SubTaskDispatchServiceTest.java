@@ -151,7 +151,7 @@ class SubTaskDispatchServiceTest {
                 AgentRole.PLANNER,
                 11L,
                 Map.of("trigger", "blocked_reassign", "preferredAgentId", 11L));
-        verify(taskDispatchPort).assignNext(11L, 21L, null);
+        verify(taskDispatchPort).assignNextManual(11L, 21L);
     }
 
     @Test
@@ -175,7 +175,7 @@ class SubTaskDispatchServiceTest {
         verify(taskTimelineService).recordEvent(
                 31L, 21L, "sub_task_execute_result_discarded", AgentRole.SYSTEM, 11L,
                 Map.of("supersededRecords", 1, "cause", "manual"));
-        verify(taskDispatchPort).assignNext(11L, 21L, null);
+        verify(taskDispatchPort).assignNextManual(11L, 21L);
     }
 
     @Test
@@ -195,7 +195,7 @@ class SubTaskDispatchServiceTest {
         verify(taskTimelineService, never()).recordEvent(
                 anyLong(), anyLong(), eq("sub_task_execute_result_discarded"),
                 any(AgentRole.class), any(), anyMap());
-        verify(taskDispatchPort).assignNext(11L, 21L, null);
+        verify(taskDispatchPort).assignNextManual(11L, 21L);
     }
 
     @Test
@@ -1292,7 +1292,34 @@ class SubTaskDispatchServiceTest {
         verify(taskTimelineService).recordEvent(
                 61L, 51L, "sub_task_dispatch_prepare", AgentRole.PLANNER, 11L,
                 Map.of("trigger", "blocked_reassign", "preferredAgentId", 11L));
-        verify(taskDispatchPort).assignNext(11L, 51L, null);
+        verify(taskDispatchPort).assignNextManual(11L, 51L);
+    }
+
+    @Test
+    @DisplayName("人工改派走最高权限 assignNextManual（不走技能约束）；回退时结果带 preferred / actual")
+    void shouldExposeActualAgentAndDenialReasonWhenPreferredRejected() {
+        SubTask subTask = subTaskWithTaskId(55L, 65L);
+        subTask.setStatus(SubTaskStatus.IN_PROGRESS);
+        subTask.setRequiredSkills(List.of("archify"));
+        when(subTaskService.getById(55L)).thenReturn(subTask);
+        when(subTaskService.resetToPendingForDispatch(55L, Set.of(SubTaskStatus.BLOCKED)))
+                .thenReturn(subTask);
+        // 模拟选中执行者不可达（离线/心跳陈旧）后 fallback 给 22：派发后子任务实际落到 22
+        doAnswer(inv -> {
+            subTask.setAssignedAgentId(22L);
+            return null;
+        }).when(taskDispatchPort).assignNextManual(11L, 55L);
+
+        SubTaskDispatchService.RedispatchResult result =
+                subTaskDispatchService.redispatchInProgress(55L, 11L);
+
+        assertThat(result.applied()).isTrue();
+        assertThat(result.preferredAgentId()).isEqualTo(11L);
+        assertThat(result.actualAgentId()).isEqualTo(22L);
+        // 人工路径跳过约束，不再计算约束拒绝原因（actual 不同只能来自可达性 fallback）
+        assertThat(result.denialReason()).isNull();
+        verify(taskDispatchPort).assignNextManual(11L, 55L);
+        verify(taskDispatchPort, never()).assignNext(eq(11L), eq(55L), any());
     }
 
     @Test
@@ -1328,7 +1355,7 @@ class SubTaskDispatchServiceTest {
         verify(taskTimelineService).recordEvent(
                 64L, 54L, "sub_task_dispatch_prepare", AgentRole.PLANNER, 11L,
                 Map.of("trigger", "blocked_reassign", "preferredAgentId", 11L));
-        verify(taskDispatchPort).assignNext(11L, 54L, null);
+        verify(taskDispatchPort).assignNextManual(11L, 54L);
     }
 
     @Test
@@ -1346,7 +1373,7 @@ class SubTaskDispatchServiceTest {
         InOrder inOrder = inOrder(subTaskService);
         inOrder.verify(subTaskService).resume(53L);
         inOrder.verify(subTaskService).block(53L, "人工判定执行停滞，改派新执行者", null);
-        verify(taskDispatchPort).assignNext(11L, 53L, null);
+        verify(taskDispatchPort).assignNextManual(11L, 53L);
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -1372,7 +1399,7 @@ class SubTaskDispatchServiceTest {
         var result = subTaskDispatchService.dispatchBlockedSubTask(71L, 11L);
 
         assertThat(result.applied()).isTrue();
-        verify(taskDispatchPort).assignNext(11L, 71L, null);
+        verify(taskDispatchPort).assignNextManual(11L, 71L);
     }
 
     @Test
@@ -1393,7 +1420,7 @@ class SubTaskDispatchServiceTest {
 
         assertThat(result.applied()).isTrue();
         verify(subTaskMapper).incrementAttemptTotal(eq(72L), any(OffsetDateTime.class));
-        verify(taskDispatchPort).assignNext(11L, 72L, null);
+        verify(taskDispatchPort).assignNextManual(11L, 72L);
         // 既然放行就不该落 skipped 时间线
         verify(taskTimelineService, never()).recordEvent(
                 anyLong(), anyLong(), eq("sub_task_redispatch_skipped"), any(), any(), anyMap());
@@ -1443,7 +1470,7 @@ class SubTaskDispatchServiceTest {
 
         assertThat(result.applied()).isTrue();
         verify(subTaskService).block(73L, "人工判定执行停滞，改派新执行者", null);
-        verify(taskDispatchPort).assignNext(11L, 73L, null);
+        verify(taskDispatchPort).assignNextManual(11L, 73L);
     }
 
     @Test
@@ -1463,7 +1490,7 @@ class SubTaskDispatchServiceTest {
 
         assertThat(result.applied()).isTrue();
         verify(subTaskService).block(74L, "人工判定执行停滞，改派新执行者", null);
-        verify(taskDispatchPort).assignNext(11L, 74L, null);
+        verify(taskDispatchPort).assignNextManual(11L, 74L);
     }
 
     @Test
@@ -1573,7 +1600,7 @@ class SubTaskDispatchServiceTest {
                 eq(51L), eq(41L), eq("sub_task_manual_intervention_cleared"),
                 any(), any(), anyMap());
         // 派发本身不受影响（清标记是附加动作，不是替代动作）
-        verify(taskDispatchPort).assignNext(11L, 41L, null);
+        verify(taskDispatchPort).assignNextManual(11L, 41L);
     }
 
     @Test
@@ -1605,6 +1632,6 @@ class SubTaskDispatchServiceTest {
         subTaskDispatchService.dispatchBlockedSubTask(43L, 11L);
 
         verify(subTaskService, never()).clearManualIntervention(anyLong());
-        verify(taskDispatchPort).assignNext(11L, 43L, null);
+        verify(taskDispatchPort).assignNextManual(11L, 43L);
     }
 }

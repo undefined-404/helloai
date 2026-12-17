@@ -610,6 +610,26 @@
                 选「仅手动刷新」时不会自动查询，只在点击浮球「刷新」按钮时获取。
               </div>
             </el-form-item>
+            <el-form-item label="MiniMax 管理 Key">
+              <div class="switch-field">
+                <span v-if="minimaxAdminKeyConfigured">{{ minimaxAdminKeyMasked }}</span>
+                <span
+                  v-else
+                  class="key-missing"
+                >未配置</span>
+                <el-button
+                  size="small"
+                  plain
+                  @click="openMinimaxAdminKeyDialog"
+                >
+                  {{ minimaxAdminKeyConfigured ? '更新 Key' : '配置 Key' }}
+                </el-button>
+              </div>
+              <div class="form-hint">
+                普通按量付费 API Key（<code>sk-api-</code> 开头）会自动查询账户余额，无需在此配置。
+                本项仅在需要走 MiniMax Admin API（Admin API Key，与推理 Key 分开）时填写；未配置且 Key 不是 sk-api- 时按 Token Plan 套餐百分比展示。
+              </div>
+            </el-form-item>
           </div>
 
           <!-- 5 通知配置 -->
@@ -750,6 +770,37 @@
       </template>
     </el-dialog>
 
+    <!-- MiniMax Admin API Key 对话框（按量付费余额查询专用，与推理 Key 分开、加密存储） -->
+    <el-dialog
+      v-model="minimaxAdminKeyDialogVisible"
+      title="配置 MiniMax Admin API Key"
+      width="480px"
+    >
+      <el-input
+        v-model="newMinimaxAdminKey"
+        type="password"
+        show-password
+        placeholder="粘贴 MiniMax Admin API Key（sk-…，保存后立即生效）"
+        @keyup.enter="handleSaveMinimaxAdminKey"
+      />
+      <div class="form-hint">
+        仅用于查询按量付费账户余额（Admin API），不能用于模型推理；加密存储。
+        留空保存则清除（回退 Token Plan / M Plan 百分比）。
+      </div>
+      <template #footer>
+        <el-button @click="minimaxAdminKeyDialogVisible = false">
+          取消
+        </el-button>
+        <el-button
+          type="primary"
+          :loading="minimaxAdminKeySaving"
+          @click="handleSaveMinimaxAdminKey"
+        >
+          保存
+        </el-button>
+      </template>
+    </el-dialog>
+
     <!-- 添加 / 编辑 Provider 对话框 -->
     <el-dialog
       v-model="formDialogVisible"
@@ -879,6 +930,7 @@ import {
   PROTOCOL_OPTIONS,
   BILLING_TYPE_OPTIONS
 } from '@/api/settings'
+import { quotaApi } from '@/api/quota'
 import ProviderPickerDialog from './settings/ProviderPickerDialog.vue'
 import AddModelFormDialog from './settings/AddModelFormDialog.vue'
 import ProviderApiKeysDialog from './settings/ProviderApiKeysDialog.vue'
@@ -909,6 +961,13 @@ const webSearchMasked = ref('')
 const webSearchKeyDialogVisible = ref(false)
 const newWebSearchKey = ref('')
 const webSearchKeySaving = ref(false)
+
+// MiniMax Admin API Key（按量付费余额查询专用；与推理 Key 分开，只读回显脱敏值）
+const minimaxAdminKeyConfigured = ref(false)
+const minimaxAdminKeyMasked = ref('')
+const minimaxAdminKeyDialogVisible = ref(false)
+const newMinimaxAdminKey = ref('')
+const minimaxAdminKeySaving = ref(false)
 
 /** 未保存变更指示：加载快照与当前表单值比对（保存成功后同步快照）。 */
 const loadedExternalUrl = ref('')
@@ -1093,6 +1152,56 @@ async function loadWebSearchKeyState(configMasked?: string) {
   }
 }
 
+/** MiniMax Admin API Key 状态（脱敏回显）；失败按未配置处理，不阻断设置页加载。 */
+async function loadMinimaxAdminKeyState() {
+  try {
+    const state = await quotaApi.minimaxAdminKeyState()
+    minimaxAdminKeyConfigured.value = !!state?.configured
+    minimaxAdminKeyMasked.value = state?.masked || ''
+  } catch {
+    minimaxAdminKeyConfigured.value = false
+    minimaxAdminKeyMasked.value = ''
+  }
+}
+
+function openMinimaxAdminKeyDialog() {
+  newMinimaxAdminKey.value = ''
+  minimaxAdminKeyDialogVisible.value = true
+}
+
+/** 保存 / 清除 MiniMax Admin API Key；留空且有配置时二次确认清除。 */
+async function handleSaveMinimaxAdminKey() {
+  if (minimaxAdminKeySaving.value) return
+  const value = newMinimaxAdminKey.value.trim()
+  if (!value) {
+    if (!minimaxAdminKeyConfigured.value) {
+      minimaxAdminKeyDialogVisible.value = false
+      return
+    }
+    try {
+      await ElMessageBox.confirm(
+        '留空保存将清除 MiniMax Admin API Key，清除后按量付费余额不可查（回退 Token Plan 百分比）。确认清除？',
+        '清除 MiniMax Admin API Key',
+        { confirmButtonText: '清除', cancelButtonText: '取消', type: 'warning' }
+      )
+    } catch {
+      return
+    }
+  }
+  minimaxAdminKeySaving.value = true
+  try {
+    await quotaApi.saveMinimaxAdminKey(value)
+    minimaxAdminKeyDialogVisible.value = false
+    newMinimaxAdminKey.value = ''
+    await loadMinimaxAdminKeyState()
+    ElMessage.success(value ? 'MiniMax Admin API Key 已保存（加密存储），立即生效' : 'MiniMax Admin API Key 已清除')
+  } catch {
+    // 失败由拦截器统一弹后端 msg
+  } finally {
+    minimaxAdminKeySaving.value = false
+  }
+}
+
 function openWebSearchKeyDialog() {
   newWebSearchKey.value = ''
   webSearchKeyDialogVisible.value = true
@@ -1249,6 +1358,7 @@ async function load() {
     }
     // 博查 Key 状态单列取自脱敏端点（config 批量 GET 对该键只回 ********，无法展示前后缀）
     await loadWebSearchKeyState(config?.['web-search.bocha.api-key'])
+    await loadMinimaxAdminKeyState()
   } catch {
     ElMessage.error('加载配置失败')
   }

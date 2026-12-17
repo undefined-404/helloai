@@ -222,7 +222,13 @@ public class SubTaskDispatchServiceImpl implements SubTaskDispatchService {
                 Map.of(
                         "trigger", "blocked_reassign",
                         "preferredAgentId", preferredAgentId));
-        taskDispatchPort.assignNext(preferredAgentId, subTaskId, resolveConstraints(subTask));
+        if (purpose == GatePurpose.MANUAL) {
+            // 人工指定 = 最高权限：不走白名单/技能约束与执行密集/附件能力预检（外部 AI Agent
+            // 能力全面，不需要维护平台技能标记；选错人由执行者自报阻塞 / 失败兜底）。
+            taskDispatchPort.assignNextManual(preferredAgentId, subTaskId);
+        } else {
+            taskDispatchPort.assignNext(preferredAgentId, subTaskId, resolveConstraints(subTask));
+        }
         // ★人工路径必须清人工介入标记（2026-11-29 批次 14）。
         //
         // 「manualIntervention」的语义是**等人工拍板**（见 dispatchBlockedSubTaskAuto 的注释：
@@ -251,9 +257,33 @@ public class SubTaskDispatchServiceImpl implements SubTaskDispatchService {
                     Map.of("cause", "manual_reassign",
                             "previousReason", String.valueOf(previousMarkReason(subTask))));
         }
-        log.info("阻塞子任务重新进入调度: subTaskId={}, preferredAgentId={}, purpose={}",
-                subTaskId, preferredAgentId, purpose);
-        return RedispatchResult.ofApplied();
+        // 派发同步完成后读回真实落点：首选 Agent 可能被选人约束（技能/白名单）拒绝，
+        // 由 ResilientDispatcher 回退给了替代执行者。旧实现只返回 applied=true，前端一律
+        // 报「已改派」，用户看到负责人变成了别的 Agent 却不知道原因（2026-12-17 真机）。
+        SubTask afterAssign = subTaskService.getById(subTaskId);
+        Long actualAgentId = afterAssign != null ? afterAssign.getAssignedAgentId() : null;
+        String denialReason = purpose != GatePurpose.MANUAL
+                && actualAgentId != null && !actualAgentId.equals(preferredAgentId)
+                ? preferredDenialReason(subTask, preferredAgentId) : null;
+        log.info("阻塞子任务重新进入调度: subTaskId={}, preferredAgentId={}, actualAgentId={}, purpose={}",
+                subTaskId, preferredAgentId, actualAgentId, purpose);
+        return RedispatchResult.ofApplied(preferredAgentId, actualAgentId, denialReason);
+    }
+
+    /**
+     * 首选执行者被选人约束拒绝的原因码（仅用于「实际落点 ≠ 首选」时的可见提示）。
+     * 复用 {@link AgentSelectionConstraints#denialReason}，不另写白名单/技能判定。
+     */
+    private String preferredDenialReason(SubTask subTask, Long preferredAgentId) {
+        try {
+            Agent preferred = agentService.getById(preferredAgentId);
+            AgentSelectionConstraints selectorConstraints = toSelectorConstraints(resolveConstraints(subTask));
+            return selectorConstraints == null ? null : selectorConstraints.denialReason(preferred);
+        } catch (Exception e) {
+            log.debug("解析首选执行者被拒原因失败: subTaskId={}, preferredAgentId={}, err={}",
+                    subTask.getId(), preferredAgentId, e.getMessage());
+            return null;
+        }
     }
 
     /** 取旧的人工介入原因（仅用于留痕；缺失或形态异常一律空串，不抛）。 */

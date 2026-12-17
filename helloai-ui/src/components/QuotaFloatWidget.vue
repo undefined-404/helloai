@@ -83,7 +83,7 @@
             <!-- 额度型（MiniMax：百分比 + 进度条，不强行换算金额） -->
             <template v-else>
               <span class="qw-value quota">
-                <span class="qw-quota-val">剩余 {{ fmtPercent(p.quotaPercent) }}</span>
+                <span class="qw-quota-val">剩余 {{ fmtPercent(p.quotaPercent) }}<template v-if="p.rawUnit"> · {{ p.rawUnit }}</template></span>
                 <span class="qw-bar">
                   <span
                     class="qw-bar-fill"

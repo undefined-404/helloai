@@ -602,6 +602,12 @@ export interface RedispatchResult {
   reason: string | null
   /** 退避窗口结束时刻（仅 reason=backoff 时非空） */
   nextAllowed: string | null
+  /** 首选执行者（人工改派选中的那个） */
+  preferredAgentId?: LongId | null
+  /** 本次派发后子任务实际落到的执行者（与首选不同 ⇒ 首选被约束拒绝、调度器回退给了替代者） */
+  actualAgentId?: LongId | null
+  /** 首选被拒原因码（skill_not_matched / not_in_executor_whitelist 等；无法判定时为 null） */
+  denialReason?: string | null
 }
 
 // --- 规则 / 附件 ---

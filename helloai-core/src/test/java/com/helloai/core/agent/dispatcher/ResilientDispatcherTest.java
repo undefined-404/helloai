@@ -20,6 +20,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.Map;
+import java.util.List;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -42,6 +43,7 @@ import com.helloai.core.agent.port.SubTaskCommandPort;
 import com.helloai.core.agent.port.SubTaskQueryPort;
 import com.helloai.core.agent.port.SubTaskSnapshot;
 import com.helloai.core.agent.port.TaskTimelinePort;
+import com.helloai.core.agent.port.TaskDispatchPort;
 import com.helloai.core.agent.service.AgentService;
 
 /**
@@ -274,6 +276,39 @@ class ResilientDispatcherTest {
             resilientDispatcher.assignNext(1L, 100L);
 
             verify(subTaskCommandPort).assignNext(eq(1L), eq(100L));
+        }
+
+        @Test
+        @DisplayName("人工指定（assignNextManual）：跳过技能/白名单约束，Agent 没声明技能也直接分配")
+        void manualAssignSkipsSkillConstraints() {
+            Agent online = onlineAgent(1L);
+            online.setSkills(List.of("shell"));
+            when(agentService.getById(1L)).thenReturn(online);
+
+            assertThatThrownBy(() -> resilientDispatcher.assignNext(1L, 100L,
+                    TaskDispatchPort.DispatchConstraints.of(null, List.of("archify"))))
+                    .isInstanceOf(AgentUnavailableException.class);
+            verify(subTaskCommandPort, never()).assignNext(anyLong(), anyLong());
+
+            resilientDispatcher.assignNextManual(1L, 100L);
+
+            verify(subTaskCommandPort).assignNext(eq(1L), eq(100L));
+        }
+
+        @Test
+        @DisplayName("人工指定（assignNextManual）：跳过执行密集能力预检，直接派给所选内部 LLM")
+        void manualAssignSkipsCapabilityGates() {
+            lenient().when(agentDispatchProperties.isFallbackSkipExecutionDense()).thenReturn(true);
+            Agent internalLlm = apiKeyLlmAgent(1L, false);
+            when(agentService.getById(1L)).thenReturn(internalLlm);
+            lenient().when(subTaskQueryPort.findById(100L)).thenReturn(executionDenseSubTask(100L));
+            lenient().when(subTaskQueryPort.isExecutionDense(100L)).thenReturn(true);
+
+            resilientDispatcher.assignNextManual(1L, 100L);
+
+            verify(subTaskCommandPort).assignNext(eq(1L), eq(100L));
+            verify(subTaskCommandPort, never()).markManualIntervention(anyLong(), anyString(), anyMap());
+            verify(subTaskQueryPort, never()).isExecutionDense(anyLong());
         }
 
         @Test

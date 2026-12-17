@@ -810,7 +810,9 @@
                       :title="pageIntentResult.intent === 'MODIFY_REPO'
                         ? '识别到可能是“修改仓库代码”'
                         : (pageIntentResult.intent === 'ANALYZE_REPO'
-                          ? '识别为“只读分析”，无需仓库修改'
+                          ? (intentNeedsConfirm
+                            ? 'AI 初步判断为“只读分析”；如实际要修改仓库代码，请在下方确认'
+                            : '识别为“只读分析”，无需仓库修改')
                           : '意图不明确，请人工确认')"
                       @close="pageIntentResult = null"
                     >
@@ -824,7 +826,7 @@
                         </div>
                         <div v-if="pageIntentResult.degraded" class="intent-degraded">（意图分析服务降级，可继续转任务）</div>
                         <div
-                          v-if="pageIntentResult.intent === 'MODIFY_REPO' || (pageIntentResult.intent === 'AMBIGUOUS' && pageIntentResult.repoCandidates.length)"
+                          v-if="intentNeedsConfirm"
                           class="intent-ask"
                         >
                           <span>这是「修改仓库代码」的任务吗？</span>
@@ -1467,6 +1469,27 @@
             >
               <div class="artifact-preview-head">
                 <span class="artifact-preview-name">{{ artifactPreview.fileName }}</span>
+                <span
+                  v-if="richPreviewKindOf(artifactPreview.fileName)"
+                  class="artifact-preview-switch"
+                >
+                  <el-button
+                    size="small"
+                    text
+                    :type="artifactPreviewView === 'render' ? 'primary' : undefined"
+                    @click="switchArtifactRichView('render')"
+                  >
+                    渲染预览
+                  </el-button>
+                  <el-button
+                    size="small"
+                    text
+                    :type="artifactPreviewView === 'source' ? 'primary' : undefined"
+                    @click="switchArtifactRichView('source')"
+                  >
+                    查看源码
+                  </el-button>
+                </span>
                 <button
                   type="button"
                   class="artifact-preview-close"
@@ -1480,8 +1503,15 @@
                 v-loading="artifactPreviewLoading"
                 class="artifact-preview-body"
               >
+                <!-- SVG 用 img 渲染（脚本不执行、不同源） -->
+                <img
+                  v-if="artifactPreview.mode === 'iframe' && artifactPreview.blobUrl && artifactPreview.richKind === 'svg'"
+                  :src="artifactPreview.blobUrl"
+                  :alt="artifactPreview.fileName || 'SVG 预览'"
+                  class="artifact-preview-image"
+                >
                 <iframe
-                  v-if="artifactPreview.mode === 'iframe' && artifactPreview.blobUrl"
+                  v-else-if="artifactPreview.mode === 'iframe' && artifactPreview.blobUrl"
                   :src="artifactPreview.blobUrl"
                   :sandbox="artifactPreview.isHtml ? 'allow-scripts' : undefined"
                   class="artifact-preview-iframe"
@@ -1552,6 +1582,7 @@ import ProjectContextBar from '@/components/project/ProjectContextBar.vue'
 import ProjectPickerDialog from '@/components/project/ProjectPickerDialog.vue'
 import type { ChatAttachmentItem, ClarifyArtifactRef, ClarifyAssistantPayload, ClarifyConversationDetail, ClarifySelection, ContextUsage, GitIntentAssessment, GitPreflightResult, PlannerOption, RequirementConversation, RequirementConversationStatus, RequirementMessage, LongId, RoundProcessTrace, SelectableProject, WebSearchTrace } from '@/types'
 import { sameId } from '@/utils/id'
+import { isTextPreviewFile, richPreviewKindOf } from '@/utils/filePreview'
 
 const route = useRoute()
 const router = useRouter()
@@ -1742,6 +1773,17 @@ const autoIntentAssessedConversations = new Set<string>()
 
 const candidateRepoUrl = computed(() => pageIntentResult.value?.repoCandidates?.[0]?.url ?? '')
 
+/**
+ * 是否要问用户「这是「修改仓库代码」的任务吗？」。
+ *
+ * <p>与 {@link gitGateBlocked} 同一判据：识别为改仓库，或文本里出现了候选仓库，闸门都会拦，
+ * 就必须给用户可回答的入口——ANALYZE_REPO 但有候选仓库时同样要问（意图识别只是提示，不替用户拍板）。</p>
+ */
+const intentNeedsConfirm = computed(() => {
+  const result = pageIntentResult.value
+  return !!result && (result.intent === 'MODIFY_REPO' || result.repoCandidates.length > 0)
+})
+
 /** G-059 闸门：确认修改仓库后必须有成功预检；未确认但识别为改仓库也要求先确认。 */
 const gitGateBlocked = computed(() => {
   const conv = conversation.value
@@ -1755,9 +1797,7 @@ const gitGateBlocked = computed(() => {
       ?? false
     return !ok
   }
-  return !!pageIntentResult.value
-    && (pageIntentResult.value.intent === 'MODIFY_REPO'
-      || pageIntentResult.value.repoCandidates.length > 0)
+  return intentNeedsConfirm.value
 })
 const gitGateTip = '请先确认「是否修改仓库代码」，并在「是」时通过仓库凭证预检'
 
@@ -1768,11 +1808,15 @@ const assessIntentOnPage = async () => {
   intentDecision.value = null
   preflightResult.value = null
   try {
-    pageIntentResult.value = await clarifyApi.gitIntent(conv.id)
+    const result = await clarifyApi.gitIntent(conv.id)
+    // 请求返回时已切走会话：丢弃，避免上一会话的结论闸住当前会话
+    if (sameId(conversation.value?.id, conv.id)) pageIntentResult.value = result
   } catch {
-    pageIntentResult.value = {
-      intent: 'AMBIGUOUS', repoCandidates: [], confidence: 0,
-      suggestedCommand: '', why: '意图分析暂不可用，可继续转任务', degraded: true
+    if (sameId(conversation.value?.id, conv.id)) {
+      pageIntentResult.value = {
+        intent: 'AMBIGUOUS', repoCandidates: [], confidence: 0,
+        suggestedCommand: '', why: '意图分析暂不可用，可继续转任务', degraded: true
+      }
     }
   } finally {
     pageIntentAssessing.value = false
@@ -1858,6 +1902,16 @@ const runRepoPreflight = async (repoUrl: string) => {
     preflightLoading.value = false
   }
 }
+
+// G-059：意图结论/用户回答都是「本会话」的；切换或新建会话必须清空，避免上一会话的结论误闸当前会话
+watch(
+  () => conversation.value?.id ?? null,
+  () => {
+    pageIntentResult.value = null
+    intentDecision.value = null
+    preflightResult.value = null
+  }
+)
 
 // 进入方案澄清（mode=CLARIFY）后自动跑一次意图分析；每会话一次，避免重复调 LLM
 watch(
@@ -2911,13 +2965,17 @@ async function compactContext() {
 //   产物是模型生成的，同源 iframe 里的脚本能读父页面 sessionStorage（admin token 就在那），
 //   等价 XSS；而 PDF（Chrome 内置 viewer）加 sandbox 会白屏、图片无脚本风险，故两者不加。
 const artifactPreview = ref<{
+  id: LongId
   blobUrl: string
   mode: 'iframe' | 'markdown' | 'text'
   textContent: string
   fileName: string
   isHtml: boolean
+  richKind: 'svg' | 'html' | null
 } | null>(null)
 const artifactPreviewLoading = ref(false)
+/** svg / html 产物的「渲染预览 / 查看源码」视图（其余类型不显示切换） */
+const artifactPreviewView = ref<'render' | 'source'>('render')
 let artifactBlobUrl = ''
 
 // 注意必须取 activeId.value：写成 `() => activeId` 拿到的是 ref 对象本身，
@@ -2949,23 +3007,32 @@ function closeArtifactPreview() {
   artifactPreview.value = null
 }
 
-/** 侧栏内嵌预览：点击产物条目后拉取内容（iframe 通道用 blob，文本类用 text）。 */
-async function loadArtifactPreview(id: LongId, name: string) {
-  const dot = name.lastIndexOf('.')
-  const ext = dot >= 0 && dot < name.length - 1 ? name.slice(dot + 1).toLowerCase() : ''
-  const textLike = ['md', 'txt', 'log', 'json', 'xml', 'yml', 'yaml', 'csv', 'html', 'htm', 'svg',
-    'js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx'].includes(ext)
+/** 侧栏内嵌预览：点击产物条目后拉取内容（富预览 / iframe 用 blob，文本类用 text）。 */
+async function loadArtifactPreview(id: LongId, name: string, view: 'render' | 'source' = 'render') {
+  const rich = richPreviewKindOf(name)
+  const textLike = isTextPreviewFile(name) && !(rich && view === 'render')
+  artifactPreviewView.value = view
   closeArtifactPreview()
   artifactPreviewLoading.value = true
   try {
     if (textLike) {
       const resp = await clarifyApi.attachmentPreviewText(id)
-      artifactPreview.value = { blobUrl: '', mode: 'text', textContent: resp.data, fileName: name, isHtml: false }
+      artifactPreview.value = {
+        id, blobUrl: '', mode: 'text', textContent: resp.data, fileName: name, isHtml: false, richKind: rich
+      }
     } else {
       const resp = await clarifyApi.attachmentPreviewBlob(id)
-      const mime = (resp.headers['content-type'] as string | undefined) || 'application/octet-stream'
+      // 富预览由文件类型决定 MIME（不依赖后端是否已升级）；其余仍取响应头。
+      const mime = rich === 'svg'
+        ? 'image/svg+xml'
+        : rich === 'html'
+          ? 'text/html;charset=UTF-8'
+          : ((resp.headers['content-type'] as string | undefined) || 'application/octet-stream')
       artifactBlobUrl = URL.createObjectURL(new Blob([resp.data], { type: mime }))
-      artifactPreview.value = { blobUrl: artifactBlobUrl, mode: 'iframe', textContent: '', fileName: name, isHtml: mime.toLowerCase().startsWith('text/html') }
+      artifactPreview.value = {
+        id, blobUrl: artifactBlobUrl, mode: 'iframe', textContent: '', fileName: name,
+        isHtml: rich === 'html', richKind: rich
+      }
     }
   } catch {
     // 业务异常（413 / 404 / 500）由 axios 拦截器统一弹错；预览区置空
@@ -2973,6 +3040,13 @@ async function loadArtifactPreview(id: LongId, name: string) {
   } finally {
     artifactPreviewLoading.value = false
   }
+}
+
+/** 切换「渲染预览 / 查看源码」：沿用当前预览的文件重新加载。 */
+function switchArtifactRichView(view: 'render' | 'source') {
+  const current = artifactPreview.value
+  if (!current || artifactPreviewView.value === view) return
+  void loadArtifactPreview(current.id, current.fileName, view)
 }
 
 function previewArtifactInPanel(item: { artifact: ClarifyArtifactRef; msgId: string; msgSeq: number }) {
@@ -3007,19 +3081,24 @@ async function openArtifactByRef(id: LongId) {
     const resp = await clarifyApi.attachmentPreviewBlob(id)
     const mime = (resp.headers['content-type'] as string | undefined) || 'application/octet-stream'
     const contentUrl = URL.createObjectURL(new Blob([resp.data], { type: mime }))
-    if (!mime.toLowerCase().startsWith('text/html')) {
+    const mimeLower = mime.toLowerCase()
+    const isHtml = mimeLower.startsWith('text/html')
+    const isSvg = mimeLower.startsWith('image/svg+xml')
+    if (!isHtml && !isSvg) {
       // 图片 / PDF：无脚本风险；PDF 还依赖浏览器内置 viewer，套 sandbox 会白屏
       window.open(contentUrl, '_blank', 'noopener')
       setTimeout(() => URL.revokeObjectURL(contentUrl), 60_000)
       return
     }
-    // HTML 产物不能直接 window.open(blob)：那会让模型生成的脚本在**与主页面同源**的
+    // HTML / SVG 产物不能直接 window.open(blob)：那会让模型生成的脚本在**与主页面同源**的
     // 顶层上下文执行，读得到 sessionStorage 里的 admin token（等价 XSS）。
     // 套一层同样没有 allow-same-origin 的 sandbox 包装页 ⇒ 内层成唯一源，拿不到父存储；
     // 包装页本身只有 style + iframe，不含任何业务脚本。
+    // HTML 与原行为一致允许脚本（allow-scripts，但无 allow-same-origin）；SVG 静态图一律禁脚本。
+    const sandbox = isHtml ? 'allow-scripts' : ''
     const wrapper = '<!doctype html><meta charset="utf-8">'
       + '<style>html,body{margin:0;height:100%;overflow:hidden}iframe{border:0;width:100%;height:100%}</style>'
-      + `<iframe sandbox="allow-scripts" src="${contentUrl}"></iframe>`
+      + `<iframe sandbox="${sandbox}" src="${contentUrl}"></iframe>`
     const wrapperUrl = URL.createObjectURL(new Blob([wrapper], { type: 'text/html' }))
     window.open(wrapperUrl, '_blank', 'noopener')
     setTimeout(() => {
@@ -4624,11 +4703,32 @@ onBeforeUnmount(() => {
   background: var(--ha-surface-elevated);
 }
 .artifact-preview-name {
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: 12px;
   color: var(--ha-ink);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.artifact-preview-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  margin-right: 4px;
+}
+.artifact-preview-switch .el-button {
+  padding: 4px 6px;
+  height: auto;
+  font-size: 12px;
+}
+.artifact-preview-image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+  background: var(--ha-surface);
 }
 .artifact-preview-close {
   display: inline-flex;

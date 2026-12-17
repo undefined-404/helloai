@@ -17,10 +17,38 @@
       v-loading="loading"
       class="preview-wrap"
     >
-      <!-- 二进制：图片 / PDF — 浏览器原生渲染，保持 iframe 通道 -->
-      <iframe
-        v-if="blobUrl"
+      <!-- SVG / HTML：默认渲染成图 / 页面，可切回源码（其余类型不显示切换） -->
+      <div
+        v-if="richKind"
+        class="preview-toolbar"
+      >
+        <el-button
+          size="small"
+          :type="richView === 'render' ? 'primary' : undefined"
+          @click="switchRichView('render')"
+        >
+          渲染预览
+        </el-button>
+        <el-button
+          size="small"
+          :type="richView === 'source' ? 'primary' : undefined"
+          @click="switchRichView('source')"
+        >
+          查看源码
+        </el-button>
+      </div>
+      <!-- SVG 用 img 渲染（脚本不执行、不同源）；HTML 才走 iframe -->
+      <img
+        v-if="showSvgImage"
         :src="blobUrl"
+        :alt="attachment?.fileName || 'SVG 预览'"
+        class="preview-image"
+      >
+      <!-- 图片 / PDF — 浏览器原生渲染；HTML 必须 sandbox（allow-scripts 但不带 allow-same-origin） -->
+      <iframe
+        v-else-if="blobUrl"
+        :src="blobUrl"
+        :sandbox="richKind === 'html' ? 'allow-scripts' : undefined"
         class="preview-iframe"
       />
       <!-- Markdown — 走项目 MarkdownView，自动继承主题色 -->
@@ -58,10 +86,9 @@
 import { ref, watch, computed, onBeforeUnmount } from 'vue'
 import { attachmentApi } from '@/api/attachment'
 import { saveBlobResponse } from '@/utils/download'
+import { previewModeOf, richPreviewKindOf, type PreviewMode } from '@/utils/filePreview'
 import MarkdownView from '@/components/MarkdownView.vue'
 import type { Attachment } from '@/types'
-
-type PreviewMode = 'iframe' | 'markdown' | 'text'
 
 const props = defineProps<{
   /** v-model 可见性 */
@@ -83,74 +110,82 @@ const loading = ref(false)
 const blobUrl = ref('')
 const textContent = ref('')
 const mode = ref<PreviewMode>('iframe')
+/** 富预览类型（svg / html）与「渲染 / 源码」视图；其他类型 richKind=null、走原逻辑。 */
+const richKind = computed(() => richPreviewKindOf(props.attachment?.fileName))
+const richView = ref<'render' | 'source'>('render')
+/** 只让最后一次加载生效：快速切换视图 / 关闭弹窗时丢弃过期响应。 */
+let loadSeq = 0
+
+const showSvgImage = computed(() => richKind.value === 'svg'
+  && richView.value === 'render' && !!blobUrl.value)
 
 const title = computed<string>(() => props.attachment
   ? `预览：${props.attachment.fileName}`
   : '预览')
 
-/**
- * 按后缀判定渲染通道：
- * - markdown（.md）：项目 MarkdownView 渲染（深色主题、DOMPurify 安全清洗）
- * - text（.txt/.log/.json/.xml/.yml/.yaml/.csv/.html/.htm/.svg + JS/TS 源码）：<pre> 等宽显示源码
- * - iframe（图片 / PDF）：浏览器原生渲染，主题背景透出
- */
-function previewModeOf(fileName?: string | null): PreviewMode {
-  if (!fileName) return 'iframe'
-  const dot = fileName.lastIndexOf('.')
-  if (dot < 0 || dot === fileName.length - 1) return 'iframe'
-  const ext = fileName.slice(dot + 1).toLowerCase()
-  if (ext === 'md') return 'markdown'
-  if (
-    ext === 'txt' || ext === 'log' ||
-    ext === 'json' || ext === 'xml' ||
-    ext === 'yml' || ext === 'yaml' || ext === 'csv' ||
-    ext === 'html' || ext === 'htm' || ext === 'svg' ||
-    // JS / TS 家族源码 — 与后端 AttachmentServiceImpl.detectContentTypeByName 镜像同步
-    ext === 'js' || ext === 'mjs' || ext === 'cjs' || ext === 'jsx' ||
-    ext === 'ts' || ext === 'tsx'
-  ) return 'text'
-  return 'iframe'
-}
-
 // 弹窗打开时按 mode 分流拉取内容；关闭时及时释放 URL 避免内存泄漏
 watch(visible, (v) => {
   if (v && props.attachment) {
+    richView.value = 'render'
     void loadPreview()
   } else {
     cleanup()
   }
 })
 
+function revokeBlobUrl() {
+  if (blobUrl.value) {
+    URL.revokeObjectURL(blobUrl.value)
+    blobUrl.value = ''
+  }
+}
+
+/** 切换「渲染预览 / 查看源码」：重新走对应通道加载（blob 或 text）。 */
+function switchRichView(view: 'render' | 'source') {
+  if (richView.value === view) return
+  richView.value = view
+  void loadPreview()
+}
+
 async function loadPreview() {
   if (!props.attachment) return
+  const seq = ++loadSeq
   loading.value = true
-  blobUrl.value = ''
+  revokeBlobUrl()
   textContent.value = ''
   const nextMode = previewModeOf(props.attachment.fileName)
   mode.value = nextMode
+  const rich = richKind.value
+  const renderRich = !!rich && richView.value === 'render'
   try {
-    if (nextMode === 'iframe') {
+    if (renderRich) {
+      // 富预览走后端内联预览的 blob 通道（带鉴权头）；MIME 由文件类型决定。
       const resp = await attachmentApi.previewById(props.attachment.id)
+      if (seq !== loadSeq) return
+      const mime = rich === 'svg' ? 'image/svg+xml' : 'text/html;charset=UTF-8'
+      blobUrl.value = URL.createObjectURL(new Blob([resp.data], { type: mime }))
+    } else if (nextMode === 'iframe') {
+      const resp = await attachmentApi.previewById(props.attachment.id)
+      if (seq !== loadSeq) return
       const mime = (resp.headers['content-type'] as string | undefined) || 'application/octet-stream'
       blobUrl.value = URL.createObjectURL(new Blob([resp.data], { type: mime }))
     } else {
       const resp = await attachmentApi.previewTextById(props.attachment.id)
+      if (seq !== loadSeq) return
       textContent.value = resp.data
     }
   } catch {
     // 业务异常（413 / 404 / 500）由 axios 拦截器统一弹错；
     // 关闭弹窗避免遗留空状态
-    visible.value = false
+    if (seq === loadSeq) visible.value = false
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
 function cleanup() {
-  if (blobUrl.value) {
-    URL.revokeObjectURL(blobUrl.value)
-    blobUrl.value = ''
-  }
+  loadSeq += 1
+  revokeBlobUrl()
   textContent.value = ''
 }
 
@@ -186,6 +221,21 @@ onBeforeUnmount(cleanup)
   width: 100%;
   height: 80vh;
   border: none;
+  background: var(--ha-surface);
+}
+.preview-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 10px 16px 0;
+  flex-shrink: 0;
+}
+.preview-image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+  padding: 12px 16px 20px;
   background: var(--ha-surface);
 }
 .preview-md {

@@ -78,4 +78,31 @@ class AttachmentContentPolicyTest {
         assertThat(AttachmentContentPolicy.extensionOf(null)).isEmpty();
         assertThat(AttachmentContentPolicy.extensionOf("")).isEmpty();
     }
+
+    @Test
+    @DisplayName("源码与配置扩展名（java/vue/py/go/scss/gradle）按文本族注入与解析")
+    void shouldRecognizeSourceExtensionsAsTextual() {
+        for (String name : new String[]{"ProductImportValidator.java", "ProductImport.vue", "main.py",
+                "server.go", "style.scss", "build.gradle", "schema.sql", "App.tsx"}) {
+            assertThat(AttachmentContentPolicy.isTextual(null, name))
+                    .as("null MIME 仍按扩展名认作文本: %s", name).isTrue();
+            assertThat(AttachmentContentPolicy.isTextual("application/octet-stream", name))
+                    .as("octet-stream 仍按扩展名认作文本: %s", name).isTrue();
+        }
+    }
+
+    @Test
+    @DisplayName("SVG 是文本型矢量图：归文本族、不归媒体族（否则纯文本 reviewer 会被视觉证据闸门误拦）")
+    void shouldTreatSvgAsTextualNotMedia() {
+        assertThat(AttachmentContentPolicy.isTextual("image/svg+xml", "flow.svg")).isTrue();
+        assertThat(AttachmentContentPolicy.isTextual("IMAGE/SVG+XML;charset=utf-8", "flow.svg")).isTrue();
+        assertThat(AttachmentContentPolicy.isTextual(null, "flow.svg")).isTrue();
+        assertThat(AttachmentContentPolicy.isTextual("application/octet-stream", "flow.svg")).isTrue();
+        assertThat(AttachmentContentPolicy.isMedia("image/svg+xml", "flow.svg")).isFalse();
+        assertThat(AttachmentContentPolicy.isMedia(null, "flow.svg")).isFalse();
+        assertThat(AttachmentContentPolicy.isSvg("image/svg+xml", "flow.svg")).isTrue();
+        // 位图仍是媒体，不受影响
+        assertThat(AttachmentContentPolicy.isMedia("image/png", "flow.png")).isTrue();
+        assertThat(AttachmentContentPolicy.isTextual("image/png", "flow.png")).isFalse();
+    }
 }

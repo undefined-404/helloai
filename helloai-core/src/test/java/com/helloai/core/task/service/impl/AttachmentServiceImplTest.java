@@ -296,6 +296,21 @@ class AttachmentServiceImplTest {
     }
 
     @Test
+    @DisplayName("resolveContentType/isPreviewable: java、vue 等源码与配置按文本可预览")
+    void resolveContentType_sourceFamilyShouldBePreviewableAsText() {
+        when(artifactStorage.supports(anyString())).thenReturn(true);
+        for (String name : List.of("ProductImportValidator.java", "ProductImport.vue", "main.py",
+                "server.go", "style.scss", "build.gradle", "schema.sql", "App.tsx")) {
+            Attachment att = attachment(1L, 100L, name);
+            assertThat(service.resolveContentType(att))
+                    .as("fileName=%s", name)
+                    .startsWith("text/");
+            att.setFileSize(1024L);
+            assertThat(service.isPreviewable(att)).as("应可预览: %s", name).isTrue();
+        }
+    }
+
+    @Test
     @DisplayName("isPreviewable: 超过 5MB 阈值的附件应返回 false")
     void isPreviewable_oversize_shouldReturnFalse() {
         Attachment att = attachment(1L, 100L, "big.log");

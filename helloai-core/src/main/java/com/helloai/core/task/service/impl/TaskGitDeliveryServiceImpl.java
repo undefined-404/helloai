@@ -92,6 +92,19 @@ public class TaskGitDeliveryServiceImpl implements TaskGitDeliveryService {
     @Override
     public TaskGitDeliveryView get(Long taskId) {
         Task task = requireVisibleTask(taskId);
+        return buildView(task, taskId);
+    }
+
+    @Override
+    public TaskGitDeliveryView getForInternal(Long taskId) {
+        if (taskId == null) {
+            return null;
+        }
+        Task task = taskMapper.selectById(taskId);
+        return task == null ? null : buildView(task, taskId);
+    }
+
+    private TaskGitDeliveryView buildView(Task task, Long taskId) {
         DeliveryState state = stateOf(task);
         boolean required = state != DeliveryState.NOT_REQUIRED;
         Map<String, Object> context = task.getContext() != null ? task.getContext() : Map.of();

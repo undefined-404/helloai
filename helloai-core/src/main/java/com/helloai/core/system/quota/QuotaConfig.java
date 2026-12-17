@@ -4,7 +4,9 @@ import com.helloai.core.system.quota.impl.BochaBalanceProvider;
 import com.helloai.core.system.quota.impl.BalanceCredentialResolverRegistry;
 import com.helloai.core.system.quota.impl.DeepSeekBalanceProvider;
 import com.helloai.core.system.quota.impl.MiniMaxBalanceProvider;
+import com.helloai.core.system.quota.impl.MiniMaxAdminKeyStore;
 import com.helloai.core.system.quota.impl.MoonshotBalanceProvider;
+import com.helloai.core.system.quota.impl.XiaomiBalanceProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -13,9 +15,9 @@ import java.util.List;
 /**
  * G-026 余额查询 Bean 装配。
  *
- * <p>4 个 provider 是无状态协议实现（非 Spring 组件），统一在此装配；
+ * <p>余额查询 provider 是无状态协议实现（非 Spring 组件），统一在此装配；
  * {@link BalanceProviderRegistry} 以**显式有序**列表构造，锁定 overview 返回顺序
- * = deepseek / moonshot / minimax / bocha（设计 §4.2），不受容器注入顺序影响。</p>
+ * = deepseek / moonshot / minimax / bocha / xiaomi，不受容器注入顺序影响。</p>
  */
 @Configuration
 public class QuotaConfig {
@@ -31,8 +33,9 @@ public class QuotaConfig {
     }
 
     @Bean
-    public MiniMaxBalanceProvider miniMaxBalanceProvider(BalanceCredentialResolverRegistry resolverRegistry) {
-        return new MiniMaxBalanceProvider(resolverRegistry);
+    public MiniMaxBalanceProvider miniMaxBalanceProvider(BalanceCredentialResolverRegistry resolverRegistry,
+                                                         MiniMaxAdminKeyStore adminKeyStore) {
+        return new MiniMaxBalanceProvider(resolverRegistry, adminKeyStore);
     }
 
     @Bean
@@ -41,11 +44,17 @@ public class QuotaConfig {
     }
 
     @Bean
+    public XiaomiBalanceProvider xiaomiBalanceProvider(BalanceCredentialResolverRegistry resolverRegistry) {
+        return new XiaomiBalanceProvider(resolverRegistry);
+    }
+
+    @Bean
     public BalanceProviderRegistry balanceProviderRegistry(
             DeepSeekBalanceProvider deepSeek,
             MoonshotBalanceProvider moonshot,
             MiniMaxBalanceProvider miniMax,
-            BochaBalanceProvider bocha) {
-        return new BalanceProviderRegistry(List.of(deepSeek, moonshot, miniMax, bocha));
+            BochaBalanceProvider bocha,
+            XiaomiBalanceProvider xiaomi) {
+        return new BalanceProviderRegistry(List.of(deepSeek, moonshot, miniMax, bocha, xiaomi));
     }
 }

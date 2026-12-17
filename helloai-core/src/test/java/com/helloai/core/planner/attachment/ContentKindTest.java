@@ -61,4 +61,11 @@ class ContentKindTest {
         assertThat(ContentKind.of("application/x-msdownload", "setup.exe")).isEqualTo(ContentKind.UNSUPPORTED);
         assertThat(ContentKind.of(null, "noext")).isEqualTo(ContentKind.UNSUPPORTED);
     }
+
+    @Test
+    @DisplayName("SVG 归 TEXT：可直读 XML 源码，不走 MEDIA 的 P1 视觉直读")
+    void shouldRouteSvgAsText() {
+        assertThat(ContentKind.of("image/svg+xml", "flow.svg")).isEqualTo(ContentKind.TEXT);
+        assertThat(ContentKind.of(null, "flow.svg")).isEqualTo(ContentKind.TEXT);
+    }
 }

@@ -266,120 +266,164 @@
       @done="load"
     />
 
-    <!-- 任务详情弹窗：任务描述 + 需求包（任务级验收标准含在内）；无需求包时整块隐藏（存量任务零变化） -->
+    <!-- 任务详情弹窗（2026-12-17 调整）：
+         ① 头部加「最大化/还原」按钮（el-dialog fullscreen），内容多时可铺满窗口；
+         ② 内容拆成「概览 / Git 交付」两个页签 —— 原来四块（成员/描述/需求包/Git 交付）纵向堆在
+            一起，最长的「Git 交付」把上面三块顶出视口，读起来像一团；拆页签后一屏只看一件事。
+         概览页签 = 参与成员 + 任务描述 + 需求包（需求包无内容时整块隐藏，存量任务零变化）。 -->
     <el-dialog
       v-model="descVisible"
       :title="descTitle"
-      width="760px"
+      :fullscreen="descFullscreen"
+      width="880px"
       top="5vh"
       append-to-body
-      :show-close="true"
+      :show-close="false"
       :close-on-click-modal="false"
     >
-      <div class="detail-block">
-        <div class="detail-caption">
-          参与成员（{{ descMembers.length }}）
-        </div>
-        <div
-          v-if="membersLoading"
-          class="detail-empty"
-        >
-          加载中…
-        </div>
-        <p
-          v-else-if="!descMembers.length"
-          class="detail-empty"
-        >
-          暂无参与成员（该任务可能创建于成员表启用之前，或尚未派发执行者）
-        </p>
-        <div
-          v-else
-          class="member-chips"
-        >
-          <span
-            v-for="m in descMembers"
-            :key="String(m.agentId)"
-            class="member-chip"
-            :title="memberTip(m)"
-          >
-            <span class="member-name">{{ m.name || shortAgentId(m.agentId) }}</span>
-            <span
-              v-if="m.role"
-              class="member-role"
-            >{{ roleLabel(m.role) }}</span>
-            <span
-              v-if="m.onlineStatus"
-              class="member-dot"
-              :class="'is-' + m.onlineStatus.toLowerCase()"
+      <template #header>
+        <div class="desc-dialog-head">
+          <span class="desc-dialog-title">{{ descTitle }}</span>
+          <div class="desc-dialog-actions">
+            <el-button
+              text
+              :icon="FullScreen"
+              class="desc-max-btn"
+              :class="{ 'is-max': descFullscreen }"
+              :title="descFullscreen ? '还原窗口' : '最大化'"
+              :aria-label="descFullscreen ? '还原窗口' : '最大化'"
+              @click="descFullscreen = !descFullscreen"
             />
-          </span>
+            <el-button
+              text
+              :icon="Close"
+              title="关闭"
+              aria-label="关闭"
+              @click="descVisible = false"
+            />
+          </div>
         </div>
-      </div>
-      <div class="detail-block">
-        <div class="detail-caption">
-          任务描述
-        </div>
-        <MarkdownView
-          v-if="descContent"
-          :content="descContent"
-          class="desc-md"
-        />
-        <p
-          v-else
-          class="detail-empty"
-        >
-          —
-        </p>
-      </div>
-      <div
-        v-if="descPackage"
-        class="detail-block"
+      </template>
+      <el-tabs
+        v-model="descTab"
+        class="desc-tabs"
       >
-        <div class="detail-caption">
-          需求包
-        </div>
-        <!-- 需求包排版（2026-10-18 二次调整）：与「任务描述」里的 Markdown 小节同一视觉语言
-             —— 小标题 + 项目符号，纵向堆叠。原「定宽标签列 132px + 省略号」在
-             「任务级验收标准（acceptanceCriteria）」这类长标签上必然被截成「任务级验收标准（ac…」，
-             用户读不到字段名；而中文名本身足够表意，英文契约字段名降级到 title 悬浮提示。 -->
-        <div
-          v-if="descPackage.goal"
-          class="pkg-sec"
+        <el-tab-pane
+          label="概览"
+          name="overview"
         >
-          <div class="pkg-label">
-            目标
-          </div>
-          <p class="pkg-text">
-            {{ descPackage.goal }}
-          </p>
-        </div>
-        <div
-          v-for="group in descPackageGroups"
-          :key="group.zh"
-          class="pkg-sec"
-        >
-          <div
-            class="pkg-label"
-            :title="group.key"
-          >
-            {{ group.zh }}
-          </div>
-          <ul class="pkg-list">
-            <li
-              v-for="(item, idx) in group.items"
-              :key="idx"
+          <div class="detail-block">
+            <div class="detail-caption">
+              参与成员（{{ descMembers.length }}）
+            </div>
+            <div
+              v-if="membersLoading"
+              class="detail-empty"
             >
-              {{ item }}
-            </li>
-          </ul>
-        </div>
-      </div>
-      <div class="detail-block">
-        <div class="detail-caption">
-          Git 交付
-        </div>
-        <TaskGitDeliveryPanel :task-id="descTaskId" />
-      </div>
+              加载中…
+            </div>
+            <p
+              v-else-if="!descMembers.length"
+              class="detail-empty"
+            >
+              暂无参与成员（该任务可能创建于成员表启用之前，或尚未派发执行者）
+            </p>
+            <div
+              v-else
+              class="member-chips"
+            >
+              <span
+                v-for="m in descMembers"
+                :key="String(m.agentId)"
+                class="member-chip"
+                :title="memberTip(m)"
+              >
+                <span class="member-name">{{ m.name || shortAgentId(m.agentId) }}</span>
+                <span
+                  v-if="m.role"
+                  class="member-role"
+                >{{ roleLabel(m.role) }}</span>
+                <span
+                  v-if="m.onlineStatus"
+                  class="member-dot"
+                  :class="'is-' + m.onlineStatus.toLowerCase()"
+                />
+              </span>
+            </div>
+          </div>
+          <div class="detail-block">
+            <div class="detail-caption">
+              任务描述
+            </div>
+            <MarkdownView
+              v-if="descContent"
+              :content="descContent"
+              class="desc-md"
+            />
+            <p
+              v-else
+              class="detail-empty"
+            >
+              —
+            </p>
+          </div>
+          <div
+            v-if="descPackage"
+            class="detail-block"
+          >
+            <div class="detail-caption">
+              需求包
+            </div>
+            <!-- 需求包排版（2026-10-18 二次调整）：与「任务描述」里的 Markdown 小节同一视觉语言
+                 —— 小标题 + 项目符号，纵向堆叠。原「定宽标签列 132px + 省略号」在
+                 「任务级验收标准（acceptanceCriteria）」这类长标签上必然被截成「任务级验收标准（ac…」，
+                 用户读不到字段名；而中文名本身足够表意，英文契约字段名降级到 title 悬浮提示。 -->
+            <div
+              v-if="descPackage.goal"
+              class="pkg-sec"
+            >
+              <div class="pkg-label">
+                目标
+              </div>
+              <p class="pkg-text">
+                {{ descPackage.goal }}
+              </p>
+            </div>
+            <div
+              v-for="group in descPackageGroups"
+              :key="group.zh"
+              class="pkg-sec"
+            >
+              <div
+                class="pkg-label"
+                :title="group.key"
+              >
+                {{ group.zh }}
+              </div>
+              <ul class="pkg-list">
+                <li
+                  v-for="(item, idx) in group.items"
+                  :key="idx"
+                >
+                  {{ item }}
+                </li>
+              </ul>
+            </div>
+          </div>
+        </el-tab-pane>
+        <!-- Git 交付：lazy —— 不点开就不拉交付数据（弹窗打开即请求是纯浪费）。
+             仅 Git 任务显示（deliveryState 有值且 ≠ NOT_REQUIRED；建档时无 repoUrl 的
+             文档/无仓库任务恒 NOT_REQUIRED）。deliveryState 缺失按 fail-close 不显示，
+             宁可少一个页签也不给非 Git 任务一个全是「—」的空面板。 -->
+        <el-tab-pane
+          v-if="descTaskIsGit"
+          label="Git 交付"
+          name="delivery"
+          lazy
+        >
+          <TaskGitDeliveryPanel :task-id="descTaskId" />
+        </el-tab-pane>
+      </el-tabs>
     </el-dialog>
   </div>
 </template>
@@ -388,7 +432,7 @@
 import { ref, computed, onMounted, onBeforeUnmount, onActivated, onDeactivated, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ArrowDown, Tickets } from '@element-plus/icons-vue'
+import { ArrowDown, Tickets, FullScreen, Close } from '@element-plus/icons-vue'
 import { taskApi, taskMemberApi, type TaskMemberView } from '@/api/task'
 import { fmtTime } from '@/utils/tableConfig'
 import { stripMarkdown } from '@/utils/markdown'
@@ -515,6 +559,17 @@ const descTitle = ref('')
 const descTaskId = ref<string | number | null>(null)
 const descContent = ref('')
 const descPackage = ref<DescRequirementPackage | null>(null)
+/** 最大化开关：对应 el-dialog 的 fullscreen（铺满窗口，内容多时用） */
+const descFullscreen = ref(false)
+/** 页签：概览（成员/描述/需求包）| Git 交付 */
+const descTab = ref<'overview' | 'delivery'>('overview')
+/** 当前详情任务的交付状态（Git 任务判定源：建档时 context.repoUrl 有值 ⇒ 非 NOT_REQUIRED） */
+const descDeliveryState = ref<string | null>(null)
+/** 当前详情任务是否 Git 交付任务（页签可见性；判定标准=deliveryState，不另立标记） */
+const descTaskIsGit = computed(() => {
+  const state = descDeliveryState.value
+  return state != null && state !== 'NOT_REQUIRED'
+})
 
 interface DescRequirementPackage {
   goal: string
@@ -568,8 +623,12 @@ const descPackageGroups = computed((): { zh: string; key?: string; items: string
 function openDesc(row: any) {
   descTitle.value = row.title ? `${row.title} · 任务详情` : '任务详情'
   descTaskId.value = row.id ?? null
+  descDeliveryState.value = typeof row.deliveryState === 'string' ? row.deliveryState : null
   descContent.value = row.description || ''
   descPackage.value = normalizeRequirementPackage(row.context?.requirementPackage)
+  // 每次打开回到「概览」页签 + 常规窗口大小：最大化状态不跨弹窗残留（避免下次开出来是一屏铺满的意外）
+  descTab.value = 'overview'
+  descFullscreen.value = false
   descVisible.value = true
   void loadDescMembers(row.id)
 }
@@ -846,6 +905,39 @@ async function handlePlan(row: Task) {
 .member-dot.is-online { background: var(--ha-success); }
 .member-dot.is-idle { background: var(--el-color-warning); }
 .member-dot.is-offline, .member-dot.is-sleeping { background: var(--el-color-info-light-3); }
+
+/* 弹窗头部（自绘：标题 + 最大化/关闭按钮）。
+   走 `#header` 插槽 ⇒ el-dialog 自带的标题栏与关闭按钮被整体替换，
+   所以这里必须自己补齐关闭按钮（并把 el-dialog 的 show-close 关掉）。 */
+.desc-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.desc-dialog-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.desc-dialog-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+/* 还原态：把「向外箭头」水平镜像成「向内箭头」，与最大化态形成方向对比 */
+.desc-max-btn.is-max :deep(svg) {
+  transform: scaleX(-1);
+}
+/* 页签（概览 / Git 交付） */
+.desc-tabs :deep(.el-tabs__header) { margin-bottom: 14px; }
+.desc-tabs :deep(.el-tabs__nav-wrap::after) { background-color: var(--el-border-color-lighter); }
+.desc-tabs :deep(.el-tabs__item) { font-size: 13.5px; }
+.desc-tabs :deep(.el-tabs__item.is-active) { font-weight: 600; }
 
 /* 任务详情弹窗分区（两次调整合并）
    ① 分区之间靠「上间距 + 细分隔线」区分，长列表不再糊成一片；

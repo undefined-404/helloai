@@ -28,6 +28,7 @@ import com.helloai.core.task.service.TaskFinalReportService;
 import com.helloai.core.task.service.TaskRunningSpecService;
 import com.helloai.core.task.service.TaskService;
 import com.helloai.core.task.service.TaskTimelineService;
+import com.helloai.core.task.support.FinalReportDeliveryFactsService;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -114,6 +115,8 @@ class FinalReportReviewServiceImplTest {
     /** §12.2 审查专用池（mock；默认同步执行以保持单测断言语义，池满/提交用例内单独覆盖）。 */
     @Mock
     private Executor reportReviewExecutor;
+    @Mock
+    private FinalReportDeliveryFactsService finalReportDeliveryFactsService;
 
     private final AgentDispatchProperties dispatchProperties = new AgentDispatchProperties();
 
@@ -137,7 +140,8 @@ class FinalReportReviewServiceImplTest {
         reviewService = new FinalReportReviewServiceImpl(taskFinalReportService, taskService, subTaskService,
                 taskRunningSpecService, reviewerPicker, platformAgentExecutionService,
                 verdictParser, reviewEvidenceAssembler, taskTimelineService, dispatchProperties,
-                redissonClient, reportReviewExecutor, fallbackWriter(), new FinalReportFidelityGate());
+                redissonClient, reportReviewExecutor, fallbackWriter(), new FinalReportFidelityGate(),
+                finalReportDeliveryFactsService);
         // §12.2 异步化：默认同步执行 Runnable（单测断言仍按顺序生效）；池满用例内改为抛拒绝异常
         doAnswer(inv -> {
             ((Runnable) inv.getArgument(0)).run();
@@ -150,6 +154,8 @@ class FinalReportReviewServiceImplTest {
 
         lenient().when(subTaskService.listViewsByTaskId(anyLong())).thenReturn(List.of());
         when(reviewEvidenceAssembler.extractExecutionOutput(any())).thenReturn("（产出概览：物化附件摘要）");
+        when(finalReportDeliveryFactsService.build(anyLong(), any()))
+                .thenReturn("### 最终交付事实快照（测试）\n- 任务交付分支：helloai/t1\n- 最终提交：abc123");
         // §12.2 REVIEWING 收敛写回：默认成功（收敛失败用例内单独覆盖为 false）
         when(taskService.convergeFinalReportToDone(any(), any())).thenReturn(true);
 
@@ -613,6 +619,8 @@ class FinalReportReviewServiceImplTest {
                 .contains("交付物: 链路图")
                 .contains("验收: 覆盖全链路")
                 .contains("（产出概览：物化附件摘要）")
+                .contains("最终交付事实快照（测试）")
+                .contains("helloai/t1")
                 .contains("覆盖追溯完整")
                 .contains("无证据外提炼");
         // 审查判定复用 VerdictParser 可解析格式

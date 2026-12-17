@@ -22,12 +22,14 @@ export interface QuotaSnapshot {
   source: 'LIVE' | 'CACHED' | 'FAILED'
 }
 
-/** 供应商展示名（与后端 provider 键一致；通义不出现）。 */
+/** 供应商展示名（与后端 provider 键一致；无余额接口的供应商以后端返回的失败原因展示）。 */
 export const QUOTA_PROVIDER_LABELS: Record<string, string> = {
   deepseek: 'DeepSeek',
   moonshot: 'Moonshot',
   minimax: 'MiniMax',
-  bocha: '博查'
+  bocha: '博查',
+  xiaomi: '小米 MiMo',
+  dashscope: '通义千问'
 }
 
 /** 浮球运行期配置（对应后端 GET /api/admin/quota/widget-config）。 */
@@ -38,8 +40,14 @@ export interface QuotaWidgetConfig {
   refreshIntervalSeconds: number
 }
 
+/** MiniMax Admin API Key 配置状态（只回显脱敏值）。 */
+export interface MinimaxAdminKeyState {
+  configured: boolean
+  masked: string
+}
+
 export const quotaApi = {
-  /** 聚合 4 家余额快照（读后端缓存，缓存未命中才实时抓）。 */
+  /** 聚合所有已配置生效 Key 的供应商余额快照（读后端缓存，缓存未命中才实时抓）。 */
   overview() {
     return request.get<any, QuotaSnapshot[]>(paths.admin.quotaOverview)
   },
@@ -54,5 +62,13 @@ export const quotaApi = {
   /** 浮球开关 + 自动刷新间隔（quota:view 保护）。 */
   widgetConfig() {
     return request.get<any, QuotaWidgetConfig>(paths.admin.quotaWidgetConfig)
+  },
+  /** MiniMax Admin API Key 状态（按量付费余额查询专用）。 */
+  minimaxAdminKeyState() {
+    return request.get<any, MinimaxAdminKeyState>(paths.admin.quotaMinimaxAdminKey)
+  },
+  /** 保存 / 清除 MiniMax Admin API Key（空串 = 清除）。 */
+  saveMinimaxAdminKey(value: string) {
+    return request.put(paths.admin.quotaMinimaxAdminKey, { value })
   }
 }

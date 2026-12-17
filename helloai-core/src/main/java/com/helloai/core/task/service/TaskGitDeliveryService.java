@@ -23,6 +23,14 @@ public interface TaskGitDeliveryService {
     TaskGitDeliveryView get(Long taskId);
 
     /**
+     * 内部只读：最终报告生成/审查在无登录上下文的后台线程读取同一交付视图。
+     *
+     * <p>仅供 task/review 域的最终报告链使用，不经 HTTP 暴露；不做 owner 权限检查，
+     * 因为调用方已由任务事件/服务端流程确认归属。任务不存在返回 null。</p>
+     */
+    TaskGitDeliveryView getForInternal(Long taskId);
+
+    /**
      * FIX-1/FIX-2：读取单个子任务范围的 Git 交付面板。
      * 仅该子任务的 boundary/acceptance/review 参与组装；越权或不存在抛 400/403。
      */

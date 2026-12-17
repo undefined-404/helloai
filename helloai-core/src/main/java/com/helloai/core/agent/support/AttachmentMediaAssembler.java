@@ -83,6 +83,10 @@ public class AttachmentMediaAssembler {
      * <p>调用方用它把图片从<b>文本通道</b>里排除（否则二进制会被当 UTF-8 解码成乱码）。
      */
     public static boolean isInlineImage(AttachmentRef attachment) {
+        // SVG 是 XML 文本（可直读源码），走文本通道而不是视觉媒体通道（见 AttachmentContentPolicy#isSvg）
+        if (AttachmentContentPolicy.isSvg(attachment.mimeType(), attachment.fileName())) {
+            return false;
+        }
         String mime = attachment.mimeType() != null ? attachment.mimeType().toLowerCase() : "";
         if (!mime.isEmpty() && !"application/octet-stream".equals(mime)) {
             return mime.startsWith("image/");
@@ -250,6 +254,10 @@ public class AttachmentMediaAssembler {
      * <p>供无 {@link AttachmentRef} 的调用方复用同一判据（判据 4：判定单源）。</p>
      */
     public static boolean isInlineImage(String mimeType, String fileName) {
+        // SVG 是 XML 文本（可直读源码），走文本通道而不是视觉媒体通道（见 AttachmentContentPolicy#isSvg）
+        if (AttachmentContentPolicy.isSvg(mimeType, fileName)) {
+            return false;
+        }
         String mime = mimeType != null ? mimeType.toLowerCase() : "";
         if (!mime.isEmpty() && !"application/octet-stream".equals(mime)) {
             return mime.startsWith("image/");

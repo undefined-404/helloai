@@ -1,6 +1,7 @@
 package com.helloai.core.shared.util;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -107,13 +108,21 @@ public final class AttachmentContentPolicy {
                 Math.min(byWindow, ATTACHMENT_CONTENT_TOTAL_LIMIT));
     }
 
+    /** SVG 的 MIME：XML 文本型矢量图，按文本族处理而不是按「需视觉模型的图片」处理。 */
+    private static final String SVG_MIME = "image/svg+xml";
+
     /** 文本族 MIME 精确值集（text/* 前缀另判）：命中才允许注入附件正文。 */
     public static final Set<String> TEXTUAL_MIME_EXACT = Set.of(
-            "application/json", "application/xml", "application/x-yaml", "application/yaml", "application/sql");
+            "application/json", "application/xml", "application/x-yaml", "application/yaml", "application/sql",
+            SVG_MIME);
     /** 文本扩展名兜底集（mimeType 缺失或 octet-stream 时用）：命中才允许注入附件正文。 */
     public static final Set<String> TEXTUAL_EXTENSIONS = Set.of(
-            "md", "markdown", "txt", "log", "json", "xml", "yaml", "yml", "csv", "tsv", "sql",
-            "java", "py", "js", "ts", "sh", "ps1", "html", "css", "properties", "ini", "toml");
+            "md", "markdown", "txt", "log", "json", "jsonc", "xml", "yaml", "yml", "csv", "tsv", "sql",
+            // 源码/脚本/配置：预览、会话解析与报告的文本判定共用这一张表，避免「有一处认、另一处不认」。
+            "java", "kt", "kts", "groovy", "gradle", "vue", "js", "mjs", "cjs", "jsx", "ts", "tsx",
+            "py", "go", "rs", "rb", "php", "c", "h", "cpp", "hpp", "cc", "cs", "swift", "dart", "lua",
+            "sh", "bash", "zsh", "ps1", "bat", "cmd", "html", "css", "scss", "sass", "less",
+            "properties", "ini", "toml", "conf", "env", "svg");
     /** 媒体类 MIME 前缀：图片/音频/视频。 */
     public static final List<String> MEDIA_MIME_PREFIXES = List.of("image/", "audio/", "video/");
     /** 媒体扩展名兜底集（mimeType 缺失或 octet-stream 时用）。 */
@@ -131,6 +140,9 @@ public final class AttachmentContentPolicy {
      * @param fileName 附件文件名（原始值，可为 null）
      */
     public static boolean isTextual(String mimeType, String fileName) {
+        if (isSvg(mimeType, fileName)) {
+            return true;
+        }
         String mime = mimeType != null ? mimeType.toLowerCase() : null;
         if (mime != null && !"application/octet-stream".equals(mime)) {
             if (mime.startsWith("text/")) {
@@ -148,6 +160,10 @@ public final class AttachmentContentPolicy {
      * @param fileName 附件文件名（原始值，可为 null）
      */
     public static boolean isMedia(String mimeType, String fileName) {
+        // SVG 是 XML 文本（可直读源码）；归为媒体会让纯文本 reviewer 被「视觉证据不可得」闸门拦住
+        if (isSvg(mimeType, fileName)) {
+            return false;
+        }
         String mime = mimeType != null ? mimeType.toLowerCase() : null;
         if (mime != null) {
             for (String prefix : MEDIA_MIME_PREFIXES) {
@@ -169,5 +185,20 @@ public final class AttachmentContentPolicy {
             return "";
         }
         return fileName.substring(idx + 1).toLowerCase();
+    }
+
+    /**
+     * 是否 SVG（文本型矢量图）：MIME 为 {@code image/svg+xml} 优先，缺失 / octet-stream 时按扩展名兜底。
+     *
+     * <p>SVG 的 MIME 虽以 {@code image/} 开头，内容却是可直接读取、可核验的 XML 文本；
+     * 它不需要「能看图的模型」，因此不属于媒体族，也不应被视觉证据闸门
+     * （{@code review_visual_evidence_unavailable}）当成「模型看不到的图片」。</p>
+     */
+    public static boolean isSvg(String mimeType, String fileName) {
+        String mime = mimeType != null ? mimeType.trim().toLowerCase(Locale.ROOT) : "";
+        if (!mime.isEmpty() && !"application/octet-stream".equals(mime)) {
+            return mime.startsWith(SVG_MIME);
+        }
+        return "svg".equals(extensionOf(fileName));
     }
 }

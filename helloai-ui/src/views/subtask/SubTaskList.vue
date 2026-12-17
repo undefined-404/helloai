@@ -526,6 +526,13 @@
           <el-form-item label="子任务">
             <span>{{ reassignDialog.row?.title || '-' }}</span>
           </el-form-item>
+          <div
+            v-if="reassignDialog.row?.requiredSkills?.length"
+            class="reassign-skill-hint"
+          >
+            本子任务要求技能：{{ reassignDialog.row.requiredSkills.join('、') }}。
+            人工改派以你选择的执行者为准，不校验技能 / 白名单；若所选执行者当前离线或不可达，系统会自动改用其他候选。
+          </div>
           <el-form-item label="目标 Agent">
             <AgentSelect
               v-model="reassignDialog.agentId"
@@ -1042,9 +1049,26 @@ async function doReassign() {
       load()
       return
     }
-    ElMessage.success(reassignDialog.row.status === 'BLOCKED'
-      ? '已重新调度，子任务重新进入分发链'
-      : '已改派，子任务重新进入分发链')
+    // 后端把「首选 → 实际落点」带回来了：首选被技能/白名单约束拒绝时调度器会回退给替代者，
+    // 不能再一律报「已改派」（否则列表负责人变成别人，用户不知道原因）。
+    const picked = reassignDialog.agentId
+    const fellBack = !!result?.actualAgentId && picked != null
+      && String(result.actualAgentId) !== String(picked)
+    if (fellBack) {
+      const why = result?.denialReason === 'skill_not_matched'
+        ? '缺少本子任务要求的技能'
+        : result?.denialReason === 'not_in_executor_whitelist'
+          ? '不在任务执行者白名单内'
+          : '当前不可用（离线、心跳过期或并发已满）'
+      ElMessage.warning({
+        message: `所选执行者${why}，系统已自动回退给其他执行者（见「负责人」列）`,
+        duration: 8000
+      })
+    } else {
+      ElMessage.success(reassignDialog.row.status === 'BLOCKED'
+        ? '已重新调度，子任务重新进入分发链'
+        : '已改派，子任务重新进入分发链')
+    }
     reassignDialog.visible = false
     load()
   } finally { reassignDialog.loading = false }
@@ -1282,5 +1306,15 @@ onMounted(() => {
 :deep(.el-table td.el-table__cell > .cell) {
   display: flex;
   align-items: center;
+}
+/* 改派弹窗：子任务技能要求提示（不满足要求的执行者会被调度约束拒绝并回退给其他候选） */
+.reassign-skill-hint {
+  margin: 0 0 12px 100px;
+  padding: 6px 10px;
+  border-radius: var(--ha-radius-sm);
+  background: var(--ha-warning-muted, rgba(230, 162, 60, 0.12));
+  color: var(--ha-ink);
+  font-size: 12px;
+  line-height: 1.6;
 }
 </style>

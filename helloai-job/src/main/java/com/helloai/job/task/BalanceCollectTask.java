@@ -16,7 +16,7 @@ import java.time.Instant;
  *
  * <p><b>职责两件事</b>：
  * <ol>
- *   <li>调用 {@link BalanceQueryService#overview()} 采集 4 家余额快照 —— 走向与
+ *   <li>调用 {@link BalanceQueryService#overview()} 采集所有已配置生效 Key 的供应商余额快照 —— 走向与
  *       overview 完全一致（缓存→并行抓→落快照表→回填缓存），因此手动/定时共用同一路径，
  *       不会出现「手动有、定时无」的口径漂移。</li>
  *   <li>清理超过 {@code snapshot-retention-days}（默认 30 天）的历史快照行，

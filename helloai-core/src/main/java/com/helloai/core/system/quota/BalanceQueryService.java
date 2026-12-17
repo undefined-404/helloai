@@ -4,8 +4,10 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helloai.common.config.QuotaProperties;
 import com.helloai.core.system.entity.LlmBalanceSnapshot;
+import com.helloai.core.system.entity.LlmProvider;
 import com.helloai.core.system.mapper.LlmBalanceSnapshotMapper;
 import com.helloai.core.system.quota.impl.BalanceCredentialResolverRegistry;
+import com.helloai.core.system.service.LlmProviderService;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
@@ -19,18 +21,21 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 /**
- * 余额查询编排：取缓存 → 并行 fetch 4 家 → 写快照 → 回填缓存。
+ * 余额查询编排：取缓存 → 并行 fetch 已配置 Key 的余额供应商 → 写快照 → 回填缓存。
  *
- * <p><b>并行</b>：4 家用 {@link CompletableFuture} 并行 + 统一超时，overview 总耗时
- * ≈ 最慢一家（≤ fetchTimeout）而非 4 家之和。</p>
+ * <p><b>并行</b>：各余额供应商用 {@link CompletableFuture} 并行 + 统一超时，overview 总耗时
+ * ≈ 最慢一家（≤ fetchTimeout）而非逐家相加。</p>
  *
  * <p><b>缓存</b>：Redis RBucket。成功 TTL 60s；失败态 TTL 30s（避免失败时反复重打）。
  * 多实例共享 Redis ⇒ 并发请求只打一次外部接口（设计 §8 判据 5）。</p>
@@ -51,6 +56,9 @@ public class BalanceQueryService {
     /** 并行抓取线程数下限；provider 多于 4 家时按注册表规模扩展，避免排队拖长 overview。 */
     private static final int MIN_FETCH_POOL_SIZE = 4;
 
+    /** 已配置生效 Key、但该供应商没有余额查询接口时的展示原因（不伪报数值）。 */
+    private static final String NO_BALANCE_API_REASON = "该供应商暂无余额查询接口";
+
     private final BalanceProviderRegistry providerRegistry;
     private final BalanceCredentialResolverRegistry credentialResolverRegistry;
     private final QuotaProperties properties;
@@ -58,6 +66,8 @@ public class BalanceQueryService {
     private final RedissonClient redissonClient;
     private final CircuitBreakerRegistry circuitBreakerRegistry;
     private final ObjectMapper objectMapper;
+    /** 读取启用的 LLM provider 清单（仅用于发现「有 Key 但无余额接口」的供应商，不参与取数）。 */
+    private final LlmProviderService llmProviderService;
     private final ExecutorService executor;
 
     public BalanceQueryService(
@@ -67,7 +77,8 @@ public class BalanceQueryService {
             LlmBalanceSnapshotMapper snapshotMapper,
             RedissonClient redissonClient,
             CircuitBreakerRegistry circuitBreakerRegistry,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            LlmProviderService llmProviderService) {
         this.providerRegistry = providerRegistry;
         this.credentialResolverRegistry = credentialResolverRegistry;
         this.properties = properties;
@@ -75,6 +86,7 @@ public class BalanceQueryService {
         this.redissonClient = redissonClient;
         this.circuitBreakerRegistry = circuitBreakerRegistry;
         this.objectMapper = objectMapper;
+        this.llmProviderService = llmProviderService;
         int poolSize = Math.max(MIN_FETCH_POOL_SIZE, providerRegistry.all().size());
         this.executor = Executors.newFixedThreadPool(poolSize, r -> {
             Thread t = new Thread(r, "quota-fetch");
@@ -90,10 +102,12 @@ public class BalanceQueryService {
     }
 
     /**
-     * 聚合 4 家余额快照。返回顺序 = 注册顺序（deepseek / moonshot / minimax / bocha）。
+     * 聚合所有已配置生效 Key 的供应商余额快照。返回顺序 = 注册顺序
+     * （deepseek / moonshot / minimax / bocha / xiaomi），末尾追加「有 Key 但无余额接口」的供应商。
      *
-     * <p>supports=false（无凭据）的 provider 直接跳过，不产生失败行 —— 与设计「通义不出现」
-     * 同源语义（无接口/无凭据者从列表消失而非报错）。</p>
+     * <p>supports=false（无凭据）的 provider 直接跳过，不产生失败行；而「配了生效 Key 但没有
+     * 余额查询实现」的供应商（如通义千问）由 {@link #unsupportedConfigured()} 显式列成
+     * failed 行，不静默消失。</p>
      */
     public List<BalanceSnapshot> overview() {
         List<BalanceProvider> supported = new ArrayList<>();
@@ -108,10 +122,51 @@ public class BalanceQueryService {
                 .map(p -> CompletableFuture.supplyAsync(() -> queryOne(p, ctx(p)), executor))
                 .toList();
         CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
-        return futures.stream()
+        List<BalanceSnapshot> result = new ArrayList<>(futures.stream()
                 .map(CompletableFuture::join)
                 .filter(Objects::nonNull)
-                .toList();
+                .toList());
+        result.addAll(unsupportedConfigured());
+        return result;
+    }
+
+    /**
+     * 已配置生效 Key、但平台没有对应余额查询实现的供应商（如通义千问）：
+     * 以 failed 行显式列出，避免「配了 Key 却查不到」的供应商静默消失。
+     *
+     * <p>只认 enabled=1 且能解析到有效 Key 的 LLM provider；bocha 走搜索 Key 不在这个清单里，
+     * 它有自己的余额 provider。查询异常只 warn，不影响已注册供应商的结果。</p>
+     */
+    private List<BalanceSnapshot> unsupportedConfigured() {
+        try {
+            List<LlmProvider> providers = llmProviderService.list();
+            if (providers == null || providers.isEmpty()) {
+                return List.of();
+            }
+            Set<String> covered = providerRegistry.all().stream()
+                    .map(BalanceProvider::key)
+                    .collect(Collectors.toSet());
+            LinkedHashSet<String> codes = new LinkedHashSet<>();
+            for (LlmProvider p : providers) {
+                if (p == null || !Integer.valueOf(1).equals(p.getEnabled())) {
+                    continue;
+                }
+                String code = p.getProviderCode();
+                if (code == null || code.isBlank() || covered.contains(code)) {
+                    continue;
+                }
+                if (credentialResolverRegistry.resolve(code).isPresent()) {
+                    codes.add(code);
+                }
+            }
+            Instant now = Instant.now();
+            return codes.stream()
+                    .map(code -> BalanceSnapshot.failed(code, NO_BALANCE_API_REASON, now))
+                    .toList();
+        } catch (Exception e) {
+            log.warn("quota unsupported-provider scan failed: {}", e.getMessage());
+            return List.of();
+        }
     }
 
     private BalanceQueryContext ctx(BalanceProvider provider) {
@@ -122,6 +177,9 @@ public class BalanceQueryService {
     public BalanceSnapshot refresh(String providerKey) {
         BalanceProvider provider = providerRegistry.get(providerKey);
         if (provider == null) {
+            if (credentialResolverRegistry.resolve(providerKey).isPresent()) {
+                return BalanceSnapshot.failed(providerKey, NO_BALANCE_API_REASON, Instant.now());
+            }
             return BalanceSnapshot.failed(providerKey, "未知供应商", Instant.now());
         }
         BalanceQueryContext ctx = new BalanceQueryContext(providerKey, (int) properties.getFetchTimeoutMs());
@@ -152,6 +210,7 @@ public class BalanceQueryService {
             BalanceSnapshot latest = latestSnapshot(provider.key());
             result.add(latest != null ? latest : BalanceSnapshot.failed(provider.key(), "尚未采集", Instant.now()));
         }
+        result.addAll(unsupportedConfigured());
         return result;
     }
 

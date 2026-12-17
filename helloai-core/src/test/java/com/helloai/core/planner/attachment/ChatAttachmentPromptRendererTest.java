@@ -618,6 +618,20 @@ class ChatAttachmentPromptRendererTest {
         assertThat(rendered.rendered().context()).doesNotContain("MARK-D");
     }
 
+    @Test
+    @DisplayName("SVG 附件走文本通道，不进会话图片引用（纯文本模型也能读源码）")
+    void svgShouldNotBeSentAsMedia() {
+        ChatAttachment svg = attachment("flow.svg", ChatAttachmentParseStatus.READY, "<svg>MARK-S</svg>");
+        svg.setId(203L);
+        svg.setMimeType("image/svg+xml");
+        when(chatAttachmentService.listByConversation(1L)).thenReturn(List.of(svg));
+
+        var rendered = renderer.renderWithMedia(1L, "看看图", null, null);
+
+        assertThat(rendered.mediaRefs()).isEmpty();
+        assertThat(rendered.rendered().context()).contains("MARK-S");
+    }
+
     // ------------------------------------------------------------------
     // G-046：注入侧超限时「保新」而非「保旧」
     // ------------------------------------------------------------------

@@ -23,21 +23,32 @@ public interface SubTaskDispatchService {
      * <p>退避/熔断拦截回传明确语义（{@code applied=false} + {@code reason} + {@code nextAllowed}），
      * 并落 {@code sub_task_redispatch_skipped} 时间线，调用方据此辨识闸门拦截。</p>
      *
-     * @param applied     是否真正进入调度链（false=被闸门拦截，未改动子任务状态）
-     * @param reason      拦截原因：{@code backoff}（退避窗口未过）/ {@code circuit_open}
-     *                    （重派预算耗尽转死信）；{@code applied=true} 时为 null
-     * @param nextAllowed 退避窗口结束时刻（仅 {@code reason=backoff} 时非 null，供前端提示重试时间）
+     * @param applied          是否真正进入调度链（false=被闸门拦截，未改动子任务状态）
+     * @param reason           拦截原因：{@code backoff}（退避窗口未过）/ {@code circuit_open}
+     *                         （重派预算耗尽转死信）；{@code applied=true} 时为 null
+     * @param nextAllowed      退避窗口结束时刻（仅 {@code reason=backoff} 时非 null，供前端提示重试时间）
+     * @param preferredAgentId 首选执行者（人工改派选中的那个）
+     * @param actualAgentId    本次派发后子任务实际落到的执行者；与首选不同 ⇒ 首选被选人约束等拒绝、
+     *                         调度器回退给了替代执行者（前端据此提示真实结果，不再一律报「已改派」）
+     * @param denialReason     首选被拒原因码（{@code skill_not_matched} / {@code not_in_executor_whitelist} 等，
+     *                         与派发约束同一判定；无法判定时为 null）
      */
-    record RedispatchResult(boolean applied, String reason, OffsetDateTime nextAllowed) {
+    record RedispatchResult(boolean applied, String reason, OffsetDateTime nextAllowed,
+                            Long preferredAgentId, Long actualAgentId, String denialReason) {
 
         /** 已进入调度链。 */
         public static RedispatchResult ofApplied() {
-            return new RedispatchResult(true, null, null);
+            return new RedispatchResult(true, null, null, null, null, null);
+        }
+
+        /** 已进入调度链，并带出首选 → 实际落点（回退可见）。 */
+        public static RedispatchResult ofApplied(Long preferredAgentId, Long actualAgentId, String denialReason) {
+            return new RedispatchResult(true, null, null, preferredAgentId, actualAgentId, denialReason);
         }
 
         /** 被闸门拦截（退避 / 熔断），未改动子任务状态。 */
         public static RedispatchResult ofSkipped(String reason, OffsetDateTime nextAllowed) {
-            return new RedispatchResult(false, reason, nextAllowed);
+            return new RedispatchResult(false, reason, nextAllowed, null, null, null);
         }
     }
 

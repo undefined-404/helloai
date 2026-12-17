@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -65,6 +66,27 @@ class ChatAttachmentServiceImplTest {
 
         verify(mapper, never()).physicalDeleteById(anyLong());
         verify(storage, never()).removeObject(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("会话附件预览：java/vue 源码按文本返回，不再因 Tika/octet-stream 被 413 拦截")
+    void previewShouldAcceptJavaAndVueSource() {
+        for (String name : List.of("ProductImportValidator.java", "ProductImport.vue")) {
+            ChatAttachment attachment = new ChatAttachment();
+            attachment.setId(9L);
+            attachment.setFileName(name);
+            attachment.setMimeType("application/octet-stream");
+            attachment.setFileSize(128L);
+            attachment.setStorageUrl("local://bucket/" + name);
+            when(mapper.selectById(9L)).thenReturn(attachment);
+            when(storage.load("local://bucket/" + name)).thenReturn("public class Demo {}".getBytes(StandardCharsets.UTF_8));
+
+            com.helloai.core.planner.service.ChatAttachmentService.PreviewPayload payload =
+                    service.preview(9L);
+
+            assertThat(payload.contentType()).startsWith("text/");
+            assertThat(payload.fileName()).isEqualTo(name);
+        }
     }
 
     @Test

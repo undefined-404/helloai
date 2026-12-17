@@ -326,6 +326,10 @@ public class ConversationMediaRefPortAdapter implements ConversationMediaRefPort
 
     /** 是否图片：{@code image/*} 前缀优先，缺失 / {@code octet-stream} 时按扩展名兜底。 */
     private static boolean isImage(ChatAttachment attachment) {
+        // SVG 是 XML 文本（走附件正文通道），不进视觉媒体通道
+        if (AttachmentContentPolicy.isSvg(attachment.getMimeType(), attachment.getFileName())) {
+            return false;
+        }
         String mime = attachment.getMimeType() != null
                 ? attachment.getMimeType().toLowerCase(Locale.ROOT) : "";
         if (!mime.isEmpty() && !"application/octet-stream".equals(mime)) {

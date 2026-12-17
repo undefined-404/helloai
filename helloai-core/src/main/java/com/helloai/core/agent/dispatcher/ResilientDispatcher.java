@@ -113,7 +113,7 @@ public class ResilientDispatcher implements TaskDispatchPort {
     @Override
     @CircuitBreaker(name = "agentDispatch", fallbackMethod = "assignNextFallback")
     public void assignNext(Long agentId, Long subTaskId) {
-        doAssignNext(agentId, subTaskId, null);
+        doAssignNext(agentId, subTaskId, null, false);
     }
 
     /**
@@ -135,7 +135,17 @@ public class ResilientDispatcher implements TaskDispatchPort {
     @CircuitBreaker(name = "agentDispatch", fallbackMethod = "assignNextFallbackWithConstraints")
     public void assignNext(Long agentId, Long subTaskId, TaskDispatchPort.DispatchConstraints constraints) {
         doAssignNext(agentId, subTaskId, constraints == null ? null
-                : AgentSelectionConstraints.of(constraints.allowedAgentIds(), constraints.requiredSkills()));
+                : AgentSelectionConstraints.of(constraints.allowedAgentIds(), constraints.requiredSkills()), false);
+    }
+
+    /**
+     * 人工指定执行者：跳过选人约束与能力预检（人工操作最高权限），只保留可得性检查。
+     * 与 {@link #assignNext(Long, Long)} 共用同一 per-agent 熔断与 fallback。
+     */
+    @Override
+    @CircuitBreaker(name = "agentDispatch", fallbackMethod = "assignNextFallback")
+    public void assignNextManual(Long agentId, Long subTaskId) {
+        doAssignNext(agentId, subTaskId, null, true);
     }
 
     /**
@@ -149,7 +159,8 @@ public class ResilientDispatcher implements TaskDispatchPort {
         return agentExecutionRecordService.closeInFlight(subTaskId, reason);
     }
 
-    private void doAssignNext(Long agentId, Long subTaskId, AgentSelectionConstraints constraints) {
+    private void doAssignNext(Long agentId, Long subTaskId, AgentSelectionConstraints constraints,
+                              boolean manualOverride) {
         // 按 agentId 维度获取独立熔断器（以 agentDispatch 配置为模板）
         io.github.resilience4j.circuitbreaker.CircuitBreaker perAgentCb = resolvePerAgentCircuitBreaker(agentId);
 
@@ -164,7 +175,7 @@ public class ResilientDispatcher implements TaskDispatchPort {
 
             // 首选 Agent 必须满足任务级约束（防御调用方直接指定白名单外/无技能
             // Agent）；不满足时 fast-fail 走 fallback，由受约束的替代选人兜底。
-            if (constraints != null && !constraints.allows(agent)) {
+            if (!manualOverride && constraints != null && !constraints.allows(agent)) {
                 throw new AgentUnavailableException(
                         "首选 Agent 不满足任务级选人约束: agentId=" + agentId + ", subTaskId=" + subTaskId, agentId);
             }
@@ -188,7 +199,7 @@ public class ResilientDispatcher implements TaskDispatchPort {
             }
             // 执行密集能力预检（覆盖所有分配入口）——不匹配时标记人工介入，
             // 抛 AgentUnavailableException 走 fallback 尝试同角色替代；替代也需通过预检。
-            if (isExecutionDenseMismatch(agentId, subTaskId, agent)) {
+            if (!manualOverride && isExecutionDenseMismatch(agentId, subTaskId, agent)) {
                 throw new AgentUnavailableException(
                         "执行密集任务不匹配无本机能力 Agent: agentId=" + agentId + ", subTaskId=" + subTaskId, agentId);
             }
@@ -196,14 +207,14 @@ public class ResilientDispatcher implements TaskDispatchPort {
             // 治「接错活」——验收要求「逐项核对导出文件原始列」的子任务被派给
             // API_KEY_LLM 内部执行者（其 internal_read_attachment 只服务文本族，
             // 二进制 xlsx 解不出结构化列）⇒ 注定返工至死信。
-            if (isAttachmentReadMismatch(agentId, subTaskId, agent)) {
+            if (!manualOverride && isAttachmentReadMismatch(agentId, subTaskId, agent)) {
                 throw new AgentUnavailableException(
                         "需读原始附件任务不匹配无结构化解析能力 Agent: agentId=" + agentId
                                 + ", subTaskId=" + subTaskId, agentId);
             }
 
-            log.info("弹性调度分配: agentId={}, subTaskId={}, onlineStatus={}",
-                    agentId, subTaskId, onlineStatus);
+            log.info("弹性调度分配: agentId={}, subTaskId={}, onlineStatus={}, manualOverride={}",
+                    agentId, subTaskId, onlineStatus, manualOverride);
             subTaskCommandPort.assignNext(agentId, subTaskId);
         }).run();
     }

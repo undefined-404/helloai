@@ -23,6 +23,7 @@ import com.helloai.core.task.port.TaskPlannerPickerPort;
 import com.helloai.core.task.service.TaskIterationService;
 import com.helloai.core.task.service.impl.TaskFinalReportServiceImpl;
 import com.helloai.core.task.spec.ExecutionRecord;
+import com.helloai.core.task.support.FinalReportDeliveryFactsService;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -91,6 +92,8 @@ class TaskFinalReportServiceTest {
      */
     @Mock
     private FinalReportPersistService finalReportPersistService;
+    @Mock
+    private FinalReportDeliveryFactsService finalReportDeliveryFactsService;
 
     private final AgentDispatchProperties dispatchProperties = new AgentDispatchProperties();
 
@@ -115,7 +118,7 @@ class TaskFinalReportServiceTest {
         service = new TaskFinalReportServiceImpl(taskService, subTaskService, plannerPickerPort,
                 platformAgentExecutionService, taskTimelineService, dispatchProperties,
                 taskIterationService, taskRunningSpecService, attachmentService,
-                finalReportPersistService);
+                finalReportPersistService, finalReportDeliveryFactsService);
 
         when(subTaskService.lambdaQuery()).thenReturn(subTaskQueryChain);
         when(subTaskQueryChain.eq(any(), any())).thenReturn(subTaskQueryChain);
@@ -128,6 +131,8 @@ class TaskFinalReportServiceTest {
         // 写回 + 审查触发事务边界：默认写回成功（CAS 未命中场景单独覆盖为 false）
         when(finalReportPersistService.persistAndRequestReview(
                 any(), any(), any(), any(), anyInt(), anyInt(), anyBoolean())).thenReturn(true);
+        when(finalReportDeliveryFactsService.build(anyLong(), any()))
+                .thenReturn("### 最终交付事实快照（测试）\n- 任务交付分支：helloai/t1\n- 当前任务分支 HEAD：abc123");
     }
 
     private Task doneTask() {
@@ -208,7 +213,9 @@ class TaskFinalReportServiceTest {
         verify(platformAgentExecutionService, atLeastOnce())
                 .executeSync(anyLong(), taskCaptor.capture());
         assertThat(taskCaptor.getValue().getUserPrompt())
-                .contains("调度分析").contains("架构梳理").contains("# 架构梳理产出");
+                .contains("调度分析").contains("架构梳理").contains("# 架构梳理产出")
+                .contains("最终交付事实快照（测试）")
+                .contains("helloai/t1");
         assertThat(taskCaptor.getValue().getContext()).containsEntry("scene", "task_final_report");
         // 写回（含 §12.1 prev 槽换入）+ L1/L2 审查触发同事务委托给 FinalReportPersistService：
         // 报告正文 / 生成者 / 轮次 / 子任务数 / 审查开关一并透传
@@ -607,6 +614,9 @@ class TaskFinalReportServiceTest {
                 .contains("跨章去重")
                 .contains("冲突矛盾必须输出")
                 .contains("显式写「无」")
+                .contains("事实优先级与最终交付口径")
+                .contains("不得把 `a{n}` 写成最终交付分支")
+                .contains("明确写成「建议」")
                 .contains("few-shot");
         // 删除项：铁律2 严禁合并 / 章节数=总览表行数等式 / 末尾 HTML 自检注释
         assertThat(prompt)
@@ -614,6 +624,30 @@ class TaskFinalReportServiceTest {
                 .doesNotContain("HTML 注释")
                 .doesNotContain("严禁将多个子任务合并")
                 .doesNotContain("章节数必须等于总览表行数");
+    }
+
+    @Test
+    @DisplayName("非 Git 交付任务：最终快照标注 NOT_REQUIRED，prompt 含非 Git 条款且不注入分支/commit 字段值")
+    void shouldRenderNonGitDeliveryClausesWhenSnapshotSaysNotRequired() {
+        when(taskService.getById(TASK_ID)).thenReturn(doneTask());
+        when(plannerPickerPort.pickForTask(TASK_ID)).thenReturn(planner());
+        when(subTaskQueryChain.list()).thenReturn(List.of(
+                doneSubTask(11L, "架构梳理", "# 架构梳理产出")));
+        when(platformAgentExecutionService.executeSync(anyLong(), any(AgentTask.class)))
+                .thenReturn(AgentResult.success("# 整合报告", "stop", "llm", 10));
+        when(finalReportDeliveryFactsService.build(anyLong(), any()))
+                .thenReturn("### 最终交付事实快照\n- 交付类型：非 Git 交付任务（delivery_state=NOT_REQUIRED）");
+
+        service.generate(TASK_ID);
+
+        String prompt = captureFinalPrompt();
+        assertThat(prompt)
+                .contains("非 Git 交付任务（delivery_state=NOT_REQUIRED）")
+                .contains("非 Git 交付任务**（快照显示 `delivery_state=NOT_REQUIRED`")
+                .contains("报告不得出现任务分支、commit SHA、执行者分支等 Git 字段")
+                .contains("非 Git 任务（快照 NOT_REQUIRED）：`> 本报告由 N 个子任务产出整合而来，原始产出见任务附件归档。`")
+                // 快照未提供任何分支/commit 值，prompt 不应出现测试侧编造的值
+                .doesNotContain("helloai/t1");
     }
 
     @Test
@@ -641,6 +675,7 @@ class TaskFinalReportServiceTest {
         // 第 1 次：出纲调用（outline 模板，含子任务编号输入）
         assertThat(calls.get(0).getUserPrompt())
                 .contains("归并出纲师")
+                .contains("最终交付事实快照（测试）")
                 .contains("### #2 接口设计");
         // 第 2 次：正文渲染——注入规划产物（主线论点/覆盖追溯表/矛盾清单）并按章节分片
         String prompt = calls.get(1).getUserPrompt();

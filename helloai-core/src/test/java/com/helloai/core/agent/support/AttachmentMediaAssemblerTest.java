@@ -87,6 +87,20 @@ class AttachmentMediaAssemblerTest {
     }
 
     @Test
+    @DisplayName("SVG 是文本型矢量图：不进视觉媒体通道、不读字节（由文本通道注入源码）")
+    void shouldSkipSvgAsTextNotMedia() {
+        assertThat(AttachmentMediaAssembler.isInlineImage("image/svg+xml", "flow.svg")).isFalse();
+        assertThat(AttachmentMediaAssembler.isInlineImage(null, "flow.svg")).isFalse();
+        assertThat(AttachmentMediaAssembler.isInlineImage("image/png", "shot.png")).isTrue();
+
+        List<Media> media = assembler.loadInlineImages(List.of(
+                MediaRef.ofTaskAttachment(1L, "flow.svg", "image/svg+xml", 1024L)));
+
+        assertThat(media).isEmpty();
+        verify(attachmentPort, never()).loadContent(1L);
+    }
+
+    @Test
     @DisplayName("MIME 缺失 / octet-stream：按扩展名兜底判为图片（浏览器对 .png 常给 octet-stream）")
     void shouldFallbackToExtensionWhenMimeMissing() {
         when(chatAttachmentMediaPort.loadChatAttachmentContent(1L)).thenReturn(new byte[]{1});

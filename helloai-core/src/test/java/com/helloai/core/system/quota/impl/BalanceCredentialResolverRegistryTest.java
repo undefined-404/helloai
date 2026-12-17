@@ -12,8 +12,8 @@ import static org.mockito.Mockito.when;
 /**
  * {@link BalanceCredentialResolverRegistry} 密钥来源路由单测（G-026 Q-9）。
  *
- * <p>锁定「deepseek / moonshot / minimax → vault；bocha → sys_config」的路由口径（设计 §2.4），
- * 未知 provider 返回空。</p>
+ * <p>锁定「LLM 供应商默认走平台 Key；bocha → sys_config」的路由口径，
+ * 新增供应商（xiaomi / dashscope 等）不再需要往映射表里补条目；平台也无凭据时返回空。</p>
  */
 @DisplayName("G-026 凭证来源路由")
 class BalanceCredentialResolverRegistryTest {
@@ -37,7 +37,21 @@ class BalanceCredentialResolverRegistryTest {
     }
 
     @Test
-    @DisplayName("未知 provider（如通义 tongyi）无对应 resolver → 空（不进列表、不报错）")
+    @DisplayName("新增 LLM provider（xiaomi / dashscope）默认走平台 Key，不需要改映射表")
+    void newProviderDefaultsToPlatformKey() {
+        PlatformApiKeyResolver platformKey = mock(PlatformApiKeyResolver.class);
+        WebSearchApiKeyResolver webSearch = mock(WebSearchApiKeyResolver.class);
+        when(platformKey.resolve("xiaomi")).thenReturn(Optional.of("vault-xm"));
+        when(platformKey.resolve("dashscope")).thenReturn(Optional.of("vault-ds"));
+
+        BalanceCredentialResolverRegistry registry = new BalanceCredentialResolverRegistry(platformKey, webSearch);
+
+        assertThat(registry.resolve("xiaomi")).contains("vault-xm");
+        assertThat(registry.resolve("dashscope")).contains("vault-ds");
+    }
+
+    @Test
+    @DisplayName("平台也无凭据的 provider → 空（不进列表、不报错）")
     void unknownProviderIsEmpty() {
         BalanceCredentialResolverRegistry registry = new BalanceCredentialResolverRegistry(
                 mock(PlatformApiKeyResolver.class), mock(WebSearchApiKeyResolver.class));

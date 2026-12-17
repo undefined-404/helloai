@@ -1071,6 +1071,17 @@ watch(() => [props.taskId, props.subTaskId], reload, { immediate: true })
   line-height: 1.65;
 }
 
+/* 行背景必须铺满「整个横向滚动宽度」，不能只铺到可视宽为止。
+   原因：pre 是滚动容器（自身宽度 = 可视宽），行块 width:auto 只取到可视宽，
+   横向拖动时新增行的绿色在行尾断掉 —— 右半边露出白底（用户反馈的「一半绿一半白」）。
+   做法：内层 code 用 width:max-content 撑出滚动宽度，再用 min-width:100% 保证
+   不产生横向溢出时也铺满可视区；行块是 code 的块级子元素，width:auto 即等于 code 宽度 ⇒ 背景通铺。 */
+.gdp-diff-body code {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+}
+
 .gdp-dl {
   display: block;
   padding: 0 10px;

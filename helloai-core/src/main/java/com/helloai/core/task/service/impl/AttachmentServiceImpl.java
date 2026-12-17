@@ -9,6 +9,7 @@ import com.helloai.common.constant.TimelineEventCode;
 import com.helloai.common.util.SubTaskRound;
 import com.helloai.core.system.storage.ArtifactStorage;
 import com.helloai.core.system.storage.StoredArtifact;
+import com.helloai.core.shared.util.AttachmentContentPolicy;
 import com.helloai.core.task.entity.Attachment;
 import com.helloai.core.task.port.AttachmentView;
 import com.helloai.core.task.entity.SubTask;
@@ -609,6 +610,13 @@ public class AttachmentServiceImpl extends ServiceImpl<AttachmentMapper, Attachm
         // TS 家族源码（.ts / .tsx）：text/typescript 是事实标准，浏览器/编辑器通用识别。
         if (lower.endsWith(".ts") || lower.endsWith(".tsx")) {
             return "text/typescript;charset=UTF-8";
+        }
+        // 其他源码/脚本/配置（java、vue、py、go、rs、scss、gradle…）：与附件文本策略共用同一扩展名表。
+        // 以 text/plain 返回，命中 PREVIEWABLE_MIME_PREFIXES 的 text/ 前缀并保留 UTF-8；
+        // 否则前端按钮会判不可预览，后端即便读到文件也会被 413 拦下。
+        if (AttachmentContentPolicy.TEXTUAL_EXTENSIONS.contains(
+                AttachmentContentPolicy.extensionOf(lower))) {
+            return MediaType.TEXT_PLAIN_VALUE + ";charset=UTF-8";
         }
         return null;
     }
