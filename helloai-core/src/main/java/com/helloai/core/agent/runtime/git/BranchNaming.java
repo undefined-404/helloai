@@ -37,6 +37,9 @@ public final class BranchNaming {
     /** 被打回的执行者分支在 tag 命名空间下的前缀（`refs/tags/rejected/helloai/...`）。 */
     public static final String REJECTED_TAG_PREFIX = "rejected/";
 
+    /** 未合入尝试分支的归档 tag 前缀（不占 `refs/heads/` 分支命名空间）。 */
+    public static final String ARCHIVE_TAG_PREFIX = "helloai-archive/";
+
     /**
      * 全名合法形态：`helloai/t{数字}` 或 `helloai/t{数字}-s{数字}-a{数字}`，其余一切非法。
      *
@@ -113,6 +116,21 @@ public final class BranchNaming {
             throw new IllegalArgumentException("不是合法的 helloai 分支名: " + branchName);
         }
         return REJECTED_TAG_PREFIX + branchName;
+    }
+
+    /**
+     * 未合入/被打回的执行者分支归档 tag：{@code helloai-archive/t{taskId}-s{subTaskId}-a{n}}。
+     *
+     * <p>归档是删除远端执行者分支前的最后一份持久证据；有意不复用 {@link #rejectedTag}
+     * 的 {@code rejected/} 前缀——那条是“被打回”的标记，本 tag 也可能用于“已放弃/未合入”
+     * 的清理归档，语义更宽。tag 不含 {@code helloai/} 前缀，不会混入分支列表。</p>
+     */
+    public static String archiveTag(String branchName) {
+        Optional<Parsed> parsed = parse(branchName);
+        if (parsed.isEmpty() || !parsed.get().executor()) {
+            throw new IllegalArgumentException("只有执行者分支可以生成归档 tag: " + branchName);
+        }
+        return ARCHIVE_TAG_PREFIX + branchName.substring(PREFIX.length());
     }
 
     private static void requirePositive(String what, long value) {

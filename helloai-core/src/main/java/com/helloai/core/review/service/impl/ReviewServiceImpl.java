@@ -251,6 +251,12 @@ public class ReviewServiceImpl extends ServiceImpl<ReviewRecordMapper, ReviewRec
                 log.warn("人工驳回后清理候选集成目录失败（不阻断驳回）: subTaskId={}, err={}",
                         subTaskId, e.getMessage());
             }
+            try {
+                gitBoundarySyncService.archiveRejectedAttempt(subTaskId);
+            } catch (Exception e) {
+                log.warn("人工驳回后归档执行者分支失败（不阻断驳回，保留远端分支）: subTaskId={}, err={}",
+                        subTaskId, e.getMessage());
+            }
             // §6.100 人工驳回改派内循环闭合：对 API_KEY_LLM 执行者补发执行命令。
             // 执行链完全由 execution_record 驱动，改派不补命令则子任务永久停留 REWORK 卡死
             // （与 SubTaskReviewServiceImpl.rejectAndRework 自动驳回补发范式对齐）。

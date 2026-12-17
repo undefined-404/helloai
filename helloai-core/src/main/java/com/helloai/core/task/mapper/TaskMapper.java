@@ -206,6 +206,22 @@ public interface TaskMapper extends BaseMapper<Task> {
     List<Long> selectTasksPendingRemoteBranch(@Param("limit") int limit);
 
     /**
+     * 已收尾但执行者分支清理仍待办/可重试的任务 ID 列表（FIX 后新增，任务终态兜底清扫）。
+     *
+     * <p>只扫收尾时写入 {@code gitExecutorBranchCleanupStatus} 的任务，避免把历史 DONE 任务
+     * 的远端分支一次性全删。状态为 FAILED 时最多重试 5 次（attempts 与常量
+     * {@code GitExecutorBranchCleanupService.MAX_RETRY_ATTEMPTS} 保持一致），防止凭证/权限等
+     * 不可自愈错误每轮打远端。</p>
+     */
+    @Select("SELECT t.id FROM task t "
+            + "WHERE t.deleted = 0 AND t.status = 'DONE' AND t.delivery_state = 'HUMAN_ACCEPTED' "
+            + "AND (t.context ->> 'gitExecutorBranchCleanupStatus' = 'PENDING' "
+            + "OR (t.context ->> 'gitExecutorBranchCleanupStatus' = 'FAILED' "
+            + "AND COALESCE(NULLIF(t.context ->> 'gitExecutorBranchCleanupAttempts', '')::int, 0) < 5)) "
+            + "ORDER BY t.update_time ASC LIMIT #{limit}")
+    List<Long> selectTasksPendingExecutorBranchCleanup(@Param("limit") int limit);
+
+    /**
      * 同工作区执行队列（`GT-14-C`）：{@code QUEUED} + {@code IN_PROGRESS}，按创建时间升序。
      *
      * <p><b>为什么把 {@code IN_PROGRESS} 也纳入</b>：排队位置的语义是「前面还有几条要跑」，

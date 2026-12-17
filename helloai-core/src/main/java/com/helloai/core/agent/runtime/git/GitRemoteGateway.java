@@ -12,6 +12,8 @@ import org.eclipse.jgit.lib.Ref;
 import org.eclipse.jgit.lib.RefUpdate;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.lib.StoredConfig;
+import org.eclipse.jgit.revwalk.RevObject;
+import org.eclipse.jgit.revwalk.RevWalk;
 import org.eclipse.jgit.transport.PushResult;
 import org.eclipse.jgit.transport.RefSpec;
 import org.eclipse.jgit.transport.RemoteRefUpdate;
@@ -647,6 +649,230 @@ public class GitRemoteGateway {
             return PublishResult.fail(PublishStatus.REJECTED_OTHER,
                     "推送抛异常" + hint + ": " + e.getClass().getSimpleName() + ": " + e.getMessage(),
                     GitTransportErrors.classify(e));
+        }
+    }
+
+    // ------------------------------------------------------------------ 执行者分支清理 / 归档
+
+    /** 删除远端执行者分支的结论。 */
+    public enum DeleteBranchStatus {
+        /** 远端分支已删除，并读回确认不存在。 */
+        DELETED,
+        /** 远端本来就没有该分支（幂等成功）。 */
+        REMOTE_ABSENT,
+        /** 形态校验拒绝：只允许删执行者分支，任务分支与主干绝不允许。 */
+        REJECTED_NOT_ALLOWED,
+        /** 网络/凭证/读回失败，不能当成功。 */
+        FAILED
+    }
+
+    /**
+     * 删除远端执行者分支的结果。
+     *
+     * @param ok       是否达到“远端已不存在”的目标（DELETED / REMOTE_ABSENT）
+     * @param status   细分状态
+     * @param sha      删除前读到的远端执行者分支 tip（缺失时为 null）
+     * @param message  可读原因
+     */
+    public record DeleteBranchResult(boolean ok, DeleteBranchStatus status, String sha, String message) {
+        static DeleteBranchResult fail(DeleteBranchStatus status, String message) {
+            return new DeleteBranchResult(false, status, null, message);
+        }
+    }
+
+    /** 删除远端执行者分支（默认凭据）。 */
+    public DeleteBranchResult deleteRemoteBranch(Path repoDir, String branchName) {
+        return deleteRemoteBranch(repoDir, branchName, null);
+    }
+
+    /**
+     * 仅删除执行者分支；先 fetch 确认远端 tip，逐条判 push status，再 fetch 读回确认分支消失。
+     *
+     * <p>拒绝删除任务分支/主干是硬前置，早于任何网络 IO；远端分支已经不存在按幂等成功处理
+     * （调用方可在清理重试/任务终态扫中自然重入）。绝不使用强制推送。</p>
+     */
+    public DeleteBranchResult deleteRemoteBranch(Path repoDir, String branchName,
+                                                 org.eclipse.jgit.transport.CredentialsProvider override) {
+        if (repoDir == null) {
+            return DeleteBranchResult.fail(DeleteBranchStatus.FAILED, "仓库目录为空，无法删除远端分支");
+        }
+        if (branchName == null || branchName.isBlank()) {
+            return DeleteBranchResult.fail(DeleteBranchStatus.FAILED, "待删除分支名为空");
+        }
+        if (!GitPublishPolicy.isExecutorBranch(branchName)) {
+            return DeleteBranchResult.fail(DeleteBranchStatus.REJECTED_NOT_ALLOWED,
+                    "只允许删除执行者分支 helloai/t{id}-s{id}-a{n}，拒绝: " + branchName);
+        }
+        FetchResult fetched = fetchInto(repoDir, override);
+        if (!fetched.ok()) {
+            return DeleteBranchResult.fail(DeleteBranchStatus.FAILED,
+                    "删除前 fetch 失败，无法确认远端分支: " + fetched.message());
+        }
+        String sha = fetched.remoteRefs().get(branchName);
+        if (sha == null) {
+            return new DeleteBranchResult(true, DeleteBranchStatus.REMOTE_ABSENT, null,
+                    "远端不存在执行者分支 " + branchName + "（幂等视为已清理）");
+        }
+        try (Git git = Git.open(repoDir.toFile())) {
+            Repository repository = git.getRepository();
+            String remoteUrl = remoteUrlOf(repository);
+            if (remoteUrl == null) {
+                return DeleteBranchResult.fail(DeleteBranchStatus.FAILED,
+                        "本地仓库没有配置远端 origin，无法删除 " + branchName);
+            }
+            RefSpec deleteSpec = new RefSpec()
+                    .setSource(null)
+                    .setDestination(Constants.R_HEADS + branchName)
+                    .setForceUpdate(false);
+            Iterable<PushResult> results = credentialsProvider.applyTo(
+                            git.push()
+                                    .setRemote(REMOTE)
+                                    .setRefSpecs(deleteSpec)
+                                    .setTimeout(NETWORK_TIMEOUT_SECONDS),
+                            remoteUrl, override)
+                    .call();
+            String failure = deleteFailure(branchName, results);
+            if (failure != null) {
+                return DeleteBranchResult.fail(DeleteBranchStatus.FAILED, failure);
+            }
+        } catch (GitAPIException | IOException | RuntimeException e) {
+            String hint = GitCredentialsProvider.isAuthenticationFailure(e)
+                    ? "（凭证问题，重试不会自愈）" : "";
+            log.warn("删除远端执行者分支异常: branch={}, err={}", branchName, e.toString());
+            return DeleteBranchResult.fail(DeleteBranchStatus.FAILED,
+                    "删除远端执行者分支抛异常" + hint + ": "
+                            + e.getClass().getSimpleName() + ": " + e.getMessage());
+        }
+        FetchResult readback = fetchInto(repoDir, override);
+        if (!readback.ok()) {
+            return DeleteBranchResult.fail(DeleteBranchStatus.FAILED,
+                    "删除 push 已发出，但删除后读回失败: " + readback.message());
+        }
+        if (readback.remoteRefs().containsKey(branchName)) {
+            return DeleteBranchResult.fail(DeleteBranchStatus.FAILED,
+                    "删除 push 返回后远端仍存在 " + branchName + "，不能当清理成功");
+        }
+        return new DeleteBranchResult(true, DeleteBranchStatus.DELETED, sha,
+                "已删除远端执行者分支 " + branchName);
+    }
+
+    private String deleteFailure(String branchName, Iterable<PushResult> results) {
+        List<String> failures = new ArrayList<>();
+        boolean any = false;
+        for (PushResult result : results) {
+            for (RemoteRefUpdate update : result.getRemoteUpdates()) {
+                any = true;
+                String ref = update.getRemoteName();
+                if (ref != null && !ref.equals(Constants.R_HEADS + branchName)) {
+                    failures.add("意外更新了非目标 ref: " + ref);
+                    continue;
+                }
+                RemoteRefUpdate.Status status = update.getStatus();
+                if (status != RemoteRefUpdate.Status.OK && status != RemoteRefUpdate.Status.UP_TO_DATE) {
+                    failures.add(branchName + " -> " + status
+                            + (update.getMessage() == null || update.getMessage().isBlank()
+                                    ? "" : " (" + update.getMessage() + ")"));
+                }
+            }
+        }
+        if (!any) {
+            return "删除远端分支未返回任何 ref 更新记录，无法判定成功";
+        }
+        return failures.isEmpty() ? null : "删除远端执行者分支被拒: " + String.join("; ", failures);
+    }
+
+    /** 归档 tag 推送结果。 */
+    public record ArchiveTagResult(boolean ok, boolean created, String message) {
+        static ArchiveTagResult fail(String message) {
+            return new ArchiveTagResult(false, false, message);
+        }
+    }
+
+    /**
+     * 为未合入尝试创建归档 tag 并推到远端。只有 tag 推送成功，调用方才能删除执行者分支。
+     *
+     * <p>tag 采用轻量 tag，值为原执行者分支 tip；同名 tag 已指向同一 commit 时按幂等成功；
+     * 指向其他 commit 时拒绝覆盖（不能篡改历史归档证据）。</p>
+     */
+    public ArchiveTagResult pushArchiveTag(Path repoDir, String tagName, String commitSha,
+                                           org.eclipse.jgit.transport.CredentialsProvider override) {
+        if (repoDir == null) {
+            return ArchiveTagResult.fail("仓库目录为空，无法归档尝试分支");
+        }
+        if (tagName == null || !tagName.startsWith(BranchNaming.ARCHIVE_TAG_PREFIX)
+                || !Repository.isValidRefName(Constants.R_TAGS + tagName)) {
+            return ArchiveTagResult.fail("归档 tag 名非法（必须以 " + BranchNaming.ARCHIVE_TAG_PREFIX
+                    + " 开头）: " + tagName);
+        }
+        if (commitSha == null || commitSha.isBlank()) {
+            return ArchiveTagResult.fail("归档提交 sha 为空: " + tagName);
+        }
+        try (Git git = Git.open(repoDir.toFile())) {
+            Repository repository = git.getRepository();
+            ObjectId target = ObjectId.fromString(commitSha);
+            if (!objectExists(repository, target)) {
+                return ArchiveTagResult.fail("归档提交对象不在本地仓库，无法创建 tag: " + commitSha);
+            }
+            Ref existing = repository.exactRef(Constants.R_TAGS + tagName);
+            if (existing != null && existing.getObjectId() != null) {
+                if (!target.equals(existing.getObjectId())) {
+                    return ArchiveTagResult.fail("本地同名归档 tag 已指向其他提交，拒绝覆盖: " + tagName);
+                }
+            } else {
+                try (RevWalk walk = new RevWalk(repository)) {
+                    RevObject object = walk.parseAny(target);
+                    git.tag().setName(tagName).setObjectId(object)
+                            .setAnnotated(false).setForceUpdate(false).call();
+                }
+            }
+            String remoteUrl = remoteUrlOf(repository);
+            if (remoteUrl == null) {
+                return ArchiveTagResult.fail("本地仓库没有配置远端 origin，无法推送归档 tag " + tagName);
+            }
+            RefSpec spec = new RefSpec()
+                    .setSource(Constants.R_TAGS + tagName)
+                    .setDestination(Constants.R_TAGS + tagName)
+                    .setForceUpdate(false);
+            Iterable<PushResult> results = credentialsProvider.applyTo(
+                            git.push().setRemote(REMOTE).setRefSpecs(spec).setTimeout(NETWORK_TIMEOUT_SECONDS),
+                            remoteUrl, override)
+                    .call();
+            boolean created = false;
+            List<String> failures = new ArrayList<>();
+            boolean any = false;
+            for (PushResult result : results) {
+                for (RemoteRefUpdate update : result.getRemoteUpdates()) {
+                    any = true;
+                    String ref = update.getRemoteName();
+                    if (ref != null && !ref.equals(Constants.R_TAGS + tagName)) {
+                        failures.add("意外更新了非目标 tag: " + ref);
+                        continue;
+                    }
+                    RemoteRefUpdate.Status status = update.getStatus();
+                    if (status == RemoteRefUpdate.Status.OK) {
+                        created = true;
+                    } else if (status != RemoteRefUpdate.Status.UP_TO_DATE) {
+                        failures.add(tagName + " -> " + status
+                                + (update.getMessage() == null || update.getMessage().isBlank()
+                                        ? "" : " (" + update.getMessage() + ")"));
+                    }
+                }
+            }
+            if (!any) {
+                return ArchiveTagResult.fail("归档 tag 推送未返回任何 ref 更新记录，不能删除执行者分支");
+            }
+            if (!failures.isEmpty()) {
+                return ArchiveTagResult.fail("归档 tag 推送被拒，执行者分支保持不动: "
+                        + String.join("; ", failures));
+            }
+            return new ArchiveTagResult(true, created,
+                    created ? "已归档 " + tagName : "远端已有相同归档 tag " + tagName);
+        } catch (GitAPIException | IOException | RuntimeException e) {
+            String hint = GitCredentialsProvider.isAuthenticationFailure(e)
+                    ? "（凭证问题，重试不会自愈）" : "";
+            log.warn("归档 tag 推送异常: tag={}, err={}", tagName, e.toString());
+            return ArchiveTagResult.fail("归档 tag 推送异常" + hint + ": "
+                    + e.getClass().getSimpleName() + ": " + e.getMessage());
         }
     }
 

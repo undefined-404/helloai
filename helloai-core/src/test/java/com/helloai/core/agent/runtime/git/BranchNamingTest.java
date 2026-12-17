@@ -141,4 +141,14 @@ class BranchNamingTest {
         assertThatThrownBy(() -> BranchNaming.rejectedTag("helloai/t1/sub"))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    @DisplayName("归档 tag 不属于分支命名空间，只接受执行者分支")
+    void shouldBuildArchiveTagOnlyForExecutorBranch() {
+        assertThat(BranchNaming.archiveTag("helloai/t107-s5-a1"))
+                .isEqualTo("helloai-archive/t107-s5-a1");
+        assertThat(BranchNaming.isValid(BranchNaming.archiveTag("helloai/t107-s5-a1"))).isFalse();
+        assertThatThrownBy(() -> BranchNaming.archiveTag("helloai/t107"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 }

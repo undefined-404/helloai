@@ -9,6 +9,7 @@ import com.helloai.common.constant.ManualInterventionReasons;
 import com.helloai.common.constant.SubTaskStatus;
 import com.helloai.common.constant.TaskStatus;
 import com.helloai.common.constant.TimelineEventCode;
+import com.helloai.core.agent.runtime.git.GitExecutorBranchCleanupService;
 import com.helloai.core.shared.event.TaskAutoCompletedEvent;
 import com.helloai.core.shared.event.TaskAwaitingHumanAcceptanceEvent;
 import com.helloai.core.shared.event.TaskTerminalStateEvent;
@@ -49,6 +50,8 @@ public class TaskLifecycleServiceImpl implements TaskLifecycleService {
     private final ApplicationEventPublisher applicationEventPublisher;
     private final TaskFinalReportService taskFinalReportService;
     private final AgentDispatchProperties dispatchProperties;
+    /** 任务终态兜底清理执行者分支（一个主任务只保留任务分支）。 */
+    private final GitExecutorBranchCleanupService gitExecutorBranchCleanupService;
 
     @Override
     public boolean tryCloseTask(Long taskId) {
@@ -111,6 +114,16 @@ public class TaskLifecycleServiceImpl implements TaskLifecycleService {
         taskTimelineService.recordEvent(taskId, null, TimelineEventCode.TASK_AUTO_COMPLETED.code(),
                 AgentRole.SYSTEM, null, Map.of("trigger", "all_sub_tasks_done"));
         log.info("Task 自动收尾完成: taskId={}", taskId);
+        // 收尾登记分支清理：真正 fetch/push 交异步 job；PENDING 落 context，进程崩了也能补扫。
+        // 登记失败不动摇“任务已 DONE”的事实（任务状态已 CAS 成功），但必须留日志供排查。
+        try {
+            if (gitExecutorBranchCleanupService != null) {
+                gitExecutorBranchCleanupService.requestCleanup(taskId);
+            }
+        } catch (Exception e) {
+            log.warn("登记执行者分支终态清理失败（任务仍保持 DONE，可人工重试）: taskId={}, err={}",
+                    taskId, e.getMessage());
+        }
         // CAS 赢家唯一，恰好保证整合报告只被触发一次。此处无事务上下文，
         // 消费方（TaskFinalReportService）用普通 @EventListener + @Async 承接。
         applicationEventPublisher.publishEvent(new TaskAutoCompletedEvent(taskId));

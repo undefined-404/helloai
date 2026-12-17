@@ -316,6 +316,14 @@ public interface TaskService extends IService<Task> {
     List<Long> listTasksPendingRemoteBranch(int limit);
 
     /**
+     * 扫描「任务已终态、但执行者分支清理仍待办/可有限重试」的任务 ID（供兜底清扫 job 使用）。
+     *
+     * @param limit 单次最多返回条数
+     * @return 待清理任务 ID（按 update_time 升序；可能为空，绝不返回 null）
+     */
+    List<Long> listTasksPendingExecutorBranchCleanup(int limit);
+
+    /**
      * 回收一个租约过期的拆解任务，并**按库中实际情况**决定落到哪个状态。
      *
      * <p>「PLANNING 且有草案」正常不该出现（草案与状态推进同事务）；仍做分流是为让数据异常自愈：

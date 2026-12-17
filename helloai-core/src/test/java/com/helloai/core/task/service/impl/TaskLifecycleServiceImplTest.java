@@ -61,6 +61,7 @@ class TaskLifecycleServiceImplTest {
     @Mock ApplicationEventPublisher applicationEventPublisher;
     @Mock TaskFinalReportService taskFinalReportService;
     @Mock AgentDispatchProperties dispatchProperties;
+    @Mock com.helloai.core.agent.runtime.git.GitExecutorBranchCleanupService gitExecutorBranchCleanupService;
 
     @InjectMocks TaskLifecycleServiceImpl service;
 
@@ -117,6 +118,7 @@ class TaskLifecycleServiceImplTest {
         verify(applicationEventPublisher).publishEvent(any(TaskAutoCompletedEvent.class));
         // SL-2：任务终态资源回收（沙箱）事件——与报告触发同点发布、类型不同
         verify(applicationEventPublisher).publishEvent(any(TaskTerminalStateEvent.class));
+        verify(gitExecutorBranchCleanupService).requestCleanup(9L);
         verify(taskTimelineService).recordEvent(eq(9L), eq(null),
                 eq(TimelineEventCode.TASK_AUTO_COMPLETED.code()), any(), any(), any());
     }

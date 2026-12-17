@@ -540,6 +540,7 @@ class ReviewServiceTest {
                 1, "产出不达标", "人工驳回", null);
 
         verify(gitBoundarySyncService).cleanupCandidate(SUB_TASK_ID);
+        verify(gitBoundarySyncService).archiveRejectedAttempt(SUB_TASK_ID);
         verify(subTaskService).reworkFresh(SUB_TASK_ID, null);
         verify(gitBoundarySyncService, never()).prepareAndVerifyForReview(anyLong());
     }

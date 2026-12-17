@@ -539,6 +539,15 @@ public class TaskServiceImpl extends ServiceImpl<TaskMapper, Task> implements Ta
     }
 
     @Override
+    public List<Long> listTasksPendingExecutorBranchCleanup(int limit) {
+        if (limit <= 0) {
+            return List.of();
+        }
+        List<Long> ids = baseMapper.selectTasksPendingExecutorBranchCleanup(limit);
+        return ids == null ? List.of() : ids;
+    }
+
+    @Override
     public TaskStatus recoverTimedOutDecompose(Long taskId) {
         if (taskId == null) {
             return null;

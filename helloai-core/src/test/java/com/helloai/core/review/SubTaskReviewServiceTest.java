@@ -566,6 +566,7 @@ class SubTaskReviewServiceTest {
         reviewService.reviewSubTask(SUB_TASK_ID, EXECUTOR_ID);
 
         verify(gitBoundarySyncService).cleanupCandidate(SUB_TASK_ID);
+        verify(gitBoundarySyncService).archiveRejectedAttempt(SUB_TASK_ID);
         verify(subTaskService, never()).complete(anyLong());
         verify(gitBoundarySyncService, never()).onSubTaskApproved(anyLong());
     }

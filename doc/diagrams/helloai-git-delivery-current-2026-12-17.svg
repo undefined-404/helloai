@@ -1,0 +1,198 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1450" viewBox="0 0 1600 1450" role="img" aria-labelledby="title desc">
+  <title id="title">HelloAI Git 交付现状与分支粒度</title>
+  <desc id="desc">主任务分支 helloai/t{taskId} 是最终交付单位；每个子任务的每次执行有一次执行者分支 a{n}。内部 LLM 在平台本地分支的隔离 clone 中工作，外部 Agent 按平台下发的分支契约从远端工作。先在独立 candidate 临时合并、验收和审核，全部通过后才快进并推送任务分支；平台不自动合并 master。</desc>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#64748b"/>
+    </marker>
+    <marker id="arrGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#059669"/>
+    </marker>
+    <marker id="arrRed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#dc2626"/>
+    </marker>
+    <style>
+      text { font-family: 'Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif; fill:#0f172a; }
+      .title { font-size:34px; font-weight:800; }
+      .subtitle { font-size:18px; fill:#475569; }
+      .panel-title { font-size:23px; font-weight:800; }
+      .box-title { font-size:19px; font-weight:800; }
+      .body { font-size:16px; fill:#334155; }
+      .small { font-size:14px; fill:#64748b; }
+      .mono { font-family: Consolas,'Cascadia Mono',monospace; }
+      .white { fill:#ffffff; }
+      .arrow { stroke:#64748b; stroke-width:2.5; fill:none; marker-end:url(#arr); }
+      .green-arrow { stroke:#059669; stroke-width:2.5; fill:none; marker-end:url(#arrGreen); }
+      .red-arrow { stroke:#dc2626; stroke-width:2.5; fill:none; marker-end:url(#arrRed); stroke-dasharray:8 6; }
+      .panel { fill:#ffffff; stroke:#dbe3ee; stroke-width:1.5; }
+    </style>
+  </defs>
+
+  <rect width="1600" height="1450" fill="#f8fafc"/>
+  <rect x="40" y="26" width="8" height="72" rx="4" fill="#2563eb"/>
+  <text x="66" y="60" class="title">HelloAI Git 交付现状：主任务交付，子任务隔离</text>
+  <text x="66" y="92" class="subtitle">最终交付单位：主任务分支 helloai/t{taskId}　｜　开发与审计单位：子任务的每次执行尝试 a{n}</text>
+  <rect x="1190" y="34" width="360" height="50" rx="25" fill="#e0e7ff" stroke="#818cf8"/>
+  <text x="1370" y="65" text-anchor="middle" font-size="18" font-weight="700" fill="#3730a3">现状：任务分支是唯一汇总交付线</text>
+
+  <!-- ================= 1 ================= -->
+  <rect x="40" y="126" width="1520" height="252" rx="20" class="panel"/>
+  <circle cx="76" cy="162" r="18" fill="#2563eb"/>
+  <text x="76" y="168" text-anchor="middle" font-size="18" font-weight="800" fill="#ffffff">1</text>
+  <text x="106" y="170" class="panel-title">开工：任务分支是汇总线，执行者分支是每个子任务每次尝试的草稿线</text>
+
+  <rect x="70" y="194" width="350" height="112" rx="14" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+  <text x="92" y="224" class="box-title" fill="#1d4ed8">任务汇总分支</text>
+  <text x="92" y="251" class="body mono" font-weight="700">helloai/t{taskId}</text>
+  <text x="92" y="276" class="small">主任务唯一交付分支 · 平台独占写</text>
+  <text x="92" y="296" class="small">基线 baseSha / 当前任务分支 tip</text>
+
+  <rect x="600" y="184" width="500" height="80" rx="14" fill="#ecfdf5" stroke="#059669" stroke-width="2"/>
+  <text x="624" y="212" class="box-title" fill="#047857">执行者分支 a1</text>
+  <text x="624" y="238" class="body mono">helloai/t{taskId}-s{subTaskId}-a1</text>
+  <text x="624" y="256" class="small">子任务 × 第 1 次执行（独立工作副本）</text>
+  <path d="M424 241 H594" class="arrow"/>
+  <rect x="466" y="216" width="118" height="24" rx="12" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="525" y="233" text-anchor="middle" font-size="13" fill="#475569">首次 / fresh</text>
+
+  <path d="M850 264 V282" class="green-arrow"/>
+  <rect x="600" y="286" width="500" height="52" rx="12" fill="#f8fafc" stroke="#94a3b8" stroke-dasharray="6 4"/>
+  <text x="624" y="308" class="body">a{n}（n &gt; 1）：</text>
+  <text x="736" y="308" font-size="13" fill="#64748b">continue → 上一尝试 a{n-1} 的 tip；fresh → 任务分支 tip</text>
+  <text x="624" y="327" font-size="13" fill="#64748b">未合入分支先归档 tag 再删；下次新建 a{n+1}</text>
+
+  <rect x="1140" y="184" width="390" height="174" rx="14" fill="#fffbeb" stroke="#d97706"/>
+  <text x="1162" y="214" class="box-title" fill="#92400e">一句话记住粒度</text>
+  <text x="1162" y="243" class="body">最终交付：1 个主任务 → 1 条任务分支</text>
+  <text x="1162" y="269" class="body">开发隔离：每次尝试 1 条 a{n}</text>
+  <text x="1162" y="295" class="body">审查对象：候选 candidateSha</text>
+  <text x="1162" y="321" class="body">任务分支只接收审核通过的候选</text>
+  <text x="1162" y="344" font-size="13" fill="#64748b">交付粒度=主任务；实现粒度=子任务×尝试</text>
+
+  <text x="70" y="352" class="small">写者切分：执行者（内部 LLM 或外部 Agent）绝不直接写任务分支；任务分支只由平台在审核通过后推进。</text>
+
+  <!-- ================= 2 ================= -->
+  <rect x="40" y="396" width="1520" height="258" rx="20" class="panel"/>
+  <circle cx="76" cy="432" r="18" fill="#059669"/>
+  <text x="76" y="438" text-anchor="middle" font-size="18" font-weight="800" fill="#ffffff">2</text>
+  <text x="106" y="440" class="panel-title">执行：内部 LLM 拉平台本地分支；外部 Agent 从远端按同一分支契约开工</text>
+
+  <rect x="70" y="466" width="720" height="152" rx="14" fill="#ecfdf5" stroke="#059669" stroke-width="2"/>
+  <text x="92" y="496" class="box-title" fill="#047857">内部 LLM（API_KEY_LLM）——平台本地 clone</text>
+  <text x="92" y="525" class="body">① 平台在本地仓创建执行者分支 a{n}，再从平台仓克隆独立 exec clone 并 checkout a{n}</text>
+  <text x="92" y="552" class="body">② LLM 在沙箱里只改工作区文件（不允许跑 git）；结束后平台按文件快照代 commit 到 a{n}</text>
+  <text x="92" y="579" class="body">③ 这条 a{n} 不必推远端；审核前从平台本地 exec clone 取回</text>
+  <text x="92" y="603" class="small">即：确实是从“平台本地分支”拉出的隔离工作副本</text>
+
+  <rect x="810" y="466" width="720" height="152" rx="14" fill="#fff7ed" stroke="#f97316" stroke-width="2"/>
+  <text x="832" y="496" class="box-title" fill="#c2410c">外部 Agent（CLI_CLIENT）——远端仓库</text>
+  <text x="832" y="525" class="body">① 平台下发 repoUrl / baseSha / branchName=a{n}；执行者在自己的机器上 clone 远端仓库</text>
+  <text x="832" y="552" class="body">② 按平台给的起点建/检出 a{n}，自己 commit + push 到远端执行者分支</text>
+  <text x="832" y="579" class="body">③ 平台审核前按 branchName 从远端 fetch 回候选集成仓</text>
+  <text x="832" y="603" class="small">差异：外部 Agent 访问不到平台本地目录，拉的是远端仓库</text>
+
+  <text x="70" y="641" class="small">共同点：分支名和起点都由平台决定，执行者只写自己的 a{n}；两边都不直接写 helloai/t{taskId}。</text>
+
+  <!-- ================= 3 ================= -->
+  <rect x="40" y="670" width="1520" height="280" rx="20" class="panel"/>
+  <circle cx="76" cy="706" r="18" fill="#7c3aed"/>
+  <text x="76" y="712" text-anchor="middle" font-size="18" font-weight="800" fill="#ffffff">3</text>
+  <text x="106" y="714" class="panel-title">审核前预集成：先在临时 integration clone 造 candidate；任务分支此时完全不动</text>
+
+  <rect x="70" y="738" width="330" height="58" rx="12" fill="#eff6ff" stroke="#2563eb"/>
+  <text x="92" y="762" class="body" font-weight="700">任务分支当前 tip = baseSha</text>
+  <text x="92" y="783" class="small">候选第一父提交就是它</text>
+
+  <rect x="70" y="810" width="330" height="58" rx="12" fill="#ecfdf5" stroke="#059669"/>
+  <text x="92" y="834" class="body" font-weight="700">执行者分支 a{n} = sourceBranch</text>
+  <text x="92" y="855" class="small">内部：本地 exec clone　｜　外部：远端 fetch</text>
+
+  <path d="M400 767 C450 767 438 786 468 790" class="arrow"/>
+  <path d="M400 839 C450 839 438 818 468 814" class="green-arrow"/>
+
+  <rect x="474" y="746" width="440" height="128" rx="14" fill="#f5f3ff" stroke="#7c3aed" stroke-width="2"/>
+  <text x="496" y="776" class="box-title" fill="#5b21b6">临时 candidate（独立 integration clone）</text>
+  <text x="496" y="804" class="body">checkout candidate @ baseSha</text>
+  <text x="496" y="830" class="body mono">git merge --no-ff a{n}  → candidateSha</text>
+  <text x="496" y="856" font-size="13" fill="#64748b">验收与审核都绑定 candidateSha；失败不碰任务分支</text>
+
+  <path d="M920 774 H978" class="arrow"/>
+  <rect x="984" y="742" width="286" height="60" rx="12" fill="#faf5ff" stroke="#a855f7"/>
+  <text x="1006" y="768" class="body" font-weight="700">候选验收 → verifiedSha</text>
+  <text x="1006" y="789" class="small">在 candidate 上执行验收命令</text>
+  <rect x="984" y="818" width="286" height="60" rx="12" fill="#faf5ff" stroke="#a855f7"/>
+  <text x="1006" y="844" class="body" font-weight="700">reviewer 审核 → reviewedSha</text>
+  <text x="1006" y="865" class="small">只看 candidate 的 diff / 附件</text>
+  <path d="M920 827 H978" class="arrow"/>
+
+  <rect x="1294" y="742" width="236" height="136" rx="12" fill="#fef2f2" stroke="#fca5a5"/>
+  <text x="1316" y="772" class="body" font-weight="700" fill="#b91c1c">失败 / 驳回</text>
+  <text x="1316" y="801" class="small">· 任务分支不动</text>
+  <text x="1316" y="825" class="small">· candidate clone 清理</text>
+  <text x="1316" y="849" class="small">· 未合入 a{n} 先归档 tag</text>
+  <text x="1316" y="873" class="small">· 再删分支；下次 a{n+1}</text>
+
+  <text x="70" y="916" class="small">这一步就是“平台查验各子任务”：查验对象是 candidateSha，而不是直接查验还没合入的任务分支；查验失败不污染正式交付历史。</text>
+  <text x="70" y="938" class="small">“先验后进” = candidate 里已经做了临时合并，但只有审核通过后，同一个 candidateSha 才会快进到任务分支。</text>
+
+  <!-- ================= 4 ================= -->
+  <rect x="40" y="964" width="1520" height="232" rx="20" class="panel"/>
+  <circle cx="76" cy="1000" r="18" fill="#0ea5e9"/>
+  <text x="76" y="1006" text-anchor="middle" font-size="18" font-weight="800" fill="#ffffff">4</text>
+  <text x="106" y="1008" class="panel-title">通过后才进入任务分支：四值一致 → 任务分支快进 → 非 force 推送 → 读回 publishedSha</text>
+
+  <rect x="70" y="1030" width="326" height="92" rx="12" fill="#f0f9ff" stroke="#0284c7"/>
+  <text x="92" y="1058" class="body" font-weight="700">① 四值闸门</text>
+  <text x="92" y="1083" class="small">candidate = verified = reviewed</text>
+  <text x="92" y="1102" class="small">= 候选 tip；发布后再校验 published</text>
+  <path d="M400 1076 H428" class="arrow"/>
+
+  <rect x="434" y="1030" width="326" height="92" rx="12" fill="#f0f9ff" stroke="#0284c7"/>
+  <text x="456" y="1058" class="body" font-weight="700">② 任务分支快进到 candidate</text>
+  <text x="456" y="1083" class="small">候选第一父 = 旧任务分支 tip</text>
+  <text x="456" y="1102" class="small">每个通过子任务产生一次 merge commit</text>
+  <path d="M764 1076 H792" class="arrow"/>
+
+  <rect x="798" y="1030" width="326" height="92" rx="12" fill="#f0f9ff" stroke="#0284c7"/>
+  <text x="820" y="1058" class="body" font-weight="700">③ 无 force 推远端任务分支</text>
+  <text x="820" y="1083" class="small">读回 publishedSha 并做后置四值校验</text>
+  <text x="820" y="1102" class="small">发布成功记 git_boundary_synced</text>
+  <path d="M1128 1076 H1156" class="arrow"/>
+
+  <rect x="1162" y="1030" width="370" height="92" rx="12" fill="#eff6ff" stroke="#2563eb"/>
+  <text x="1184" y="1058" class="body" font-weight="700">④ 交付状态 → READY_FOR_HUMAN</text>
+  <text x="1184" y="1083" class="small">等待所有子任务终态 + 人工验收</text>
+  <text x="1184" y="1102" class="small">不是等全部子任务结束才一次性合并</text>
+
+  <text x="70" y="1152" class="small">真实任务的远端任务分支里，每个通过的子任务都会留下一个 merge commit；例如 cc60b7e 的父提交是 d7acd0a 与 cb301ff，表示 241 文档子任务已进入汇总线。</text>
+  <text x="70" y="1174" class="small">发布成功后确认祖先 → 删远端 a{n}；清理失败留事件并终态重试。审核/发布失败：任务分支不前移，保留分支记录。</text>
+
+  <!-- ================= 5 ================= -->
+  <rect x="40" y="1212" width="1520" height="210" rx="20" class="panel"/>
+  <circle cx="76" cy="1248" r="18" fill="#dc2626"/>
+  <text x="76" y="1254" text-anchor="middle" font-size="18" font-weight="800" fill="#ffffff">5</text>
+  <text x="106" y="1256" class="panel-title">收口：人工验收只改变状态；平台不会自动合并 master</text>
+
+  <rect x="70" y="1280" width="420" height="118" rx="12" fill="#f8fafc" stroke="#94a3b8"/>
+  <text x="92" y="1308" class="body" font-weight="700">全部子任务通过 → READY_FOR_HUMAN</text>
+  <text x="92" y="1334" class="body">人工点击“通过验收” → HUMAN_ACCEPTED</text>
+  <text x="92" y="1360" class="body">任务 DONE + 生成最终报告</text>
+  <text x="92" y="1383" class="small">accept 不 merge；DONE 后兜底清理执行者分支</text>
+  <path d="M496 1340 H542" class="arrow"/>
+
+  <rect x="548" y="1280" width="420" height="118" rx="12" fill="#eff6ff" stroke="#2563eb"/>
+  <text x="570" y="1308" class="box-title" fill="#1d4ed8">最终主线：远端任务分支</text>
+  <text x="570" y="1335" class="body mono">origin/helloai/t{taskId}</text>
+  <text x="570" y="1360" class="small">包含全部审核通过的候选合并提交</text>
+  <text x="570" y="1383" class="small">交付物是这条分支；平台到此为止</text>
+  <path d="M974 1340 H1020" class="red-arrow"/>
+
+  <rect x="1026" y="1280" width="506" height="118" rx="12" fill="#fef2f2" stroke="#ef4444"/>
+  <text x="1048" y="1308" class="box-title" fill="#b91c1c">master / develop（主干）</text>
+  <text x="1048" y="1334" class="body">平台永不自动写主干，合并由人决定</text>
+  <text x="1048" y="1360" class="small">原设计：不做自动合 master、不做 PR 形态</text>
+  <text x="1048" y="1383" class="small">需要时人工合并任务分支，或先人工 push 后补提交</text>
+
+  <text x="70" y="1420" class="small">本次实例（清理后）：远端任务分支 d55216c 保留；8 条 a1 已合入后清理；origin/master 仍 ade19bc。</text>
+</svg>

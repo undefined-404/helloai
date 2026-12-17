@@ -86,4 +86,10 @@ public class GitTaskContextPortAdapter implements GitTaskContextPort {
         List<Long> ids = taskService.listTasksPendingRemoteBranch(limit);
         return ids == null ? List.of() : ids;
     }
+
+    @Override
+    public List<Long> listTasksPendingExecutorBranchCleanup(int limit) {
+        List<Long> ids = taskService.listTasksPendingExecutorBranchCleanup(limit);
+        return ids == null ? List.of() : ids;
+    }
 }

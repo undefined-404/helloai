@@ -2,6 +2,7 @@ package com.helloai.core.agent.runtime.git;
 
 import com.helloai.common.config.GitProperties;
 import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.lib.Ref;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -527,6 +528,23 @@ class GitRemoteGatewayTest {
     @DisplayName("GT-12B 发布")
     class Publish {
 
+        /** 让远端出现一条新分支（模拟外部 agent 自己 push 上去）。 */
+        private void pushNewBranchToRemote(String branch, String file, String content) throws Exception {
+            Path other = Files.createTempDirectory(tempDir, "ext-cleanup");
+            try (Git cloned = Git.cloneRepository()
+                    .setURI(remoteBare.toUri().toString())
+                    .setDirectory(other.toFile()).call()) {
+                assertThat(cloned.getRepository()).isNotNull();
+            }
+            commitOn(other, branch, file, content, "executor work");
+            try (Git git = Git.open(other.toFile())) {
+                git.push().setRemote(remoteBare.toUri().toString())
+                        .setRefSpecs(new org.eclipse.jgit.transport.RefSpec(
+                                "refs/heads/" + branch + ":refs/heads/" + branch))
+                        .call();
+            }
+        }
+
         @Test
         @DisplayName("首次发布成功（远端原无该 ref）")
         void firstPublishSucceeds() throws Exception {
@@ -631,6 +649,73 @@ class GitRemoteGatewayTest {
 
             assertThat(result.ok()).isFalse();
             assertThat(result.message()).contains("本地不存在分支");
+        }
+
+        @Test
+        @DisplayName("清理：只允许删除执行者分支，任务分支与主干在任何 IO 前拒绝")
+        void deleteRefusesNonExecutorRefs() throws Exception {
+            GitRemoteGateway.DeleteBranchResult task =
+                    gateway.deleteRemoteBranch(platformRepo, "helloai/t1");
+            GitRemoteGateway.DeleteBranchResult master =
+                    gateway.deleteRemoteBranch(platformRepo, "master");
+
+            assertThat(task.ok()).isFalse();
+            assertThat(task.status()).isEqualTo(GitRemoteGateway.DeleteBranchStatus.REJECTED_NOT_ALLOWED);
+            assertThat(master.ok()).isFalse();
+            assertThat(master.status()).isEqualTo(GitRemoteGateway.DeleteBranchStatus.REJECTED_NOT_ALLOWED);
+        }
+
+        @Test
+        @DisplayName("清理：已合入的执行者分支可删，重复删按幂等成功，任务分支仍保留历史")
+        void deleteMergedExecutorBranchIsIdempotentAndKeepsTaskHistory() throws Exception {
+            pushNewBranchToRemote("helloai/t9-s1-a1", "executor.txt", "executor work\n");
+            GitRemoteGateway.FetchResult before = gateway.fetchInto(platformRepo);
+            assertThat(before.remoteRefs()).containsKey("helloai/t9-s1-a1");
+            String executorSha = before.remoteRefs().get("helloai/t9-s1-a1");
+
+            GitRemoteGateway.DeleteBranchResult first =
+                    gateway.deleteRemoteBranch(platformRepo, "helloai/t9-s1-a1");
+            GitRemoteGateway.DeleteBranchResult second =
+                    gateway.deleteRemoteBranch(platformRepo, "helloai/t9-s1-a1");
+
+            assertThat(first.ok()).as(first.message()).isTrue();
+            assertThat(first.status()).isEqualTo(GitRemoteGateway.DeleteBranchStatus.DELETED);
+            assertThat(first.sha()).isEqualTo(executorSha);
+            assertThat(second.ok()).isTrue();
+            assertThat(second.status()).isEqualTo(GitRemoteGateway.DeleteBranchStatus.REMOTE_ABSENT);
+            GitRemoteGateway.FetchResult after = gateway.fetchInto(platformRepo);
+            assertThat(after.remoteRefs()).doesNotContainKey("helloai/t9-s1-a1");
+            // 删除分支 ref 不会删除提交对象：仍可按 SHA 取出执行者提交，审计证据可追溯
+            try (Git git = Git.open(platformRepo.toFile())) {
+                assertThat(git.getRepository().getObjectDatabase().has(org.eclipse.jgit.lib.ObjectId.fromString(executorSha)))
+                        .isTrue();
+            }
+        }
+
+        @Test
+        @DisplayName("归档：先推归档 tag 再删分支，tag 与原执行者提交指向同一 SHA")
+        void archiveTagThenDeleteKeepsRejectedEvidence() throws Exception {
+            pushNewBranchToRemote("helloai/t9-s2-a1", "rejected.txt", "rejected work\n");
+            GitRemoteGateway.FetchResult before = gateway.fetchInto(platformRepo);
+            String executorSha = before.remoteRefs().get("helloai/t9-s2-a1");
+            String tag = BranchNaming.archiveTag("helloai/t9-s2-a1");
+
+            GitRemoteGateway.ArchiveTagResult archived =
+                    gateway.pushArchiveTag(platformRepo, tag, executorSha, null);
+            assertThat(archived.ok()).as(archived.message()).isTrue();
+            GitRemoteGateway.ArchiveTagResult again =
+                    gateway.pushArchiveTag(platformRepo, tag, executorSha, null);
+            assertThat(again.ok()).as(again.message()).isTrue();
+            GitRemoteGateway.DeleteBranchResult deleted =
+                    gateway.deleteRemoteBranch(platformRepo, "helloai/t9-s2-a1");
+            assertThat(deleted.ok()).as(deleted.message()).isTrue();
+
+            try (Git bare = Git.open(remoteBare.toFile())) {
+                Ref tagRef = bare.getRepository().findRef("refs/tags/" + tag);
+                assertThat(tagRef).isNotNull();
+                assertThat(tagRef.getObjectId().getName()).isEqualTo(executorSha);
+                assertThat(bare.getRepository().findRef("refs/heads/helloai/t9-s2-a1")).isNull();
+            }
         }
 
         @Test

@@ -176,6 +176,11 @@ class GitAuditToolContributorTest {
             public java.util.List<Long> listTasksPendingRemoteBranch(int limit) {
                 return java.util.List.of();
             }
+
+            @Override
+            public java.util.List<Long> listTasksPendingExecutorBranchCleanup(int limit) {
+                return java.util.List.of();
+            }
         };
         // `GT-6`③：状态读取通道给桩——本套件测的是「工具是否可用」，不测终态提示；
         // 传 NULL 会让「审计要知道子任务状态」这条依赖在测试里彻底消失（判据 39 的测试侧镜像）

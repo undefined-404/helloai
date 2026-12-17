@@ -103,6 +103,8 @@ public class GitBoundarySyncService {
     private final TaskDeliveryStatePort taskDeliveryStatePort;
     /** 判定外部执行者：外部提交只在远端，不能用内部 LLM 的 exec clone 作候选源。 */
     private final AgentService agentService;
+    /** FIX：发布成功后的执行者分支即时清理；任务终态另由 lifecycle + job 兜底。 */
+    private final GitExecutorBranchCleanupService gitExecutorBranchCleanupService;
 
     public GitBoundarySyncService(GitProperties gitProperties,
                                   GitWorkspaceLocator workspaceLocator,
@@ -114,7 +116,8 @@ public class GitBoundarySyncService {
                                   TaskTimelinePort taskTimelinePort,
                                   AcceptanceVerifier acceptanceVerifier) {
         this(gitProperties, workspaceLocator, remoteGateway, mergeCoordinator, branchService,
-                subTaskQueryPort, subTaskCommandPort, taskTimelinePort, acceptanceVerifier, null, null, null, null);
+                subTaskQueryPort, subTaskCommandPort, taskTimelinePort, acceptanceVerifier,
+                null, null, null, null, null);
     }
 
     public GitBoundarySyncService(GitProperties gitProperties,
@@ -131,7 +134,7 @@ public class GitBoundarySyncService {
                                   TaskDeliveryStatePort taskDeliveryStatePort) {
         this(gitProperties, workspaceLocator, remoteGateway, mergeCoordinator, branchService,
                 subTaskQueryPort, subTaskCommandPort, taskTimelinePort, acceptanceVerifier,
-                gitTaskContextPort, gitCredentialBindingService, taskDeliveryStatePort, null);
+                gitTaskContextPort, gitCredentialBindingService, taskDeliveryStatePort, null, null);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -147,7 +150,8 @@ public class GitBoundarySyncService {
                                   GitTaskContextPort gitTaskContextPort,
                                   GitCredentialBindingService gitCredentialBindingService,
                                   TaskDeliveryStatePort taskDeliveryStatePort,
-                                  AgentService agentService) {
+                                  AgentService agentService,
+                                  GitExecutorBranchCleanupService gitExecutorBranchCleanupService) {
         this.gitProperties = gitProperties;
         this.workspaceLocator = workspaceLocator;
         this.remoteGateway = remoteGateway;
@@ -161,6 +165,7 @@ public class GitBoundarySyncService {
         this.gitCredentialBindingService = gitCredentialBindingService;
         this.taskDeliveryStatePort = taskDeliveryStatePort;
         this.agentService = agentService;
+        this.gitExecutorBranchCleanupService = gitExecutorBranchCleanupService;
     }
 
     public record Result(Outcome outcome, String message, String headSha, boolean published) {
@@ -385,6 +390,30 @@ public class GitBoundarySyncService {
             log.warn("清理候选集成目录失败（不阻断驳回）: taskId={}, subTaskId={}, err={}",
                     taskId, subTaskId, e.getMessage());
         }
+    }
+
+    /**
+     * 审核驳回/核验后归档并清理尚未合入的远端执行者分支。
+     *
+     * <p>与候选 clone 清理同点调用，但属于远端引用清理，故独立成方法；失败只由清理服务
+     * 写失败时间线并保留远端分支，绝不影响驳回本身。</p>
+     */
+    public void archiveRejectedAttempt(Long subTaskId) {
+        if (subTaskId == null || !gitProperties.isEnabled()
+                || gitExecutorBranchCleanupService == null) {
+            return;
+        }
+        SubTaskSnapshot subTask = subTaskQueryPort.findById(subTaskId);
+        if (subTask == null || subTask.taskId() == null) {
+            return;
+        }
+        GitDispatchPayload payload = payloadOf(subTask);
+        if (payload == null || payload.branchName() == null
+                || !GitPublishPolicy.isExecutorBranch(payload.branchName())) {
+            return;
+        }
+        gitExecutorBranchCleanupService.archiveRejectedAttempt(
+                subTask.taskId(), subTaskId, payload.branchName(), boundProvider(subTask.taskId()));
     }
 
     /** 读取任务当前交付证据对应的候选快照。 */
@@ -925,6 +954,18 @@ public class GitBoundarySyncService {
         boolean already = actualTipAtFf != null && actualTipAtFf.equals(candidateSha)
                 && published.status() == GitRemoteGateway.PublishStatus.UP_TO_DATE;
         moveDeliveryStateQuietly(taskId, DeliveryState.READY_FOR_HUMAN, "git_published");
+        // 远端发布已成功后的“收尾”：确认执行者分支 tip 是任务分支祖先，再删除远端临时分支。
+        // 清理失败只写失败时间线并交给任务终态兜底重试，不回滚已经安全发布的候选。
+        if (gitExecutorBranchCleanupService != null) {
+            try {
+                gitExecutorBranchCleanupService.cleanupMergedAttempt(
+                        taskId, subTaskId, payload.branchName(), candidateSha, override);
+            } catch (Exception e) {
+                log.warn("发布后清理执行者分支异常（任务分支发布已成功，终态兜底会重试）: "
+                        + "taskId={}, subTaskId={}, branch={}, err={}",
+                        taskId, subTaskId, payload.branchName(), e.getMessage());
+            }
+        }
         String message = "候选 " + candidateSha + " 已 FF 到 " + taskBranch + " 并发布（"
                 + published.status() + "），远端读回 " + publishedSha;
         log.info("git 子任务边界收口完成: subTaskId={}, {}", subTaskId, message);

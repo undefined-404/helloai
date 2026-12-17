@@ -85,4 +85,12 @@ public interface GitTaskContextPort {
      * @return 任务 ID 列表（按更新时间升序，绝不返回 null）
      */
     List<Long> listTasksPendingRemoteBranch(int limit);
+
+    /**
+     * 列出「已收尾、但执行者分支清理仍待办/可重试」的任务 ID（任务终态兜底清扫的候选源）。
+     *
+     * @param limit 返回上限
+     * @return 任务 ID 列表（按更新时间升序，绝不返回 null）
+     */
+    List<Long> listTasksPendingExecutorBranchCleanup(int limit);
 }

@@ -608,6 +608,12 @@ public class SubTaskReviewServiceImpl implements SubTaskReviewService {
                 log.warn("驳回后清理候选集成目录失败（不阻断驳回）: subTaskId={}, err={}",
                         subTaskId, e.getMessage());
             }
+            try {
+                gitBoundarySyncService.archiveRejectedAttempt(subTaskId);
+            } catch (Exception e) {
+                log.warn("驳回后归档执行者分支失败（不阻断驳回，保留远端分支）: subTaskId={}, err={}",
+                        subTaskId, e.getMessage());
+            }
             recordReviewEventSafely(subTask, reviewer.id(), AgentEventType.REVIEW_REJECTED, verdict, channel);
         }
     }

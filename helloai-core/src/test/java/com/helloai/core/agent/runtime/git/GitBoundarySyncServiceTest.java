@@ -84,6 +84,7 @@ class GitBoundarySyncServiceTest {
     private GitTaskContextPort gitTaskContextPort;
     private TaskDeliveryStatePort taskDeliveryStatePort;
     private AgentService agentService;
+    private GitExecutorBranchCleanupService gitExecutorBranchCleanupService;
 
     private Map<String, Object> taskContext;
     private Map<String, Object> subTaskContext;
@@ -149,6 +150,7 @@ class GitBoundarySyncServiceTest {
         gitTaskContextPort = mock(GitTaskContextPort.class);
         taskDeliveryStatePort = mock(TaskDeliveryStatePort.class);
         agentService = mock(AgentService.class);
+        gitExecutorBranchCleanupService = mock(GitExecutorBranchCleanupService.class);
 
         taskContext = new HashMap<>();
         doAnswer(inv -> {
@@ -199,7 +201,8 @@ class GitBoundarySyncServiceTest {
                 gateway, coordinator,
                 new ExecutorBranchService(url -> java.util.Set.of()),
                 subTaskQueryPort, subTaskCommandPort, taskTimelinePort, acceptanceVerifier,
-                gitTaskContextPort, null, taskDeliveryStatePort, agentService);
+                gitTaskContextPort, null, taskDeliveryStatePort, agentService,
+                gitExecutorBranchCleanupService);
     }
 
     private void withInternalExecPayload() {
@@ -449,6 +452,8 @@ class GitBoundarySyncServiceTest {
             assertThat(synced.payload()).containsEntry("candidateSha", candidateSha)
                     .containsEntry("publishedSha", candidateSha)
                     .containsEntry("baseSha", baseSha);
+            verify(gitExecutorBranchCleanupService).cleanupMergedAttempt(
+                    TASK_ID, SUB_TASK_ID, SOURCE_BRANCH, candidateSha, null);
         }
 
         @Test
