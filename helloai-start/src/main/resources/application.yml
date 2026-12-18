@@ -110,6 +110,11 @@ springdoc:
 
 # === Agent 自注册配置 ===
 helloai:
+  flyway:
+    # 旧库历史迁移 checksum 漂移时的启动自愈开关（FlywayMigrationConfig）：校验失败自动 repair 对齐
+    # flyway_schema_history 后重试 migrate（只动 history 表，不重跑已应用迁移 SQL）。
+    # 若要求任何 checksum 变化都硬失败（严格生产），置 false。
+    auto-repair-on-validate-failure: true
   agent:
     # §42：Agent 自注册共享 token 不再硬编码入库（原 "helloai-reg-2024" 已轮换回收）。
     # §41 例外分支：必须由 HELLOAI_AGENT_REGISTRATION_TOKEN 注入，缺失即启动失败。
