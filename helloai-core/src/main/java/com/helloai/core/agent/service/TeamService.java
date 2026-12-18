@@ -5,6 +5,7 @@ import com.helloai.common.constant.AgentRole;
 import com.helloai.common.constant.TeamStatus;
 import com.helloai.core.agent.entity.Team;
 import com.helloai.core.agent.entity.TeamMember;
+import com.helloai.core.agent.port.TeamMembershipView;
 import com.helloai.core.agent.port.TeamMemberView;
 
 import java.util.List;
@@ -50,6 +51,14 @@ public interface TeamService {
 
     /** 成员列表的只读快照（顺序与 {@link #listMembers} 一致）。 */
     List<TeamMemberView> listMemberViews(Long teamId);
+
+    /**
+     * 某 Agent 的 Team 归属（只读展示用，包含全部 Team 状态）。
+     *
+     * <p>按 Team 名称、Team ID 排序；{@code agentId == null} 返回空列表。
+     * 仅回答「该 Agent 在哪些 Team 里占哪个槽位」，不推导派发优先级。</p>
+     */
+    List<TeamMembershipView> listMembershipsByAgent(Long agentId);
 
     /** 新增成员：校验 Team 非 ARCHIVED、槽位角色白名单、Agent ACTIVE、不重复；返回落库成员。 */
     TeamMember addMember(Long teamId, Long agentId, AgentRole slotRole);

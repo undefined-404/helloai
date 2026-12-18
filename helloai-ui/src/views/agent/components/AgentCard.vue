@@ -18,6 +18,13 @@
           :title="agent.name"
         >{{ agent.name }}</span>
         <span
+          v-if="onlineLabel"
+          class="online-chip"
+          :class="'online-' + String(agent.onlineStatus || '').toLowerCase()"
+        >
+          {{ onlineLabel }}
+        </span>
+        <span
           class="status-dot"
           :class="agent.status === 'ACTIVE' ? 'active' : 'disabled'"
           :title="agent.status === 'ACTIVE' ? '已注册' : '已注销'"
@@ -115,6 +122,14 @@ defineEmits<{
 
 const roleColor = computed(() => ROLE_COLOR_MAP[props.agent.role] || ROLE_COLOR_MAP.EXECUTOR)
 
+const onlineLabels: Record<string, string> = {
+  ONLINE: '在线', IDLE: '空闲', OFFLINE: '离线', SLEEPING: '睡眠'
+}
+const onlineLabel = computed(() => {
+  const status = props.agent.onlineStatus
+  return status ? (onlineLabels[status] || status) : ''
+})
+
 const roleLabels: Record<AgentRole, string> = {
   PLANNER: '规划者',
   EXECUTOR: '执行者',
@@ -189,6 +204,20 @@ function relativeTime(dateStr: string | null): string {
   border-radius: 50%;
   flex-shrink: 0;
 }
+
+.online-chip {
+  margin-left: auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--ha-muted);
+  background: var(--ha-surface);
+  border: 1px solid var(--ha-border-light);
+  white-space: nowrap;
+}
+.online-chip.online-online { color: var(--ha-success); }
+.online-chip.online-sleeping { color: var(--ha-warning); }
 .status-dot.active  { background: var(--ha-success); }
 .status-dot.disabled { background: var(--ha-muted); }
 

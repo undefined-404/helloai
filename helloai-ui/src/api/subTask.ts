@@ -5,7 +5,7 @@ import type { Task, SubTask, ChangeStatusRequest, PageResult, LongId, CreateSubT
 export const subTaskApi = {
   // taskId: 按主任务过滤（任务管理页跳转携带），LongId 传 string 防精度丢
   // 传 page 时后端返回 PageResult 真分页；不传 page 返回全量数组（SKILL.md 外部 Agent 契约）
-  list(params: { taskId?: LongId; status?: string; page: number; pageSize?: number }) {
+  list(params: { taskId?: LongId; status?: string; assignedAgent?: LongId; page: number; pageSize?: number }) {
     return request.get<unknown, PageResult<SubTask>>(paths.subTasks.list, { params })
   },
   // 按主任务拉全量子任务（不传 page 走后端全量数组契约；依赖图与序号映射用）

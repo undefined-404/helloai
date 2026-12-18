@@ -302,4 +302,51 @@ class TeamServiceImplTest {
                     .hasMessageContaining("成员不存在");
         }
     }
+
+    @Nested
+    @DisplayName("按 Agent 查询 Team 归属（详情页只读）")
+    class AgentMemberships {
+
+        @Test
+        @DisplayName("agentId 为空不查库，返回空列表")
+        void nullAgentId() {
+            assertThat(service.listMembershipsByAgent(null)).isEmpty();
+            verify(memberMapper, never()).selectList(any());
+        }
+
+        @Test
+        @DisplayName("无归属返回空列表，不查 Team 表")
+        void noMembership() {
+            when(memberMapper.selectList(any())).thenReturn(List.of());
+            assertThat(service.listMembershipsByAgent(AGENT_EXEC)).isEmpty();
+            verify(teamMapper, never()).selectBatchIds(any());
+        }
+
+        @Test
+        @DisplayName("返回全部 Team 状态，附带 teamName/slotRole；按 Team 名排序")
+        void mapsAndSorts() {
+            TeamMember m1 = member(AGENT_EXEC, AgentRole.PLANNER);
+            m1.setTeamId(2L);
+            TeamMember m2 = member(AGENT_EXEC, AgentRole.EXECUTOR);
+            m2.setTeamId(1L);
+            when(memberMapper.selectList(any())).thenReturn(List.of(m1, m2));
+            Team b = team(TeamStatus.ARCHIVED);
+            b.setId(2L);
+            b.setName("B组");
+            Team a = team(TeamStatus.ACTIVE);
+            a.setId(1L);
+            a.setName("A组");
+            when(teamMapper.selectBatchIds(any())).thenReturn(List.of(b, a));
+
+            List<com.helloai.core.agent.port.TeamMembershipView> result =
+                    service.listMembershipsByAgent(AGENT_EXEC);
+
+            assertThat(result).hasSize(2);
+            assertThat(result.get(0).teamId()).isEqualTo(1L);
+            assertThat(result.get(0).teamName()).isEqualTo("A组");
+            assertThat(result.get(0).slotRole()).isEqualTo(AgentRole.EXECUTOR);
+            assertThat(result.get(1).teamId()).isEqualTo(2L);
+            assertThat(result.get(1).teamStatus()).isEqualTo(TeamStatus.ARCHIVED);
+        }
+    }
 }

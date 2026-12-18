@@ -31,12 +31,31 @@
                 :style="roleStyle"
               >{{ roleLabel(agent.role) }}</span>
               <el-tag
+                size="small"
+                effect="plain"
+              >
+                {{ accessTypeLabel }}
+              </el-tag>
+              <el-tag
                 :type="agent.status === 'ACTIVE' ? 'success' : 'info'"
                 size="small"
               >
                 {{ agent.status === 'ACTIVE' ? '已注册' : '已注销' }}
               </el-tag>
+              <el-tag
+                v-if="agent.onlineStatus"
+                :type="onlineTagType"
+                size="small"
+              >
+                {{ onlineLabel }}
+              </el-tag>
             </div>
+            <p
+              v-if="offlineHint"
+              class="offline-hint"
+            >
+              {{ offlineHint }}
+            </p>
           </div>
         </div>
       </div>
@@ -61,6 +80,24 @@
         </div>
       </div>
 
+      <!-- 运行健康与调度容量 + 质量画像 -->
+      <div class="two-col">
+        <AgentRuntimeCard
+          :agent="agent"
+          :runtime="agent.runtime"
+        />
+        <AgentQualityCard :quality="agent.quality" />
+      </div>
+
+      <!-- 能力、模型与 Team 归属 -->
+      <AgentCapabilitiesCard :agent="agent" />
+
+      <!-- 最近执行 -->
+      <AgentRecentExecutionsCard
+        :executions="agent.recentExecutions"
+        :limit="10"
+      />
+
       <!-- 工作量 + 时间线 -->
       <div class="two-col">
         <div class="detail-card">
@@ -70,7 +107,7 @@
               size="small"
               text
               style="margin-left:auto"
-              @click="$router.push(`/sub-tasks?agent=${agent.id}`)"
+              @click="$router.push(`/sub-tasks?assignedAgent=${agent.id}`)"
             >
               查看子任务 →
             </el-button>
@@ -80,7 +117,10 @@
               <span class="wl-num">{{ agent.assignedCount || 0 }}</span><span class="wl-label">待办</span>
             </div>
             <div class="wl-item">
-              <span class="wl-num">{{ agent.inProgressCount || 0 }}</span><span class="wl-label">执行中</span>
+              <span class="wl-num">{{ agent.inProgressCount || 0 }}</span><span
+                class="wl-label"
+                title="仅统计 sub_task.status=IN_PROGRESS 的子任务，与上方在飞占用（ASSIGNED / IN_PROGRESS / REWORK）口径不同"
+              >执行中</span>
             </div>
             <div class="wl-item">
               <span class="wl-num">{{ agent.doneCount || 0 }}</span><span class="wl-label">已完成</span>
@@ -362,6 +402,7 @@
 
 <script setup lang="ts">
 import { errorMessage } from '@/utils/errors'
+import { fmtTime } from '@/utils/tableConfig'
 import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -373,6 +414,10 @@ import AgentEditDialog from './components/AgentEditDialog.vue'
 import AgentStatusDialog from './components/AgentStatusDialog.vue'
 import AgentDeleteDialog from './components/AgentDeleteDialog.vue'
 import AgentOnboardingDialog from './components/AgentOnboardingDialog.vue'
+import AgentRuntimeCard from './components/AgentRuntimeCard.vue'
+import AgentQualityCard from './components/AgentQualityCard.vue'
+import AgentCapabilitiesCard from './components/AgentCapabilitiesCard.vue'
+import AgentRecentExecutionsCard from './components/AgentRecentExecutionsCard.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -392,6 +437,46 @@ const roleStyle = computed(() => {
   if (!agent.value) return {}
   const c = ROLE_COLOR_MAP[agent.value.role]
   return c ? { background: c.bg, color: c.text, borderColor: c.border } : {}
+})
+
+const accessTypeLabel = computed(() => {
+  if (agent.value?.accessType === 'API_KEY_LLM') return '平台内 LLM'
+  if (agent.value?.accessType === 'CLI_CLIENT') return '外部 CLI 客户端'
+  return agent.value?.accessType || '未知接入类型'
+})
+
+const onlineLabels: Record<string, string> = {
+  ONLINE: '在线', IDLE: '空闲', OFFLINE: '离线', SLEEPING: '已暂停'
+}
+const onlineLabel = computed(() => {
+  const status = agent.value?.onlineStatus
+  return status ? (onlineLabels[status] || status) : ''
+})
+const onlineTagType = computed<'success' | 'warning' | 'info' | 'primary' | ''>(() => {
+  switch (agent.value?.onlineStatus) {
+  case 'ONLINE': return 'success'
+  case 'IDLE': return 'primary'
+  case 'OFFLINE': return 'info'
+  case 'SLEEPING': return 'warning'
+  default: return ''
+  }
+})
+const offlineHint = computed(() => {
+  const a = agent.value
+  if (!a) return ''
+  if (a.onlineStatus === 'OFFLINE') {
+    const parts: string[] = []
+    if (a.offlineReason) parts.push(a.offlineReason)
+    if (a.offlineAt) parts.push('离线时间 ' + fmtTime(a.offlineAt))
+    if (a.accessType === 'API_KEY_LLM') {
+      parts.push('API_KEY_LLM 由平台侧触发，不依赖运行时心跳；该在线态不阻止平台内派发')
+    }
+    return parts.join(' · ')
+  }
+  if (a.onlineStatus === 'SLEEPING') {
+    return '管理员已手动暂停，调度器会跳过该 Agent'
+  }
+  return ''
 })
 
 async function loadDetail() {
@@ -516,6 +601,14 @@ onMounted(() => loadDetail())
   display: flex;
   gap: 8px;
   align-items: center;
+  flex-wrap: wrap;
+}
+
+.offline-hint {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--ha-muted);
 }
 
 .tag-role {

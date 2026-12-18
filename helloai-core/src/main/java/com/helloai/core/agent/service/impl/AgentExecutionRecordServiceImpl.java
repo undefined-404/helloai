@@ -354,6 +354,20 @@ public class AgentExecutionRecordServiceImpl extends ServiceImpl<AgentExecutionR
         }
     }
 
+    @Override
+    public List<AgentExecutionRecord> listRecentByAgent(Long agentId, int limit) {
+        if (agentId == null || limit <= 0) {
+            return List.of();
+        }
+        int safeLimit = Math.min(limit, 50);
+        return lambdaQuery()
+                .eq(AgentExecutionRecord::getAgentId, agentId)
+                .orderByDesc(AgentExecutionRecord::getCreateTime)
+                .orderByDesc(AgentExecutionRecord::getId)
+                .last("LIMIT " + safeLimit)
+                .list();
+    }
+
     // ══════════════════════════════════════════════════════════════
     //  G-006 外部执行轨迹对齐：外部 attempt 生命周期
     // ══════════════════════════════════════════════════════════════

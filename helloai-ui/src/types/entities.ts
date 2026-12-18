@@ -392,6 +392,8 @@ export interface AgentListItem {
   description: string
   remark?: string | null
   status: AgentStatus
+  /** 计算态在线状态；与 status（管理态）分离。 */
+  onlineStatus?: 'ONLINE' | 'IDLE' | 'OFFLINE' | 'SLEEPING' | string | null
   totalScore: number
   rank: number
   // workload
@@ -414,6 +416,83 @@ export interface AgentDetail extends AgentListItem {
   penaltyCount: number
   totalRewardRecords: number
   modelType: string | null
+  // 详情补充：onlineStatus 继承自 AgentListItem（在线态与管理态分离）
+  offlineReason?: string | null
+  offlineAt?: string | null
+  teams?: AgentTeamMembership[]
+  runtime?: AgentRuntimeSummary | null
+  quality?: AgentQualitySummary | null
+  recentExecutions?: AgentRecentExecution[]
+}
+
+export interface AgentTeamMembership {
+  teamId: LongId
+  teamName: string | null
+  teamStatus: string
+  slotRole: AgentRole
+  weight?: number | null
+}
+
+export interface AgentActiveLease {
+  status: string
+  workMode: string | null
+  maxConcurrent: number | null
+  startTime: string | null
+  expireTime: string | null
+}
+
+export interface AgentRuntimeSummary {
+  consecutiveFailureCount?: number | null
+  retryCount?: number | null
+  continuationCount?: number | null
+  recoveryCount?: number | null
+  lastFailureTime?: string | null
+  lastFallbackTime?: string | null
+  fallbackEnabled?: boolean
+  failureThreshold?: number | null
+  cooldownMinutes?: number | null
+  quota?: number | null
+  inFlightCount?: number | null
+  remainingQuota?: number | null
+  unlimited?: boolean
+  quotaSource?: string
+  quotaEnforced?: boolean
+  activeLease?: AgentActiveLease | null
+  capabilities?: Record<string, unknown> | null
+  labels?: Record<string, unknown> | null
+}
+
+export interface AgentQualitySummary {
+  available: boolean
+  reviewedCount?: number | null
+  approvedCount?: number | null
+  firstReviewedCount?: number | null
+  firstPassCount?: number | null
+  firstPassRate?: number | null
+  reworkRoundSum?: number | null
+  issueDefectStats?: Record<string, number> | null
+  reviewerReviewedCount?: number | null
+  reviewerDisagreementCount?: number | null
+  qualityScore?: number | null
+  updatedAt?: string | null
+}
+
+export interface AgentRecentExecution {
+  id: LongId
+  subTaskId?: LongId | null
+  taskId?: LongId | null
+  subTaskTitle?: string | null
+  status: string
+  accessType?: string | null
+  triggerType?: string | null
+  workerNode?: string | null
+  retryCount?: number | null
+  tokenUsage?: number | null
+  createTime?: string | null
+  startTime?: string | null
+  endTime?: string | null
+  lastProgressAt?: string | null
+  errorMsg?: string | null
 }
 
 export interface AgentRelatedCounts {

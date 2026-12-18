@@ -128,6 +128,28 @@
           </span>
         </template>
       </el-alert>
+      <!-- Agent 详情页「查看子任务」携带 assignedAgent；此前只拼了未被消费的 agent 参数 -->
+      <el-alert
+        v-if="assignedAgentId"
+        type="info"
+        :closable="false"
+        class="parent-task-bar"
+      >
+        <template #title>
+          <span class="parent-task-title">
+            当前执行者：<span class="link-cell">{{ assignedAgentName || ('Agent ' + assignedAgentId) }}</span>
+          </span>
+          <span class="parent-task-actions">
+            <el-button
+              link
+              type="primary"
+              @click="clearAgentFilter"
+            >
+              清除执行者筛选
+            </el-button>
+          </span>
+        </template>
+      </el-alert>
       <!-- 依赖图视图：拓扑分层流水线（同批可并行），点击节点跳详情 -->
       <SubTaskDagView
         v-if="taskId && viewMode === 'dag'"
@@ -728,6 +750,9 @@ const dispatchVisible = ref(false)
 const taskId = computed(() => queryString(route.query, 'taskId') || '')
 // 路由 query 中的状态筛选（池菜单跳 /sub-tasks?status=DEAD_LETTER 复用本页）
 const statusQuery = computed(() => queryString(route.query, 'status') || '')
+// 路由 query 中的执行者筛选（Agent 详情页「查看子任务」跳转携带）
+const assignedAgentId = computed(() => queryString(route.query, 'assignedAgent') || '')
+const assignedAgentName = ref('')
 const parentTask = ref<Task | null>(null)
 // 列表/依赖图/执行迭代三视图（仅按主任务过滤时可切换）
 const viewMode = ref<'list' | 'dag' | 'iter'>('list')
@@ -831,9 +856,10 @@ async function loadParentTask() {
 async function load(page = 1) {
   loading.value = true
   try {
-    const params: { taskId?: string; status?: string; page: number; pageSize: number } = { page, pageSize: pageSize.value }
+const params: { taskId?: string; status?: string; assignedAgent?: string; page: number; pageSize: number } = { page, pageSize: pageSize.value }
     if (taskId.value) params.taskId = taskId.value
     if (statusFilter.value) params.status = statusFilter.value
+    if (assignedAgentId.value) params.assignedAgent = assignedAgentId.value
     // 后端真分页：传 page 返回 PageResult（list/total）
     const res = await subTaskApi.list(params)
     list.value = res.list
@@ -844,6 +870,9 @@ async function load(page = 1) {
     currentPage.value = page
     // 按主任务过滤时同步刷新全量列表（依赖列序号/依赖图状态色保持最新）
     if (taskId.value) { loadFullList(); loadIterations() }
+    if (assignedAgentId.value && list.value.length > 0 && !assignedAgentName.value) {
+      assignedAgentName.value = list.value[0].assignedAgentName || ''
+    }
   } finally { loading.value = false }
 }
 
@@ -896,6 +925,11 @@ function onSizeChange(s: number) {
 }
 
 function clearTaskFilter() { router.replace('/sub-tasks') }
+
+function clearAgentFilter() {
+  assignedAgentName.value = ''
+  router.replace('/sub-tasks')
+}
 
 // 顶部信息条主任务名称点击 → 跳转任务管理页并筛选该主任务
 function goParentTaskById(id: string) {
@@ -951,6 +985,14 @@ watch(statusQuery, (v) => {
     'AWAITING_DERIVED', 'RESTRUCTURING'
   ]
   statusFilter.value = (validStatuses as string[]).includes(v) ? (v as SubTaskStatus) : ''
+  load(1)
+})
+
+// 同页面内执行者 query 变化（切换 Agent 或从详情页再次进入）时联动刷新
+watch(assignedAgentId, () => {
+  assignedAgentName.value = ''
+  list.value = []
+  total.value = 0
   load(1)
 })
 

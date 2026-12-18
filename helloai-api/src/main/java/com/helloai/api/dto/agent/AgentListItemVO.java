@@ -1,6 +1,7 @@
 package com.helloai.api.dto.agent;
 
 import com.helloai.common.constant.AgentAccessType;
+import com.helloai.common.constant.AgentOnlineStatus;
 import com.helloai.common.constant.AgentRole;
 import com.helloai.common.constant.AgentStatus;
 import lombok.Data;
@@ -22,6 +23,8 @@ public class AgentListItemVO {
     private String apiKeyFingerprint;
     private String description;
     private AgentStatus status;
+    /** 计算态在线状态；与 status（管理态 已注册/已注销）分开展示。 */
+    private AgentOnlineStatus onlineStatus;
     private Integer totalScore;
     private Integer rank;
 

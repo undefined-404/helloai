@@ -190,6 +190,18 @@ public interface AgentExecutionRecordService extends IService<AgentExecutionReco
      */
     Integer averageRecentSuccessTokens(Long agentId, int limit);
 
+    /**
+     * 某 Agent 最近的执行记录（按创建时间倒序，id 倒序兜底）。
+     *
+     * <p>只读查询，供管理端 Agent 详情页的「最近执行」区展示。与调度写入路径无关：
+     * 不修改记录、不重新计算状态。单次最多返回 50 条，{@code limit <= 0} 或 agentId 为空返回空列表。</p>
+     *
+     * @param agentId 目标 Agent ID
+     * @param limit   返回条数上限（由调用方按展示需要传入）
+     * @return 最近执行记录；无记录返回空列表
+     */
+    List<AgentExecutionRecord> listRecentByAgent(Long agentId, int limit);
+
     // ══════════════════════════════════════════════════════════════
     //  G-006 外部执行轨迹对齐：外部路径 attempt 生命周期
     // ══════════════════════════════════════════════════════════════

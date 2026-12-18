@@ -8,6 +8,7 @@ import com.helloai.api.dto.admin.AgentUpdateRequest;
 import com.helloai.api.dto.admin.SleepBatchRequest;
 import com.helloai.api.dto.agent.*;
 import com.helloai.api.support.AgentBaseUrlResolver;
+import com.helloai.api.support.AdminAgentDetailEnrichmentAssembler;
 import com.helloai.common.base.BizException;
 import com.helloai.common.base.R;
 import com.helloai.common.constant.AgentAccessType;
@@ -51,6 +52,7 @@ public class AdminAgentController {
     private final LlmProviderCatalogService llmProviderCatalogService;
     private final AgentBaseUrlResolver agentBaseUrlResolver;
     private final AgentApiKeyCipher agentApiKeyCipher;
+    private final AdminAgentDetailEnrichmentAssembler detailEnrichmentAssembler;
 
     // ══════════════════════════════════════════════════════════════
     //  LLM Provider 目录（手动注册平台内 LLM Agent 用）
@@ -98,6 +100,7 @@ public class AdminAgentController {
             vo.setApiKeyFingerprint(fingerprintOf(a));
             vo.setDescription(a.getRemark());
             vo.setStatus(a.getStatus());
+            vo.setOnlineStatus(a.getOnlineStatus());
             vo.setTotalScore(a.getScore());
             // 能力声明列表（任务 required_skills 匹配用，前端编辑弹窗回显）
             vo.setSkills(a.getSkills());
@@ -160,6 +163,10 @@ public class AdminAgentController {
                 .getRecords().stream().filter(r -> r.getDelta() > 0).count());
         vo.setPenaltyCount((int) agentService.getScoreLogs(id, 1, 99999)
                 .getRecords().stream().filter(r -> r.getDelta() < 0).count());
+
+        // 只读展示补充：在线态、Team 归属、能力/标签、失败与额度、质量画像、最近执行。
+        // 全部复用既有服务的数据口径；不改变基础字段与调度语义。
+        detailEnrichmentAssembler.enrich(agent, vo);
 
         return R.ok(vo);
     }

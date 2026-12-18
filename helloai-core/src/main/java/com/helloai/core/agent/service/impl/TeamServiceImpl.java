@@ -15,6 +15,7 @@ import com.helloai.core.agent.entity.TeamMember;
 import com.helloai.core.agent.mapper.AgentMapper;
 import com.helloai.core.agent.mapper.TeamMapper;
 import com.helloai.core.agent.mapper.TeamMemberMapper;
+import com.helloai.core.agent.port.TeamMembershipView;
 import com.helloai.core.agent.port.TeamMemberView;
 import com.helloai.core.agent.service.TeamService;
 import com.helloai.core.agent.validator.TeamValidator;
@@ -24,6 +25,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Comparator;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * Team 服务实现（N-002，C2-S1）。
@@ -160,6 +166,42 @@ public class TeamServiceImpl extends ServiceImpl<TeamMapper, Team> implements Te
     public List<TeamMemberView> listMemberViews(Long teamId) {
         return listMembers(teamId).stream()
                 .map(m -> new TeamMemberView(m.getId(), m.getAgentId(), m.getSlotRole(), m.getWeight()))
+                .toList();
+    }
+
+    @Override
+    public List<TeamMembershipView> listMembershipsByAgent(Long agentId) {
+        if (agentId == null) {
+            return List.of();
+        }
+        List<TeamMember> members = memberMapper.selectList(new LambdaQueryWrapper<TeamMember>()
+                .eq(TeamMember::getAgentId, agentId));
+        if (members == null || members.isEmpty()) {
+            return List.of();
+        }
+        List<Long> teamIds = members.stream()
+                .map(TeamMember::getTeamId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        if (teamIds.isEmpty()) {
+            return List.of();
+        }
+        List<Team> teamRows = baseMapper.selectBatchIds(teamIds);
+        Map<Long, Team> teams = teamRows == null ? Map.of() : teamRows.stream()
+                .filter(t -> t != null && t.getId() != null)
+                .collect(Collectors.toMap(Team::getId, Function.identity(), (a, b) -> a));
+        return members.stream()
+                .filter(m -> m.getTeamId() != null && teams.containsKey(m.getTeamId()))
+                .map(m -> {
+                    Team team = teams.get(m.getTeamId());
+                    return new TeamMembershipView(team.getId(), team.getName(), team.getStatus(),
+                            m.getSlotRole(), m.getWeight());
+                })
+                .sorted(Comparator.comparing(TeamMembershipView::teamName,
+                                Comparator.nullsLast(String::compareTo))
+                        .thenComparing(TeamMembershipView::teamId,
+                                Comparator.nullsLast(Long::compareTo)))
                 .toList();
     }
 
