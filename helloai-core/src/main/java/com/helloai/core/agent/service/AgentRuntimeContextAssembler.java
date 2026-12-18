@@ -15,6 +15,8 @@ import com.helloai.core.agent.observability.SensitiveScanRecorder;
 import com.helloai.core.agent.support.AgentChatModelResolver;
 import com.helloai.core.agent.support.AttachmentMediaAssembler;
 import com.helloai.core.agent.support.ImageInputCapabilityPolicy;
+import com.helloai.core.agent.support.AgentModelWindowResolver;
+import com.helloai.core.system.port.LlmProviderModelLimits;
 import com.helloai.core.agent.event.AgentEventContextResolver;
 import com.helloai.core.agent.event.AgentEventQueryService;
 import com.helloai.core.agent.event.AgentEventRecorder;
@@ -148,6 +150,9 @@ public class AgentRuntimeContextAssembler {
     /** 执行进展写点（`MA-10` 改动 3：无进展兜底的写侧）。 */
     private final ExecutionProgressRecorder executionProgressRecorder;
 
+    /** HRD-7：按 (provider, model) 解析上下文窗口 / 输出预留（缺失回落全局配置）。 */
+    private final AgentModelWindowResolver agentModelWindowResolver;
+
     /**
      * 装配 Runtime 真身执行上下文（消费侧在 startIfNeeded 之后、执行之前调用）。
      *
@@ -208,6 +213,10 @@ public class AgentRuntimeContextAssembler {
 
         // 3) 底层模型（mock 返回 MockChatModel；真实模式显式 provider + API Key，缺失 fail-close）
         ChatModel chatModel = buildChatModel(agent);
+        // 3.1) HRD-7：本轮路由模型窗口 / 输出预留（缺失 / 查询异常降级为全局配置，不阻断装配）
+        LlmProviderModelLimits modelLimits = resolveModelLimitsSafely(agent);
+        Integer modelContextWindowTokens = modelLimits != null ? modelLimits.contextWindowTokens() : null;
+        Integer modelMaxOutputTokens = modelLimits != null ? modelLimits.maxOutputTokens() : null;
 
         // 4) 执行会话开始（step=2=上下文装配完成/LLM 前；快照承载恢复上下文，best-effort）
         agentSessionService.start(subTask.taskId(), subTaskId, agent.getId(), runTurn, 2,
@@ -274,6 +283,8 @@ public class AgentRuntimeContextAssembler {
                 .loopCheckpointListener(loopCheckpointListener)
                 .maxIterationsHint(resolveMaxIterationsHint(subTask))
                 .media(mediaResolution.media())
+                .modelContextWindowTokens(modelContextWindowTokens)
+                .modelMaxOutputTokens(modelMaxOutputTokens)
                 .build();
     }
 
@@ -428,6 +439,16 @@ public class AgentRuntimeContextAssembler {
     /** 模型构建逻辑已收进 {@link AgentChatModelResolver}（语义门 `TD-16e-3-2` 复用同一口径）。 */
     private ChatModel buildChatModel(Agent agent) {
         return agentChatModelResolver.resolve(agent);
+    }
+
+    /** HRD-7：模型限额为增强信息；查询失败只告警，按全局窗口回落，绝不阻断装配。 */
+    private LlmProviderModelLimits resolveModelLimitsSafely(Agent agent) {
+        try {
+            return agentModelWindowResolver == null ? null : agentModelWindowResolver.resolve(agent);
+        } catch (Exception e) {
+            log.warn("HRD-7: 模型窗口解析失败，回落全局配置: agentId={}, err={}", agent.getId(), e.getMessage());
+            return null;
+        }
     }
 
     // #region Prompt 装配（迁移自 SubTaskExecutionServiceImpl，行为等价）
@@ -961,6 +982,10 @@ public class AgentRuntimeContextAssembler {
         }
         if (point.getCompletedTools() != null && !point.getCompletedTools().isEmpty()) {
             sb.append("- 该轮已完成工具：").append(String.join("、", point.getCompletedTools())).append("\n");
+        }
+        // HRD-8：失败的调用单列（不再混入 completedTools；接续者可知哪些工具调用失败过）
+        if (point.getFailedTools() != null && !point.getFailedTools().isEmpty()) {
+            sb.append("- 该轮失败工具：").append(String.join("、", point.getFailedTools())).append("\n");
         }
         if (point.getLastEventType() != null) {
             sb.append("- 事件流最后事件：").append(point.getLastEventType());

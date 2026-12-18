@@ -27,7 +27,7 @@ import java.util.Objects;
 @RequiredArgsConstructor
 public class LlmProviderServiceImpl extends ServiceImpl<LlmProviderMapper, LlmProvider> implements LlmProviderService {
 
-    /** 计费类型：按量付费（API Key），当前唯一放行值。 */
+    /** 接入/计费类型：当前仅支持 API Key（按量付费）。 */
     public static final String BILLING_TYPE_API_KEY = "API_KEY";
 
     private final LlmProviderQueryService llmProviderQueryService;
@@ -63,7 +63,7 @@ public class LlmProviderServiceImpl extends ServiceImpl<LlmProviderMapper, LlmPr
         if (provider.getSortOrder() == null) {
             provider.setSortOrder(100);
         }
-        // 计费类型兼容：旧客户端不传时兜底按量付费（DB 列也有 DEFAULT 'API_KEY' 双保险）
+        // 接入/计费类型仅支持 API Key（按量付费）；旧客户端不传时落默认值。
         if (provider.getBillingType() == null || provider.getBillingType().isBlank()) {
             provider.setBillingType(BILLING_TYPE_API_KEY);
         }
@@ -104,7 +104,7 @@ public class LlmProviderServiceImpl extends ServiceImpl<LlmProviderMapper, LlmPr
         if (patch.getSortOrder() != null) existing.setSortOrder(patch.getSortOrder());
         if (patch.getExtraConfig() != null) existing.setExtraConfig(patch.getExtraConfig());
         if (patch.getBillingType() != null && !patch.getBillingType().isBlank()) {
-            existing.setBillingType(patch.getBillingType());
+            existing.setBillingType(BILLING_TYPE_API_KEY);
         }
         updateById(existing);
     }
@@ -148,16 +148,13 @@ public class LlmProviderServiceImpl extends ServiceImpl<LlmProviderMapper, LlmPr
         }
     }
 
-    /**
-     * 校验计费类型：当前仅放行 API_KEY（按量付费）；TOKEN_PLAN / CODING_PLAN
-     * 为预留枚举值，未接入前拒绝写入（blank/null 由 create 兜底默认值，此处放行）。
-     */
+    /** 校验接入/计费类型：仅支持 API_KEY（按量付费）；blank/null 由 create 兜底默认值。 */
     private void validateBillingType(String billingType) {
         if (billingType == null || billingType.isBlank()) {
             return;
         }
         if (!BILLING_TYPE_API_KEY.equals(billingType)) {
-            throw new BizException("计费类型暂仅支持按量付费（API_KEY），Token Plan / Coding Plan 敬请期待");
+            throw new BizException("接入/计费类型仅支持 API_KEY（按量付费）");
         }
     }
 
@@ -176,4 +173,3 @@ public class LlmProviderServiceImpl extends ServiceImpl<LlmProviderMapper, LlmPr
         return LlmProviderProfileProjection.toProfile(getById(id));
     }
 }
-

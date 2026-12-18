@@ -31,6 +31,6 @@ public class AdminInitializer implements CommandLineRunner {
         sysUserService.create("admin", "helloai123", "系统管理员", "SUPER_ADMIN",
                 "默认超级管理员，首次启动自动创建");
 
-        log.info("默认管理员已创建: username=admin, password=helloai123");
+        log.warn("默认管理员已创建: username=admin, 初始口令 helloai123 —— 仅限本地开发！部署到可访问环境前请立即登录修改口令（HRD-2：首次登录强制改密尚未实现）");
     }
 }

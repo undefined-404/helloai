@@ -37,7 +37,7 @@ export interface PendingWait {
  * 返回 null 表示无标记或结构不合法（缺 nextDispatchAt）——不猜、不兜底编造时间。
  */
 export function readNoCandidate(
-  context: Record<string, any> | null | undefined
+  context: Record<string, unknown> | null | undefined
 ): NoCandidateMark | null {
   const raw = context?.noCandidate
   if (!raw || typeof raw !== 'object') return null
@@ -73,7 +73,7 @@ export function noCandidateText(sec: number | null, short = false): string {
  */
 export function resolvePendingWait(
   status: string | null | undefined,
-  context: Record<string, any> | null | undefined,
+  context: Record<string, unknown> | null | undefined,
   nowMs: number,
   short = false
 ): PendingWait | null {

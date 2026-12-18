@@ -11,31 +11,16 @@ import java.time.Instant;
 import java.util.Optional;
 
 /**
- * MiniMax 余额查询（两套账户体系）。
+ * MiniMax 余额查询（仅 API Key 按量付费钱包，金额型）。
  *
- * <p><b>① 按量付费（API Key，金额型）</b>：有两条路（按优先级）：</p>
- * <ul>
- *   <li>配置了 MiniMax <b>Admin API Key</b> 时走官方 Admin API
- *       {@code GET https://api.minimax.cn/v1/admin/balance}，返回 {@code available_amount} /
- *       {@code currency}（可用总额 = 现金 + 通用代金券 + 授信透支额度 - 欠费）；</li>
- *   <li>普通按量付费密钥以 <b>{@code sk-api-}</b> 开头（MiniMax 官方 CLI 的 same 判据
- *       {@code isSecretApiKey}）→ 走 {@code GET https://api.minimaxi.com/account/query_balance}
- *       （Bearer 同一把 API Key），返回 {@code available_amount}（可用余额，已含抵用/授信扣除，
- *       可为负）/ {@code base_resp.status_code}。本轮修复：此前不看密钥前缀，一律打
- *       {@code /v1/token_plan/remains}，按量付费 Key 也被返回了套餐百分比（用户实测 98%）。</li>
- * </ul>
- * <p>金额型：写 {@code amount}/{@code currency}，不写 {@code quotaPercent}。</p>
+ * <p>路由不再看 Key 前缀，也不查套餐：配置了 MiniMax Admin API Key 时走
+ * {@code GET https://api.minimax.cn/v1/admin/balance}；否则用同一把按量付费
+ * API Key 走 {@code GET https://api.minimaxi.com/account/query_balance}，
+ * 取 {@code available_amount}/{@code currency}（可为负），不写 quotaPercent。</p>
  *
- * <p><b>② Token Plan / M Plan（订阅，额度型）</b>：非 {@code sk-api-} 密钥（订阅 Key）保留旧口径
- * {@code GET https://api.minimaxi.com/v1/token_plan/remains}，响应 {@code model_remains[]}，
- * 取 {@code model_name="general"} 项，写 {@code quotaPercent}/{@code rawUnit="Token Plan 百分比"}，
- * 不写 amount。<b>这不是按量付费钱包余额</b>——按量付费用户需要到设置页配置 Admin Key。</p>
- *
- * <p>额度两档：{@code current_interval_remaining_percent}
- * （周期内剩余）+ {@code current_weekly_remaining_percent}（周内剩余）。overview 展示
- * 取更紧张一档（两者取小），更贴合「快没了」判断。</p>
- *
- * <p>状态字段为 {@link #STATUS_UNLIMITED}（不限量）时未知剩余百分比，容错为 100%。</p>
+ * <p>此前按「Key 是否 sk-api- 开头」推断计费模式、未配 Admin Key 时落到
+ * {@code /v1/token_plan/remains}，导致普通按量付费 Key 被误报套餐百分比（98%）。
+ * 当前接入/计费只支持 API Key，因此永远不调用套餐接口。</p>
  */
 @Slf4j
 public class MiniMaxBalanceProvider extends AbstractBalanceProvider {
@@ -48,20 +33,11 @@ public class MiniMaxBalanceProvider extends AbstractBalanceProvider {
     /** 官方 Admin API「查询账户余额」端点（按量付费钱包，不含资源包 / M Plan）。 */
     static final String ADMIN_BALANCE_PATH = "/v1/admin/balance";
 
-    /** 普通按量付费密钥前缀（官方 CLI isSecretApiKey 判据）：这类 Key 走账户余额接口。 */
-    static final String PAYG_KEY_PREFIX = "sk-api-";
-
     /** 普通按量付费密钥查询账户余额的端点（官方 CLI accountBalanceEndpoint）。 */
     static final String WALLET_BALANCE_PATH = "/account/query_balance";
 
-    /** 窗口状态码：该时段不限量（真实响应实测值，CODE_STYLE §12.2 禁止裸数字比较）。 */
-    private static final int STATUS_UNLIMITED = 3;
-
-    /** 不限量窗口的剩余百分比。 */
-    private static final BigDecimal FULL_PERCENT = new BigDecimal("100");
-
     private final ObjectMapper objectMapper = new ObjectMapper();
-    /** MiniMax Admin API Key（与推理用 API Key 分开存储；未配置时走旧 Token Plan 百分比）。 */
+    /** MiniMax Admin API Key（与推理用 API Key 分开存储；仅按量付费钱包需要）。 */
     private final MiniMaxAdminKeyStore adminKeyStore;
 
     public MiniMaxBalanceProvider(BalanceCredentialResolverRegistry resolverRegistry,
@@ -83,22 +59,16 @@ public class MiniMaxBalanceProvider extends AbstractBalanceProvider {
 
     @Override
     public BalanceSnapshot fetch(BalanceQueryContext ctx) {
-        // ① 配置了 Admin Key ⇒ 按量付费余额（金额型）
+        // 仅 API Key（按量付费）：配了 Admin Key ⇒ Admin API 钱包余额；未配 ⇒ 同一把按量付费 Key 查账户余额。
         Optional<String> adminKey = adminKeyStore == null ? Optional.empty() : adminKeyStore.resolve();
         if (adminKey.isPresent()) {
             return fetchAccountBalance(ctx, adminKey.get());
         }
-        // ② 未配置 Admin Key ⇒ 沿用 Token Plan / M Plan 百分比（仅订阅套餐有意义）
         Optional<String> keyOpt = credentialResolverRegistry.resolve(key());
         if (keyOpt.isEmpty()) {
             return failed(ctx, missingKeyReason());
         }
-        String apiKey = keyOpt.get();
-        // 按量付费密钥（sk-api-）→ 账户余额（金额型）；订阅密钥才走 Token Plan 百分比。
-        if (apiKey.startsWith(PAYG_KEY_PREFIX)) {
-            return fetchWalletBalance(ctx, apiKey);
-        }
-        return fetchTokenPlan(ctx, apiKey);
+        return fetchWalletBalance(ctx, keyOpt.get());
     }
 
     /**
@@ -141,44 +111,11 @@ public class MiniMaxBalanceProvider extends AbstractBalanceProvider {
         }
     }
 
-    /** Token Plan / M Plan（订阅密钥）：窗口剩余百分比。 */
-    private BalanceSnapshot fetchTokenPlan(BalanceQueryContext ctx, String apiKey) {
-        Optional<String> body = doGet(ctx, BASE_URL + "/v1/token_plan/remains", apiKey);
-        if (body.isEmpty()) {
-            return failed(ctx, "请求失败或非2xx响应");
-        }
-        try {
-            JsonNode root = objectMapper.readTree(body.get());
-            JsonNode remains = root.path("model_remains");
-            JsonNode general = findGeneral(remains);
-            if (general == null) {
-                log.warn("minimax quota: no model_remains.general in body={}", body.get());
-                return failed(ctx, "响应缺少model_remains.general");
-            }
-            BigDecimal interval = windowPercent(general,
-                    "current_interval_status", "current_interval_remaining_percent");
-            BigDecimal weekly = windowPercent(general,
-                    "current_weekly_status", "current_weekly_remaining_percent");
-            BigDecimal tighter = min(interval, weekly);
-            if (tighter == null) {
-                log.warn("minimax quota: no remaining percent in body={}", body.get());
-                return failed(ctx, "响应缺少剩余百分比");
-            }
-            return BalanceSnapshot.live(
-                    key(), null, null, tighter, "Token Plan 百分比", Instant.now())
-                    .withRaw(rawPayload(objectMapper, root));
-        } catch (Exception e) {
-            log.warn("minimax quota parse failed: {}", e.getMessage());
-            return failed(ctx, "响应解析失败");
-        }
-    }
-
     /**
      * 按量付费余额（Admin API）：GET {@code /v1/admin/balance}，Bearer Admin Key。
      * 响应顶层 {@code available_amount}（字符串，可能为负 = 欠费）、{@code currency}。
      *
-     * <p>Admin Key 已配置时不回退 Token Plan 百分比：失败就返回 failed，不拿「套餐百分比」
-     * 冒充「钱包余额」。</p>
+     * <p>失败就返回 failed，不以套餐百分比冒充钱包余额。</p>
      */
     private BalanceSnapshot fetchAccountBalance(BalanceQueryContext ctx, String adminKey) {
         Optional<String> body = doGet(ctx, ADMIN_BASE_URL + ADMIN_BALANCE_PATH, adminKey);
@@ -205,48 +142,4 @@ public class MiniMaxBalanceProvider extends AbstractBalanceProvider {
         }
     }
 
-    /**
-     * 单档剩余百分比：状态字段为 {@link #STATUS_UNLIMITED} 表示该档不限量 → 100%；
-     * 否则读 percent 字段。真实状态字段为 {@code current_interval_status} /
-     * {@code current_weekly_status}（真机核对，非顶层 {@code status}）。
-     */
-    private BigDecimal windowPercent(JsonNode general, String statusField, String percentField) {
-        if (general.path(statusField).asInt(0) == STATUS_UNLIMITED) {
-            return FULL_PERCENT;
-        }
-        return parsePercent(general.path(percentField));
-    }
-
-    private JsonNode findGeneral(JsonNode remains) {
-        if (!remains.isArray()) {
-            return null;
-        }
-        for (JsonNode node : remains) {
-            if ("general".equals(node.path("model_name").asText())) {
-                return node;
-            }
-        }
-        return null;
-    }
-
-    private BigDecimal parsePercent(JsonNode node) {
-        if (node == null || node.isMissingNode() || node.isNull()) {
-            return null;
-        }
-        try {
-            return new BigDecimal(node.asText());
-        } catch (NumberFormatException e) {
-            return null;
-        }
-    }
-
-    private BigDecimal min(BigDecimal a, BigDecimal b) {
-        if (a == null) {
-            return b;
-        }
-        if (b == null) {
-            return a;
-        }
-        return a.compareTo(b) <= 0 ? a : b;
-    }
 }

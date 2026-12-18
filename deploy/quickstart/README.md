@@ -396,6 +396,14 @@ curl -fsSL https://gitee.com/undefined_404/helloai/raw/master/deploy/install.sh 
 - 大版本升级前建议先备份：`docker compose -f docker-compose.yml exec postgres pg_dump -U postgres helloai > backup.sql`
   （后端镜像内自带 `pg_dump` 16，与运行时主版本一致）。
 
+> **Flyway 校验和漂移（checksum mismatch）**：应用启动时 `validate-on-migrate=true` 会校验
+> 已执行迁移脚本的 checksum。**不要修改已 apply 的迁移文件**（V1… 历史脚本、包括 V167/V168）。
+> 若因升级包更换/校验值不一致导致启动报 `Migration checksum mismatch`，先把 `flyway_schema_history`
+> 备份（如 `CREATE TABLE flyway_schema_history_backup AS SELECT * FROM flyway_schema_history;`），
+> 再用 Flyway `repair()` 对齐 `checksum` 列，然后重启应用并确认 `validate` 通过。
+> 本仓库 2026-12-18 实测：本地库 `167→1319452507`、`168→-1034443730` 经 repair 后 validate 通过；
+> 其它本地库无这两条记录，不影响。新增增量迁移（如 V173）直接随应用启动自动 apply 即可。
+
 ---
 
 ## 8. 常见问题
@@ -411,6 +419,8 @@ curl -fsSL https://gitee.com/undefined_404/helloai/raw/master/deploy/install.sh 
 | 沙箱创建超时 | 宿主缺 `node:20-bookworm-slim`、`python:3.12`、`maven:3.9-eclipse-temurin-17` 或本地执行镜像（沙箱经 docker.sock 只用宿主已有镜像）。`--with-sandbox` 会**提前校验/构建**这些镜像并直接报错，不会再拖到 35 秒后才裸超时 |
 | `sandbox images are missing` | 沙箱镜像没就位。联网：去掉 `--no-pull` 让它拉；内网：先 `docker load` 离线沙箱包，或用 `SANDBOX_IMAGE_MIRROR=<镜像站>/library/` 走镜像 |
 | 忘记管理员密码 | `docker compose -f docker-compose.yml exec postgres psql -U postgres -d helloai` 后按需重置 `sys_user` |
+| 启动报 Flyway `checksum mismatch` | 已 apply 的迁移脚本被改过。先备份 `flyway_schema_history`，用 Flyway `repair()` 对齐 checksum 后重启（不要改历史迁移文件）；见 §7 说明 |
+| 登录后收到 403「首次登录必须修改密码」 | HRD-2：默认管理员（仍是 `admin/admin123`）或刚被管理员重置密码的账号，首次登录只允许改密/登出/me；在登录页弹出的强制改密页改密后用新密码重登即可 |
 
 ---
 

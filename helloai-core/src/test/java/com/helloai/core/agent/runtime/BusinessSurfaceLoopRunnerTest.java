@@ -241,6 +241,16 @@ class BusinessSurfaceLoopRunnerTest {
     }
 
     @Test
+    @DisplayName("★ HRD-6 MAX_TOKENS 终态 ⇒ 返回 null 回退单次（不当成功，区别于 MAX_ITERATIONS）")
+    void shouldFallbackOnMaxTokensResult() {
+        stubLoopDependencies();
+        when(agentLoop.run(any())).thenReturn(AgentLoopResult.maxTokens("半截 JSON", null, 3, 2, 500));
+
+        assertThat(runner.runInLoop(apiKeyAgent(), taskWithScene("task_final_report", TASK_ID, null)))
+                .isNull();
+    }
+
+    @Test
     @DisplayName("循环抛异常 ⇒ 返回 null（不使业务面比改造前更差）")
     void shouldFallbackOnException() {
         stubLoopDependencies();

@@ -81,6 +81,7 @@
 </template>
 
 <script setup lang="ts">
+import { errorMessage } from '@/utils/errors'
 import { ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { agentApi } from '@/api/agent'
@@ -105,8 +106,8 @@ async function fetchData() {
   loading.value = true
   try {
     data.value = await agentApi.getOnboardingContent(String(props.agentId))
-  } catch (e: any) {
-    const msg = e?.response?.data?.msg || e?.message || '获取接入内容失败'
+  } catch (e: unknown) {
+    const msg = errorMessage(e, '获取接入内容失败')
     ElMessage.error(msg)
     data.value = null
   } finally {
@@ -157,8 +158,8 @@ async function downloadSkillZip() {
     document.body.removeChild(a)
     URL.revokeObjectURL(url)
     ElMessage.success('已下载技能包(.zip)，请整体解压到 IDE 的 skills 目录')
-  } catch (e: any) {
-    const msg = e?.response?.data?.msg || e?.message || '下载技能包失败'
+  } catch (e: unknown) {
+    const msg = errorMessage(e, '下载技能包失败')
     ElMessage.error(msg)
   } finally {
     skillZipLoading.value = false

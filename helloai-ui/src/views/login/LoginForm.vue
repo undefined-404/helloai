@@ -105,6 +105,7 @@
 </template>
 
 <script setup lang="ts">
+import { errorMessage } from '@/utils/errors'
 import { reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Lock, User, View } from '@element-plus/icons-vue'
@@ -115,6 +116,7 @@ import { msg } from '@/utils/messages'
 const emit = defineEmits<{
   'back': []
   'success': []
+  'must-change-password': []
   'focus': [target: 'email' | 'password']
   'blur': []
   'input': []
@@ -156,11 +158,13 @@ async function handleLogin() {
 
     // 单一来源：store.setAdmin 会同步更新 sessionStorage 与 store 状态
     const auth = useAuthStore()
-    auth.setAdmin(res.token, res.displayName || username || 'Admin', res.permissions, res.roles)
+    auth.setAdmin(res.token, res.displayName || username || 'Admin', res.permissions, res.roles,
+      !!res.mustChangePassword)
     ElMessage.success(msg.login.success)
-    emit('success')
-  } catch (e: any) {
-    errorMsg.value = e?.message || msg.login.failed
+    if (res.mustChangePassword) emit('must-change-password')
+    else emit('success')
+  } catch (e: unknown) {
+    errorMsg.value = errorMessage(e, msg.login.failed)
   } finally {
     loading.value = false
   }

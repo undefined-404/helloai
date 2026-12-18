@@ -20,4 +20,7 @@ public class SysUser extends BaseEntity {
     private String lastLoginIp;
     private String email;
     private String phone;
+
+    /** HRD-2：首次登录强制改密标记：1=必须先修改密码；0/null=正常（V173）。 */
+    private Integer mustChangePassword;
 }

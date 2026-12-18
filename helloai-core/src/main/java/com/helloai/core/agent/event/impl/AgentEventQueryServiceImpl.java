@@ -103,6 +103,7 @@ public class AgentEventQueryServiceImpl implements AgentEventQueryService {
 
         String agentStarted = AgentEventType.AGENT_STARTED.code();
         String agentCompleted = AgentEventType.AGENT_COMPLETED.code();
+        String agentResultSubmitted = AgentEventType.AGENT_RESULT_SUBMITTED.code();
         String toolStarted = AgentEventType.TOOL_CALL_STARTED.code();
         String toolCompleted = AgentEventType.TOOL_CALL_COMPLETED.code();
 
@@ -114,7 +115,7 @@ public class AgentEventQueryServiceImpl implements AgentEventQueryService {
             String type = item.getEventType();
             if (agentStarted.equals(type)) {
                 openTurn = item.getTurn();
-            } else if (agentCompleted.equals(type)) {
+            } else if (agentCompleted.equals(type) || agentResultSubmitted.equals(type)) {
                 openTurn = null;
                 terminalEventSeen = true;
             } else if (AgentEventType.RUN_COMPLETED.code().equals(type)) {
@@ -124,9 +125,13 @@ public class AgentEventQueryServiceImpl implements AgentEventQueryService {
 
         String danglingTool = null;
         List<String> completedTools = List.of();
+        List<String> failedTools = List.of();
+        Map<String, String> toolErrors = Map.of();
         if (openTurn != null) {
             // 只统计未闭合轮次内的工具事实（更早轮次的已完成工具不属于本次恢复范围）
-            LinkedHashMap<String, Boolean> toolsInOrder = new LinkedHashMap<>();
+            // HRD-8：按 callId 配对（不是按工具名）；保留 success / errorMessage 语义。
+            // 同一工具多次调用（一次成功一次失败、或后一次仍悬挂）不再互相覆盖。
+            Map<String, ToolCallFact> byCallId = new LinkedHashMap<>();
             for (AgentEventTraceItem item : trace) {
                 if (!Objects.equals(item.getTurn(), openTurn)) {
                     continue;
@@ -139,19 +144,50 @@ public class AgentEventQueryServiceImpl implements AgentEventQueryService {
                 if (tool == null) {
                     continue;
                 }
+                String callId = payloadString(item, "callId");
+                String key = (callId != null && !callId.isBlank()) ? callId : null;
                 if (toolStarted.equals(type)) {
-                    toolsInOrder.putIfAbsent(tool, Boolean.FALSE);
+                    if (key == null) {
+                        // 历史事件没有 callId：用事件自身主键作独立键，避免同名跨调用误配
+                        key = "event:" + item.getId();
+                    }
+                    byCallId.putIfAbsent(key, new ToolCallFact(tool, key, false, false, null));
                 } else {
-                    toolsInOrder.put(tool, Boolean.TRUE);
+                    ToolCallFact prev = key != null ? byCallId.get(key) : null;
+                    if (key == null) {
+                        // 历史事件缺 callId：按工具名取最早的未完成 START（FIFO）配对；
+                        // 找不到则视为独立的完成事实（仍可为成功/失败，不要求必须见到 START）。
+                        String pendingKey = byCallId.entrySet().stream()
+                                .filter(e -> !e.getValue().completed() && e.getValue().tool().equals(tool))
+                                .map(Map.Entry::getKey).findFirst().orElse(null);
+                        key = pendingKey != null ? pendingKey : "event:" + item.getId();
+                        prev = byCallId.get(key);
+                    }
+                    String name = prev != null ? prev.tool() : tool;
+                    boolean success = !payloadBooleanFalse(item, "success");
+                    String error = payloadString(item, "errorMessage");
+                    byCallId.put(key, new ToolCallFact(name, key, true, success, error));
                 }
             }
-            completedTools = toolsInOrder.entrySet().stream()
-                    .filter(e -> Boolean.TRUE.equals(e.getValue()))
-                    .map(Map.Entry::getKey)
-                    .toList();
-            danglingTool = toolsInOrder.entrySet().stream()
-                    .filter(e -> !Boolean.TRUE.equals(e.getValue()))
-                    .map(Map.Entry::getKey)
+            // 只有「成功完成」的工具进 completedTools（接续者无需重复副作用）；
+            // 「已完成但失败」进 failedTools（可能值得重试）；「有 started 无任何 completed」才是悬挂。
+            java.util.LinkedHashSet<String> succeededNames = new java.util.LinkedHashSet<>();
+            java.util.LinkedHashSet<String> failedToolNames = new java.util.LinkedHashSet<>();
+            Map<String, String> finalErrors = new LinkedHashMap<>();
+            for (ToolCallFact fact : byCallId.values()) {
+                if (fact.completed() && fact.success()) {
+                    succeededNames.add(fact.tool());
+                } else if (fact.completed()) {
+                    failedToolNames.add(fact.tool());
+                    finalErrors.put(fact.callId(), fact.errorMessage() != null ? fact.errorMessage() : "");
+                }
+            }
+            completedTools = List.copyOf(succeededNames);
+            failedTools = List.copyOf(failedToolNames);
+            toolErrors = finalErrors;
+            danglingTool = byCallId.values().stream()
+                    .filter(f -> !f.completed())
+                    .map(ToolCallFact::tool)
                     .findFirst()
                     .orElse(null);
         }
@@ -162,6 +198,8 @@ public class AgentEventQueryServiceImpl implements AgentEventQueryService {
                 .unfinishedTurn(openTurn)
                 .danglingTool(danglingTool)
                 .completedTools(completedTools)
+                .failedTools(failedTools)
+                .toolErrors(toolErrors)
                 .lastEventType(last.getEventType())
                 .lastEventSequence(last.getId())
                 .lastEventAt(last.getCreateTime())
@@ -177,6 +215,27 @@ public class AgentEventQueryServiceImpl implements AgentEventQueryService {
         }
         Object tool = payload.get("tool");
         return tool instanceof String toolStr && !toolStr.isBlank() ? toolStr : null;
+    }
+
+    /** 取 payload 的字符串字段（缺失 / 非字符串返回 null）。 */
+    private static String payloadString(AgentEventTraceItem item, String key) {
+        Map<String, Object> payload = item.getPayload();
+        if (payload == null) {
+            return null;
+        }
+        Object value = payload.get(key);
+        return value instanceof String str && !str.isBlank() ? str : null;
+    }
+
+    /** payload 中显式 success=false 才算失败；缺省（旧事件无 success 字段）视为成功（兼容旧口径）。 */
+    private static boolean payloadBooleanFalse(AgentEventTraceItem item, String key) {
+        Map<String, Object> payload = item.getPayload();
+        return payload != null && Boolean.FALSE.equals(payload.get(key));
+    }
+
+    /** 单次工具调用的配对事实（callId 维）。 */
+    private record ToolCallFact(String tool, String callId, boolean completed, boolean success,
+                                String errorMessage) {
     }
 
     /**

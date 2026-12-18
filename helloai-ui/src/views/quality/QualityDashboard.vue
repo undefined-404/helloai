@@ -186,9 +186,10 @@
 </template>
 
 <script setup lang="ts">
+import { errorDetail } from '@/utils/errors'
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import * as echarts from 'echarts'
-import type { ECharts } from 'echarts'
+import type { ECharts, EChartsOption } from 'echarts'
 import { qualityApi } from '@/api/quality'
 import type { AgentQualityRank, QualityDashboardResponse } from '@/types/quality'
 import { useThemeStore } from '@/stores/theme'
@@ -277,7 +278,7 @@ function cssVar(name: string): string {
  * option 用 any（与 Dashboard.vue 先例一致）：本依赖 echarts 类型声明对
  * bar.borderRadius 等运行时合法属性校验过严（vue-tsc 0 错为硬门槛）。
  */
-function initChart(el: HTMLDivElement | undefined, prev: ECharts | null, option: any): ECharts | null {
+function initChart(el: HTMLDivElement | undefined, prev: ECharts | null, option: EChartsOption): ECharts | null {
   if (!el) return prev
   if (prev) {
     prev.dispose()
@@ -363,8 +364,8 @@ function initRankChart() {
         name: '一次通过率',
         type: 'bar',
         barWidth: 14,
-        borderRadius: [0, 4, 4, 0],
         itemStyle: {
+          borderRadius: [0, 4, 4, 0],
           color: new echarts.graphic.LinearGradient(0, 0, 1, 0, [
             { offset: 0, color: cssVar('--ha-primary-light') },
             { offset: 1, color: cssVar('--ha-primary') }
@@ -402,8 +403,8 @@ function initDefectChart(d: QualityDashboardResponse) {
         name: '出现次数',
         type: 'bar',
         barWidth: 14,
-        borderRadius: [0, 4, 4, 0],
         itemStyle: {
+          borderRadius: [0, 4, 4, 0],
           color: new echarts.graphic.LinearGradient(0, 0, 1, 0, [
             { offset: 0, color: 'rgba(239, 68, 68, 0.35)' },
             { offset: 1, color: cssVar('--ha-danger') }
@@ -437,8 +438,8 @@ function initReworkChart(d: QualityDashboardResponse) {
         name: '审查记录数',
         type: 'bar',
         barWidth: 18,
-        borderRadius: [4, 4, 0, 0],
         itemStyle: {
+          borderRadius: [4, 4, 0, 0],
           color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
             { offset: 0, color: cssVar('--ha-success') },
             { offset: 1, color: cssVar('--ha-success-light') }
@@ -475,8 +476,8 @@ function initReviewerChart(d: QualityDashboardResponse) {
         name: '通过率',
         type: 'bar',
         barWidth: 14,
-        borderRadius: [0, 4, 4, 0],
         itemStyle: {
+          borderRadius: [0, 4, 4, 0],
           color: new echarts.graphic.LinearGradient(0, 0, 1, 0, [
             { offset: 0, color: 'rgba(59, 130, 246, 0.35)' },
             { offset: 1, color: cssVar('--ha-primary') }
@@ -502,9 +503,9 @@ async function loadDashboard() {
       initReworkChart(d)
       initReviewerChart(d)
     }
-  } catch (e: any) {
+  } catch (e: unknown) {
     errorMsg.value = '加载质量看板失败，请稍后重试'
-    console.warn('[quality-dashboard] load failed:', e?.message || e)
+    console.warn('[quality-dashboard] load failed:', errorDetail(e))
   } finally {
     loading.value = false
   }
@@ -515,9 +516,9 @@ async function loadRankings() {
     ranks.value = (await qualityApi.agentRankings(10)) || []
     await nextTick()
     initRankChart()
-  } catch (e: any) {
+  } catch (e: unknown) {
     // 排行拉取失败不阻断主看板，仅静默
-    console.warn('[quality-dashboard] rankings load failed:', e?.message || e)
+    console.warn('[quality-dashboard] rankings load failed:', errorDetail(e))
   }
 }
 

@@ -51,7 +51,10 @@ import java.util.stream.Collectors;
 public class BalanceQueryService {
 
     /** Redis key 前缀按 CODE_STYLE §20.1：helloai:{domain}:{resource}:{id}。 */
-    private static final String CACHE_KEY_PREFIX = "helloai:quota:balance:";
+    /** v2：仅 API Key（按量付费）口径，升级前缀避免命中旧版 MiniMax 套餐百分比缓存。 */
+    private static final String CACHE_KEY_PREFIX = "helloai:quota:balance:v2:";
+
+    /** 接入/计费类型：当前仅支持 API Key（按量付费钱包）。 */
 
     /** 并行抓取线程数下限；provider 多于 4 家时按注册表规模扩展，避免排队拖长 overview。 */
     private static final int MIN_FETCH_POOL_SIZE = 4;
@@ -112,14 +115,14 @@ public class BalanceQueryService {
     public List<BalanceSnapshot> overview() {
         List<BalanceProvider> supported = new ArrayList<>();
         for (BalanceProvider provider : providerRegistry.all()) {
-            BalanceQueryContext ctx = ctx(provider);
+            BalanceQueryContext ctx = ctx(provider.key());
             if (provider.supports(ctx)) {
                 supported.add(provider);
             }
         }
         // supports=false（无凭据/无接口）者跳过，不产生失败行 —— 与「通义不出现」同源语义
         List<CompletableFuture<BalanceSnapshot>> futures = supported.stream()
-                .map(p -> CompletableFuture.supplyAsync(() -> queryOne(p, ctx(p)), executor))
+                .map(p -> CompletableFuture.supplyAsync(() -> queryOne(p, ctx(p.key())), executor))
                 .toList();
         CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
         List<BalanceSnapshot> result = new ArrayList<>(futures.stream()
@@ -169,8 +172,10 @@ public class BalanceQueryService {
         }
     }
 
-    private BalanceQueryContext ctx(BalanceProvider provider) {
-        return new BalanceQueryContext(provider.key(), (int) properties.getFetchTimeoutMs());
+    /** 仅 API Key（按量付费）上下文；所有余额查询统一走钱包/金额口径。 */
+    private BalanceQueryContext ctx(String providerKey) {
+        return new BalanceQueryContext(providerKey, (int) properties.getFetchTimeoutMs(),
+                BalanceQueryContext.BILLING_TYPE_API_KEY);
     }
 
     /** 手动刷新单家（Q-7 端点用）：跳过缓存直接实时抓。 */
@@ -182,7 +187,7 @@ public class BalanceQueryService {
             }
             return BalanceSnapshot.failed(providerKey, "未知供应商", Instant.now());
         }
-        BalanceQueryContext ctx = new BalanceQueryContext(providerKey, (int) properties.getFetchTimeoutMs());
+        BalanceQueryContext ctx = ctx(providerKey);
         if (!provider.supports(ctx)) {
             return BalanceSnapshot.failed(providerKey, "未配置API Key", Instant.now());
         }
@@ -190,7 +195,7 @@ public class BalanceQueryService {
         if (snapshot == null) {
             snapshot = BalanceSnapshot.failed(providerKey, "熔断或超时", Instant.now());
         }
-        refreshCache(snapshot);
+        refreshCache(ctx, snapshot);
         return snapshot;
     }
 
@@ -204,7 +209,7 @@ public class BalanceQueryService {
     public List<BalanceSnapshot> cachedOverview() {
         List<BalanceSnapshot> result = new ArrayList<>();
         for (BalanceProvider provider : providerRegistry.all()) {
-            if (!provider.supports(ctx(provider))) {
+            if (!provider.supports(ctx(provider.key()))) {
                 continue;
             }
             BalanceSnapshot latest = latestSnapshot(provider.key());
@@ -222,7 +227,7 @@ public class BalanceQueryService {
      */
     public boolean allProvidersCollectedSince(Instant threshold) {
         for (BalanceProvider provider : providerRegistry.all()) {
-            if (!provider.supports(ctx(provider))) {
+            if (!provider.supports(ctx(provider.key()))) {
                 continue;
             }
             LlmBalanceSnapshot latest = selectLatest(provider.key());
@@ -278,6 +283,8 @@ public class BalanceQueryService {
             if (providerKey != null) {
                 wrapper.eq(LlmBalanceSnapshot::getProviderKey, providerKey);
             }
+            // 仅 API_KEY 口径：旧套餐（LEGACY / 历史 TOKEN_PLAN 等）快照不参与最近值读取。
+            wrapper.eq(LlmBalanceSnapshot::getBillingType, BalanceQueryContext.BILLING_TYPE_API_KEY);
             return snapshotMapper.selectOne(wrapper);
         } catch (Exception e) {
             log.warn("quota latest snapshot {} read failed: {}",
@@ -289,7 +296,7 @@ public class BalanceQueryService {
     private BalanceSnapshot queryOne(BalanceProvider provider, BalanceQueryContext ctx) {
         String key = provider.key();
         // 1) 查缓存
-        BalanceSnapshot cached = readCache(key);
+        BalanceSnapshot cached = readCache(ctx);
         if (cached != null) {
             return cached;
         }
@@ -300,7 +307,7 @@ public class BalanceQueryService {
             return BalanceSnapshot.failed(key, "熔断或超时", Instant.now());
         }
         // 3) 回填缓存（成功 60s / 失败态 30s）
-        refreshCache(snapshot);
+        refreshCache(ctx, snapshot);
         return snapshot;
     }
 
@@ -313,7 +320,7 @@ public class BalanceQueryService {
             return circuitBreakerRegistry.circuitBreaker("quotaFetch")
                     .executeSupplier(() -> {
                         BalanceSnapshot snapshot = provider.fetch(ctx);
-                        persist(snapshot);
+                        persist(ctx, snapshot);
                         return snapshot;
                     });
         } catch (Exception e) {
@@ -322,10 +329,11 @@ public class BalanceQueryService {
         }
     }
 
-    private void persist(BalanceSnapshot snapshot) {
+    private void persist(BalanceQueryContext ctx, BalanceSnapshot snapshot) {
         try {
             LlmBalanceSnapshot entity = new LlmBalanceSnapshot();
             entity.setProviderKey(snapshot.providerKey());
+            entity.setBillingType(BalanceQueryContext.BILLING_TYPE_API_KEY);
             entity.setAmount(snapshot.amount());
             entity.setCurrency(snapshot.currency());
             entity.setQuotaPercent(snapshot.quotaPercent());
@@ -338,22 +346,22 @@ public class BalanceQueryService {
         }
     }
 
-    private void refreshCache(BalanceSnapshot snapshot) {
+    private void refreshCache(BalanceQueryContext ctx, BalanceSnapshot snapshot) {
         try {
             String json = objectMapper.writeValueAsString(new CachePayload(
                     snapshot.available(), snapshot.amount(), snapshot.currency(),
                     snapshot.rawUnit(), snapshot.quotaPercent(), snapshot.fetchedAt().toString(),
                     snapshot.error()));
             long ttl = snapshot.available() ? properties.getCacheTtlSeconds() : properties.getFailureCacheTtlSeconds();
-            bucket(snapshot.providerKey()).set(json, ttl, TimeUnit.SECONDS);
+            bucket(ctx.providerKey(), ctx.billingType()).set(json, ttl, TimeUnit.SECONDS);
         } catch (Exception e) {
             log.warn("quota cache write {} failed: {}", snapshot.providerKey(), e.getMessage());
         }
     }
 
-    private BalanceSnapshot readCache(String providerKey) {
+    private BalanceSnapshot readCache(BalanceQueryContext ctx) {
         try {
-            RBucket<String> bucket = bucket(providerKey);
+            RBucket<String> bucket = bucket(ctx.providerKey(), ctx.billingType());
             String json = bucket.get();
             if (json == null) {
                 return null;
@@ -364,20 +372,20 @@ public class BalanceQueryService {
             }
             // 缓存态：fetchedAt 用缓存写入时刻（=原始抓取时刻），source=CACHED
             return new BalanceSnapshot(
-                    providerKey, payload.available(),
+                    ctx.providerKey(), payload.available(),
                     payload.amount(), payload.currency(), payload.rawUnit(),
                     payload.quotaPercent(),
                     payload.fetchedAt() == null ? Instant.now() : Instant.parse(payload.fetchedAt()),
                     payload.error(), BalanceSnapshot.Source.CACHED);
         } catch (Exception e) {
             // 缓存损坏/Redis 故障 → null，走实时抓，不阻断
-            log.warn("quota cache read {} failed: {}", providerKey, e.getMessage());
+            log.warn("quota cache read {} failed: {}", ctx.providerKey(), e.getMessage());
             return null;
         }
     }
 
-    private RBucket<String> bucket(String providerKey) {
-        return redissonClient.getBucket(CACHE_KEY_PREFIX + providerKey);
+    private RBucket<String> bucket(String providerKey, String billingType) {
+        return redissonClient.getBucket(CACHE_KEY_PREFIX + providerKey + ":" + billingType);
     }
 
     /** 缓存序列化载体（独立于 {@link BalanceSnapshot}，避免 Source 枚举耦合缓存格式）。 */

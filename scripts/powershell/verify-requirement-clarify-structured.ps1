@@ -1,4 +1,4 @@
-﻿# ============================================================
+# ============================================================
 # helloai 结构化选项式需求澄清验证脚本（V33）
 # 用途：真实链路验证 requirement_message.payload 双模协议：
 #       ① 创建澄清会话（模糊需求 + 钉定 PLANNER），断言 assistant 消息落库
@@ -243,7 +243,7 @@ try {
 Write-Host "STEP8: cleanup"
 if ($finalized) {
     # FINALIZED 会话承载任务追溯（禁止 abandon / 删除），测试任务与草案需人工清理
-    Write-Host ("SKIP abandon: conversation FINALIZED with test task taskId=" + $createdTaskId + "（可用 cleanup-test-data.sql 清理残留）")
+    Write-Host ("SKIP abandon: conversation FINALIZED with test task taskId=" + $createdTaskId + "（可用 scripts/danger/cleanup-test-data.sql 清理残留）")
 } else {
     $abandonResp = Invoke-Json -Method "Post" -Url ($BaseUrl + "/api/requirement-conversations/abandonById/" + $convId) -Body @{} -Headers $adminHeaders
     Assert-True ($abandonResp.code -eq 200) ("abandon code=" + $abandonResp.code + " msg=" + $abandonResp.msg)

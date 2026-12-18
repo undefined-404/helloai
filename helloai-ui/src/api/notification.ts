@@ -38,7 +38,7 @@ export interface NotificationFeatures {
 export const notificationApi = {
   /** 平台开关态：前端铃铛 / 公告条闸门用。 */
   features(): Promise<NotificationFeatures> {
-    return request.get<any, NotificationFeatures>(paths.notification.features)
+    return request.get<unknown, NotificationFeatures>(paths.notification.features)
   },
   /** 我的消息分页（未读优先，可按类型筛）。 */
   page(params?: {
@@ -46,11 +46,11 @@ export const notificationApi = {
     page?: number
     pageSize?: number
   }): Promise<PageResult<NotificationRow>> {
-    return request.get<any, PageResult<NotificationRow>>(paths.notification.page, { params })
+    return request.get<unknown, PageResult<NotificationRow>>(paths.notification.page, { params })
   },
   /** 我的未读数（铃铛角标的消息部分）。 */
   unreadCount(): Promise<number> {
-    return request.get<any, number>(paths.notification.unreadCount)
+    return request.get<unknown, number>(paths.notification.unreadCount)
   },
   markRead(id: string | number) {
     return request.post(paths.notification.markRead(id))
@@ -63,6 +63,6 @@ export const notificationApi = {
   },
   /** 全部删除（批量软归档当前用户全部未归档消息，不受列表类型筛选影响；返回影响行数）。 */
   archiveAll(): Promise<number> {
-    return request.post<any, number>(paths.notification.archiveAll)
+    return request.post<unknown, number>(paths.notification.archiveAll)
   }
 }

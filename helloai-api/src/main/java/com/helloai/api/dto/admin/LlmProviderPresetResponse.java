@@ -21,6 +21,7 @@ public class LlmProviderPresetResponse {
     private String defaultModel;
     private String catalogId;
     private String apiKeyUrl;
+    private String modelDocsUrl;
     private boolean seeded;
     private boolean discoverable;
 
@@ -36,6 +37,7 @@ public class LlmProviderPresetResponse {
         r.setDefaultModel(preset.defaultModel());
         r.setCatalogId(preset.catalogId());
         r.setApiKeyUrl(preset.apiKeyUrl());
+        r.setModelDocsUrl(preset.modelDocsUrl());
         r.setSeeded(preset.seeded());
         r.setDiscoverable(preset.discoverable());
         return r;

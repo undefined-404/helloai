@@ -34,14 +34,14 @@ export const kbApi = {
    * <p>★路径不带 `/api` 前缀：`request` 实例的 baseURL 已是 `/api`，再写一遍会拼成
    * `/api/api/kb/chunk/...` 直接 404（用户点引用卡片实测）。</p> */
   chunk(source: string, chunkIdx: number): Promise<KbChunk> {
-    return request.get<any, KbChunk>(
+    return request.get<unknown, KbChunk>(
       `/kb/chunk/${encodeURIComponent(source)}/${encodeURIComponent(chunkIdx)}`
     )
   },
 
   /** 检索知识库（管理端数据源 / 排查用）。 */
   search(query: string, maxResults?: number): Promise<KbSearchResult> {
-    return request.get<any, KbSearchResult>('/kb/search', {
+    return request.get<unknown, KbSearchResult>('/kb/search', {
       params: { query, maxResults }
     })
   }

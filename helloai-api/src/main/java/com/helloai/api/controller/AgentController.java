@@ -11,6 +11,7 @@ import com.helloai.core.agent.entity.Agent;
 import com.helloai.core.agent.service.LlmProviderCatalogService;
 import com.helloai.core.agent.service.AgentService;
 import com.helloai.core.system.crypto.AgentApiKeyCipher;
+import com.helloai.core.system.crypto.CredentialFingerprint;
 import com.helloai.core.system.entity.LlmProviderModel;
 import com.helloai.core.system.port.LlmProviderModelProfile;
 import com.helloai.core.system.port.ModelCapabilities;
@@ -420,7 +421,9 @@ public class AgentController {
         response.setId(agent.getId());
         response.setName(agent.getName());
         response.setRole(agent.getRole());
-        response.setApiKey(agentApiKeyCipher.decrypt(agent.getApiKey()));
+        // 读接口一律不回传明文 API Key（仅注册 / 重置时一次性回显）；
+        // 这里只给不可逆指纹供辨认。
+        response.setApiKeyFingerprint(fingerprintOf(agent));
         response.setModelType(agent.getModelType());
         response.setModelConfig(agent.getModelConfig());
         response.setStatus(agent.getStatus());
@@ -439,6 +442,18 @@ public class AgentController {
         response.setOfflineReason(agent.getOfflineReason());
         response.setOfflineAt(agent.getOfflineTime());
         return response;
+    }
+
+    /**
+     * 读接口可展示的 Key 指纹（SHA-256 前 24 位十六进制，不可逆）。
+     * 优先用认证点查哈希截断，避免为展示去解密凭据；哈希缺失时回退到现算。
+     */
+    private static String fingerprintOf(Agent agent) {
+        String hash = agent.getApiKeyHash();
+        if (hash != null && hash.length() >= CredentialFingerprint.HEX_LENGTH) {
+            return hash.substring(0, CredentialFingerprint.HEX_LENGTH).toLowerCase(java.util.Locale.ROOT);
+        }
+        return null;
     }
 
     private AgentRegistrationResponse toRegistrationResponse(Agent agent) {

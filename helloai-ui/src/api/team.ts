@@ -9,32 +9,32 @@ import type { PageResult, Team, TeamMember, LongId } from '@/types'
 export const teamApi = {
   /** 分页列表（status 可选：DRAFT / ACTIVE / ARCHIVED） */
   page(params?: { page?: number; size?: number; status?: string }) {
-    return request.get<any, PageResult<Team>>(paths.admin.teams, { params })
+    return request.get<unknown, PageResult<Team>>(paths.admin.teams, { params })
   },
   getById(id: LongId) {
-    return request.get<any, Team>(paths.admin.teamById(id))
+    return request.get<unknown, Team>(paths.admin.teamById(id))
   },
   create(data: { name: string; description?: string }) {
-    return request.post<any, Team>(paths.admin.teams, data)
+    return request.post<unknown, Team>(paths.admin.teams, data)
   },
   update(id: LongId, data: { name?: string; description?: string }) {
-    return request.put<any, Team>(paths.admin.teamById(id), data)
+    return request.put<unknown, Team>(paths.admin.teamById(id), data)
   },
   /** 发布（DRAFT → ACTIVE，需至少 1 名 EXECUTOR 且成员 ACTIVE） */
   publish(id: LongId) {
-    return request.post<any, Team>(paths.admin.teamPublish(id))
+    return request.post<unknown, Team>(paths.admin.teamPublish(id))
   },
   archive(id: LongId) {
-    return request.post<any, Team>(paths.admin.teamArchive(id))
+    return request.post<unknown, Team>(paths.admin.teamArchive(id))
   },
   members(id: LongId) {
-    return request.get<any, TeamMember[]>(paths.admin.teamMembers(id))
+    return request.get<unknown, TeamMember[]>(paths.admin.teamMembers(id))
   },
   /** agentId 务必透传字符串：雪花 ID 转 number 会静默丢精度（见 utils/id.ts） */
   addMember(id: LongId, data: { agentId: LongId; slotRole: string }) {
-    return request.post<any, TeamMember>(paths.admin.teamMembers(id), data)
+    return request.post<unknown, TeamMember>(paths.admin.teamMembers(id), data)
   },
   removeMember(id: LongId, agentId: LongId) {
-    return request.delete<any, void>(paths.admin.teamMember(id, agentId))
+    return request.delete<unknown, void>(paths.admin.teamMember(id, agentId))
   }
 }

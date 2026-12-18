@@ -100,11 +100,9 @@ class LlmProviderModelServiceImplTest {
     @Test
     @DisplayName("saveProviderModels：正常保存时先删除旧模型再插入，默认模型标记正确")
     void saveProviderModels_valid_replacesAllAndMarksDefault() {
-        when(mapper.delete(any())).thenReturn(1);
-
         service.saveProviderModels(1L, "deepseek", List.of("deepseek-flash", "deepseek-v4-pro"), "deepseek-flash");
 
-        verify(mapper).delete(any(LambdaQueryWrapper.class));
+        verify(mapper, never()).delete(any(LambdaQueryWrapper.class));
         ArgumentCaptor<LlmProviderModel> captor = ArgumentCaptor.forClass(LlmProviderModel.class);
         verify(mapper, times(2)).insert(captor.capture());
         List<LlmProviderModel> inserted = captor.getAllValues();
@@ -199,32 +197,33 @@ class LlmProviderModelServiceImplTest {
     }
 
     @Test
-    @DisplayName("deleteModel：删除默认模型被拒绝")
+    @DisplayName("deleteModel：默认模型可删除，剩余启用模型自动成为默认")
     void deleteModel_defaultModel_throws() {
-        when(mapper.selectOne(any(), anyBoolean())).thenReturn(model(2L, "deepseek-flash", 1, 1));
+        LlmProviderModel oldDefault = model(2L, "deepseek-flash", 1, 1);
+        LlmProviderModel replacement = model(3L, "deepseek-v4-pro", 0, 1);
+        when(mapper.selectOne(any(), anyBoolean())).thenReturn(oldDefault, null, replacement);
+        when(mapper.updateById(any(LlmProviderModel.class))).thenReturn(1);
 
-        assertThatThrownBy(() -> service.deleteModel(1L, "deepseek-flash"))
-                .isInstanceOf(BizException.class)
-                .hasMessageContaining("不能删除默认模型");
-        verify(mapper, never()).deleteById(any(Long.class));
+        service.deleteModel(1L, "deepseek-flash");
+
+        verify(mapper).deleteById(2L);
+        assertThat(replacement.getIsDefault()).isEqualTo(1);
     }
 
     @Test
-    @DisplayName("deleteModel：删除最后一个模型被拒绝")
+    @DisplayName("deleteModel：允许删除最后一个默认模型（如模型下线后清空）")
     void deleteModel_lastModel_throws() {
-        when(mapper.selectOne(any(), anyBoolean())).thenReturn(model(2L, "deepseek-v4-pro", 0, 1));
-        when(queryService.countByProviderId(1L)).thenReturn(1L);
+        when(mapper.selectOne(any(), anyBoolean())).thenReturn(model(2L, "retired-model", 1, 1), null, null);
 
-        assertThatThrownBy(() -> service.deleteModel(1L, "deepseek-v4-pro"))
-                .isInstanceOf(BizException.class)
-                .hasMessageContaining("不能删除最后一个模型");
+        service.deleteModel(1L, "retired-model");
+
+        verify(mapper).deleteById(2L);
     }
 
     @Test
     @DisplayName("deleteModel：正常删除非默认模型")
     void deleteModel_normal_removes() {
         when(mapper.selectOne(any(), anyBoolean())).thenReturn(model(2L, "deepseek-v4-pro", 0, 1));
-        when(queryService.countByProviderId(1L)).thenReturn(2L);
 
         service.deleteModel(1L, "deepseek-v4-pro");
 
@@ -234,35 +233,37 @@ class LlmProviderModelServiceImplTest {
     // ── toggleModel ──
 
     @Test
-    @DisplayName("toggleModel：禁用最后一个启用模型（默认或非默认）时被拒绝")
+    @DisplayName("toggleModel：禁用最后一个启用默认模型被允许，且取消默认标记")
     void toggleModel_disableDefaultWithNoOtherEnabled_throws() {
-        when(mapper.selectOne(any(), anyBoolean())).thenReturn(model(2L, "deepseek-flash", 1, 1));
-        when(mapper.selectCount(any())).thenReturn(0L);
+        LlmProviderModel target = model(2L, "deepseek-flash", 1, 1);
+        when(mapper.selectOne(any(), anyBoolean())).thenReturn(target, null, null);
+        when(mapper.updateById(any(LlmProviderModel.class))).thenReturn(1);
 
-        assertThatThrownBy(() -> service.toggleModel(1L, "deepseek-flash", false))
-                .isInstanceOf(BizException.class)
-                .hasMessageContaining("不能禁用最后一个启用模型");
-        verify(mapper, never()).updateById(any(LlmProviderModel.class));
+        service.toggleModel(1L, "deepseek-flash", false);
+
+        assertThat(target.getEnabled()).isZero();
+        assertThat(target.getIsDefault()).isZero();
+        verify(mapper, times(1)).updateById(target);
     }
 
     @Test
-    @DisplayName("toggleModel：禁用非默认模型且无其他启用模型时同样被拒绝")
+    @DisplayName("toggleModel：禁用非默认的最后一个启用模型被允许")
     void toggleModel_disableNonDefaultLastEnabled_throws() {
-        when(mapper.selectOne(any(), anyBoolean())).thenReturn(model(2L, "deepseek-v4-pro", 0, 1));
-        when(mapper.selectCount(any())).thenReturn(0L);
+        LlmProviderModel target = model(2L, "deepseek-v4-pro", 0, 1);
+        when(mapper.selectOne(any(), anyBoolean())).thenReturn(target);
+        when(mapper.updateById(any(LlmProviderModel.class))).thenReturn(1);
 
-        assertThatThrownBy(() -> service.toggleModel(1L, "deepseek-v4-pro", false))
-                .isInstanceOf(BizException.class)
-                .hasMessageContaining("不能禁用最后一个启用模型");
-        verify(mapper, never()).updateById(any(LlmProviderModel.class));
+        service.toggleModel(1L, "deepseek-v4-pro", false);
+
+        assertThat(target.getEnabled()).isZero();
+        verify(mapper).updateById(target);
     }
 
     @Test
     @DisplayName("toggleModel：正常启用/禁用非默认模型（存在其他启用模型）")
     void toggleModel_valid_toggles() {
         LlmProviderModel target = model(2L, "deepseek-v4-pro", 0, 1);
-        when(mapper.selectOne(any(), anyBoolean())).thenReturn(target);
-        when(mapper.selectCount(any())).thenReturn(1L);
+        when(mapper.selectOne(any(), anyBoolean())).thenReturn(target, target, target);
         when(mapper.updateById(any(LlmProviderModel.class))).thenReturn(1);
 
         service.toggleModel(1L, "deepseek-v4-pro", false);
@@ -275,14 +276,15 @@ class LlmProviderModelServiceImplTest {
     @DisplayName("toggleModel：禁用默认模型但存在其他启用模型时允许")
     void toggleModel_disableDefaultWithOtherEnabled_ok() {
         LlmProviderModel target = model(2L, "deepseek-flash", 1, 1);
-        when(mapper.selectOne(any(), anyBoolean())).thenReturn(target);
-        when(mapper.selectCount(any())).thenReturn(1L);
+        LlmProviderModel replacement = model(3L, "deepseek-v4-pro", 0, 1);
+        when(mapper.selectOne(any(), anyBoolean())).thenReturn(target, null, replacement);
         when(mapper.updateById(any(LlmProviderModel.class))).thenReturn(1);
 
         service.toggleModel(1L, "deepseek-flash", false);
 
         assertThat(target.getEnabled()).isZero();
-        verify(mapper).updateById(target);
+        assertThat(target.getIsDefault()).isZero();
+        assertThat(replacement.getIsDefault()).isEqualTo(1);
     }
 
     // ── validateProviderHasEnabledModels ──

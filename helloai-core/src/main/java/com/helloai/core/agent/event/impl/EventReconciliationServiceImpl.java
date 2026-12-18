@@ -62,6 +62,7 @@ public class EventReconciliationServiceImpl implements EventReconciliationServic
                     AgentEventType.ENVIRONMENT_RESOLVED.code()),
             SubTaskStatus.REVIEW, Set.of(
                     AgentEventType.AGENT_COMPLETED.code(),
+                    AgentEventType.AGENT_RESULT_SUBMITTED.code(),
                     AgentEventType.REVIEW_STARTED.code()),
             SubTaskStatus.REWORK, Set.of(
                     AgentEventType.REVIEW_REJECTED.code(),

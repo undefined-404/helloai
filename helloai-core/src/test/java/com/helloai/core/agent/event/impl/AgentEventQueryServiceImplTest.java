@@ -397,4 +397,74 @@ class AgentEventQueryServiceImplTest {
         e.setCreateTime(createTime);
         return e;
     }
+
+    // ────────────── HRD-8：按 callId 配对 + success 语义 ──────────────
+
+    @Test
+    @DisplayName("★ HRD-8 同一工具两次调用：一次成功一次失败 ⇒ 成功进 completedTools，失败进 failedTools")
+    void shouldPairToolCallsByCallIdAndKeepSuccess() {
+        when(agentEventMapper.selectBySubTaskIdOrdered(10L)).thenReturn(List.of(
+                plainEvent(1L, AgentEventType.AGENT_STARTED.code(), 1, 2),
+                toolEventWith(2L, AgentEventType.TOOL_CALL_STARTED.code(), 1, "internal_run_in_sandbox", "c1", null, null),
+                toolEventWith(3L, AgentEventType.TOOL_CALL_COMPLETED.code(), 1, "internal_run_in_sandbox", "c1", true, null),
+                toolEventWith(4L, AgentEventType.TOOL_CALL_STARTED.code(), 1, "internal_run_in_sandbox", "c2", null, null),
+                toolEventWith(5L, AgentEventType.TOOL_CALL_COMPLETED.code(), 1, "internal_run_in_sandbox", "c2", false, "exit 1")));
+
+        RecoveryPoint point = queryService.projectRecoveryPoint(10L);
+
+        assertThat(point.getCompletedTools()).containsExactly("internal_run_in_sandbox");
+        assertThat(point.getFailedTools()).containsExactly("internal_run_in_sandbox");
+        assertThat(point.getToolErrors()).containsEntry("c2", "exit 1");
+        assertThat(point.getDanglingTool()).isNull();
+    }
+
+    @Test
+    @DisplayName("★ HRD-8 同一工具调用失败但另一 callId 成功 ⇒ 不算悬挂；只有后一次未完成才是悬挂")
+    void shouldDetectDanglingByCallIdNotByName() {
+        when(agentEventMapper.selectBySubTaskIdOrdered(10L)).thenReturn(List.of(
+                plainEvent(1L, AgentEventType.AGENT_STARTED.code(), 1, 2),
+                toolEventWith(2L, AgentEventType.TOOL_CALL_STARTED.code(), 1, "tool_a", "c1", null, null),
+                toolEventWith(3L, AgentEventType.TOOL_CALL_COMPLETED.code(), 1, "tool_a", "c1", false, "boom"),
+                toolEventWith(4L, AgentEventType.TOOL_CALL_STARTED.code(), 1, "tool_a", "c2", null, null)));
+
+        RecoveryPoint point = queryService.projectRecoveryPoint(10L);
+
+        assertThat(point.getDanglingTool()).isEqualTo("tool_a");
+        assertThat(point.getCompletedTools()).isEmpty();
+        assertThat(point.getFailedTools()).containsExactly("tool_a");
+        assertThat(point.getToolErrors()).containsEntry("c1", "boom");
+    }
+
+    @Test
+    @DisplayName("★ HRD-8 同工具先成功后失败：成功与失败分开记录，不因后一次失败抹掉先前成功")
+    void shouldKeepSuccessCallWhenLaterSameToolFails() {
+        when(agentEventMapper.selectBySubTaskIdOrdered(10L)).thenReturn(List.of(
+                plainEvent(1L, AgentEventType.AGENT_STARTED.code(), 1, 2),
+                toolEventWith(2L, AgentEventType.TOOL_CALL_STARTED.code(), 1, "echo", "c1", null, null),
+                toolEventWith(3L, AgentEventType.TOOL_CALL_COMPLETED.code(), 1, "echo", "c1", true, null),
+                toolEventWith(4L, AgentEventType.TOOL_CALL_STARTED.code(), 1, "echo", "c2", null, null),
+                toolEventWith(5L, AgentEventType.TOOL_CALL_COMPLETED.code(), 1, "echo", "c2", false, "failed")));
+
+        RecoveryPoint point = queryService.projectRecoveryPoint(10L);
+
+        assertThat(point.getCompletedTools()).containsExactly("echo");
+        assertThat(point.getFailedTools()).containsExactly("echo");
+        assertThat(point.getToolErrors()).containsEntry("c2", "failed");
+    }
+
+    private AgentEvent toolEventWith(Long id, String eventType, int turn, String tool, String callId,
+                                     Boolean success, String errorMessage) {
+        AgentEvent e = entity(id, "evt-" + id, "run-100-1", turn, 3, eventType, OffsetDateTime.now());
+        Map<String, Object> payload = new java.util.LinkedHashMap<>();
+        payload.put("tool", tool);
+        payload.put("callId", callId);
+        if (success != null) {
+            payload.put("success", success);
+        }
+        if (errorMessage != null) {
+            payload.put("errorMessage", errorMessage);
+        }
+        e.setPayload(payload);
+        return e;
+    }
 }

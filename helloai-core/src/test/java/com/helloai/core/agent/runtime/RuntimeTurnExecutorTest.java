@@ -160,6 +160,23 @@ class RuntimeTurnExecutorTest {
     }
 
     @Test
+    @DisplayName("★ HRD-6 MAX_TOKENS 失败终态：部分正文保留在 output 中，不被 errorMessage 整段顶掉")
+    void shouldKeepPartialTextOnMaxTokensFailure() {
+        when(agentSkillSpecService.resolve(any()))
+                .thenReturn(new AgentSkillSpecService.ResolvedSpec(List.of(), List.of(), ""));
+        when(toolRegistry.resolve(any(), any())).thenReturn(List.of());
+        when(agentLoop.run(any())).thenReturn(AgentLoopResult.maxTokens("半截正文仍需保留", null, 2, 1, 99));
+
+        AgentExecutionResult result = new RuntimeTurnExecutor(
+                agentLoop, toolExecutor, toolRegistry, agentSkillSpecService, sandboxProvider, toolCallbackProvider)
+                .execute(context());
+
+        assertThat(result.getStatus()).isEqualTo(ExecutionStatus.FAILED);
+        assertThat(result.getFinishReason()).isEqualTo("MAX_TOKENS");
+        assertThat(result.getOutput()).isEqualTo("半截正文仍需保留");
+    }
+
+    @Test
     @DisplayName("A 空产出护栏：纯空白字符正文（StringUtils.isBlank 口径）同样判 FAILED")
     void shouldFailWhenSuccessButWhitespaceOnlyOutput() {
         when(agentSkillSpecService.resolve(any()))
@@ -240,6 +257,24 @@ class RuntimeTurnExecutorTest {
 
         assertThat(result.getStatus()).isEqualTo(ExecutionStatus.FAILED);
         assertThat(result.getTokenUsage()).isEqualTo(30);
+    }
+
+    @Test
+    @DisplayName("★ HRD-8 失败终态（空产出 / 截断 / 缺围栏）不写 AGENT_COMPLETED，避免恢复投影误判已闭合")
+    void shouldNotWriteAgentCompletedOnFailure() {
+        when(agentSkillSpecService.resolve(any()))
+                .thenReturn(new AgentSkillSpecService.ResolvedSpec(List.of(), List.of(), ""));
+        when(toolRegistry.resolve(any(), any())).thenReturn(List.of());
+        when(agentLoop.run(any())).thenReturn(AgentLoopResult.error("boom", 1, 0));
+
+        AgentExecutionResult result = new RuntimeTurnExecutor(
+                agentLoop, toolExecutor, toolRegistry, agentSkillSpecService, sandboxProvider, toolCallbackProvider)
+                .execute(context());
+
+        assertThat(result.getStatus()).isEqualTo(ExecutionStatus.FAILED);
+        org.mockito.Mockito.verify(eventRecorder, org.mockito.Mockito.never()).record(
+                any(), any(), any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyInt(),
+                eqType(AgentEventType.AGENT_COMPLETED), any(), any());
     }
 
     @Test

@@ -32,6 +32,13 @@ public enum AgentEventType {
     /** REF-8.2.3 上下文压缩（对齐 DSH `compaction-basic`）：本轮模型调用前发生剪枝/摘要的审计事实。 */
     CONTEXT_COMPACTED("context_compacted"),
     AGENT_COMPLETED("agent_completed"),
+    /**
+     * 结果回写（ExecutionResultHandler）：子任务执行结果提交事务中发出。
+     * HRD-8 起与「turn 终态完成」{@link #AGENT_COMPLETED}（仅 RuntimeTurnExecutor 写）分开，
+     * 不再重复写 AGENT_COMPLETED。恢复/对账消费约定：AGENT_COMPLETED 与 AGENT_RESULT_SUBMITTED
+     * 都表示该轮已闭合（外部 Agent 无 RuntimeTurnExecutor，只会有本事件）。
+     */
+    AGENT_RESULT_SUBMITTED("agent_result_submitted"),
     REVIEW_STARTED("review_started"),
     REVIEW_REJECTED("review_rejected"),
     REWORK_STARTED("rework_started"),

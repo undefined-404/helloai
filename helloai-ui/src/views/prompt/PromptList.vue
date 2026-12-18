@@ -353,16 +353,17 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Collection } from '@element-plus/icons-vue'
 import { promptApi } from '@/api/prompt'
 import { PROMPT_CATEGORY_MAP } from '@/types'
+import type { PromptTemplate } from '@/types'
 import { ACTION, fmtTime } from '@/utils/tableConfig'
 
-const list = ref<any[]>([])
+const list = ref<PromptTemplate[]>([])
 const loading = ref(false)
 const filterRole = ref('')
 const filterCategory = ref('')
 const editDialog = ref(false)
 const saving = ref(false)
 const formRef = ref()
-const editing = reactive<Partial<any>>({})
+const editing = reactive<Partial<PromptTemplate>>({})
 const editForm = reactive({ name: '', role: 'EXECUTOR', category: 'ROLE_TEMPLATE', slug: '', description: '', content: '', isDefault: 0, isExample: 0 })
 const rules = { name: [{ required: true }], role: [{ required: true }], category: [{ required: true }], content: [{ required: true }] }
 const composeDialog = ref(false)
@@ -376,7 +377,7 @@ function roleTag(role: string) { return roleMap[role] || '' }
 async function load() {
   loading.value = true
   try {
-    const params: any = {}
+    const params: { role?: string; category?: string } = {}
     if (filterRole.value) params.role = filterRole.value
     if (filterCategory.value) params.category = filterCategory.value
     list.value = await promptApi.list(params)
@@ -387,7 +388,7 @@ function openCreate() {
   Object.assign(editForm, { name: '', role: 'EXECUTOR', category: 'ROLE_TEMPLATE', slug: '', description: '', content: '', isDefault: 0, isExample: 0 })
   editDialog.value = true
 }
-function openEdit(row: any) {
+function openEdit(row: PromptTemplate) {
   Object.assign(editing, row)
   Object.assign(editForm, { name: row.name, role: row.role, category: row.category, slug: row.slug || '', description: row.description || '', content: row.content, isDefault: row.isDefault, isExample: row.isExample })
   editDialog.value = true
@@ -402,14 +403,14 @@ async function handleSave() {
     editDialog.value = false; load()
   } catch (e) { /* */ } finally { saving.value = false }
 }
-async function handleDelete(row: any) {
+async function handleDelete(row: PromptTemplate) {
   await ElMessageBox.confirm(`确定删除「${row.name}」？`, '确认删除', { type: 'warning' })
   await promptApi.remove(row.id); ElMessage.success('已删除'); load()
 }
-async function previewCompose(row: any) {
+async function previewCompose(row: PromptTemplate) {
   try { const res = await promptApi.compose(row.role, row.content); composeResult.value = res.content || ''; composeDialog.value = true } catch (e) { /* */ }
 }
-function previewSkill(row: any) { skillContent.value = row.content; skillDialog.value = true }
+function previewSkill(row: PromptTemplate) { skillContent.value = row.content; skillDialog.value = true }
 function copyCompose() { navigator.clipboard.writeText(composeResult.value); ElMessage.success('已复制到剪贴板') }
 onMounted(() => load())
 </script>

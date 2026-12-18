@@ -182,6 +182,15 @@ public class AgentExecutionProperties {
      */
     private int contextWindowTokens = 64000;
 
+    /**
+     * HRD-7：模型 max_output_tokens 元数据缺失时，输出预留按窗口的此百分比（默认 8%）估算。
+     * 有 max_output_tokens 时优先用真实值，不套此比例。
+     */
+    private int contextCompactionOutputReserveRatioPercent = 8;
+
+    /** HRD-7：消息格式开销之外的固定余量（token），避免估算偏差把请求顶到窗口边缘。 */
+    private int contextCompactionSafetyMarginTokens = 1024;
+
     /** 压力触发比例（DSH `thresholdRatio` 默认 0.8）：预算 = 窗口 × 本值。 */
     private double contextCompactionThresholdRatio = 0.8;
 
@@ -262,14 +271,15 @@ public class AgentExecutionProperties {
     /**
      * 「无进展」检测开关（`MA-10` 改动 3 观察期纪律）。
      *
-     * <p><b>默认 {@code false}（只 warn、不判超时）</b>：与 `MA-4` 第一段同一条纪律
-     * 「先观察不改行为」。开启时 {@code ExecutionCompensationTask} 对命中的记录<b>只记日志与事件</b>，
-     * 仍按旧的 {@code runningTimeoutMinutes} 判超时；观察一段拿到真实分布后再置 {@code true}
-     * 让它真正接管（届时旧判据停用）。</p>
+     * <p><b>HRD-10 订正：Java 默认改为 {@code true}</b>（此前为观察期的 {@code false}）。
+     * {@code application.yml} 已显式置 {@code true}，但外部 Agent 路径/测试用 Java 默认构造时
+     * 仍是 false ⇒ 仅按旧的 {@code runningTimeoutMinutes=10} 总时长判超时，把「慢但在推进」
+     * 的平台执行误杀。现与 yml 对齐：默认按无进展判据接管（旧总时长判据停用）。
+     * 如需观察期仍可显式配置为 false。</p>
      *
      * <p>置 {@code true} 后：命中即判超时（旧判据不再生效）。</p>
      */
-    private boolean noProgressDetectionEnforced = false;
+    private boolean noProgressDetectionEnforced = true;
 
     /** DB Poller 扫描周期（毫秒）。默认 1000 ms。 */
     private long pollerIntervalMs = 1000L;

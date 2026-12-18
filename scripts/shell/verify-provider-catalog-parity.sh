@@ -419,5 +419,22 @@ while read -r code; do
 done < <(preset_codes)
 [[ "$missing_cid" == 0 ]] && echo "[ OK ] 全部预置 catalogId（models.dev 目录 id）非空且镜像一致"
 
+# ---------- 检查 7：厂商模型文档链接（发现失败后手工录入的兜底入口）----------
+missing_docs=0
+while read -r code; do
+  [[ -z "$code" ]] && continue
+  docs="$(preset_field "$code" modelDocsUrl)"
+  if [[ "$docs" != https://* ]]; then
+    echo "[FAIL] $code preset 缺 https modelDocsUrl ⇒ 自动发现失败时无厂商文档兜底"
+    FAILS=$((FAILS + 1)); missing_docs=$((missing_docs + 1))
+  fi
+  fc_docs="$(front_field "$code" modelDocsUrl)"
+  if [[ -n "$fc_docs" && "$fc_docs" != "$docs" ]]; then
+    echo "[FAIL] $code 前端 catalog modelDocsUrl='$fc_docs' ≠ preset '$docs' ⇒ 镜像陈旧"
+    FAILS=$((FAILS + 1)); missing_docs=$((missing_docs + 1))
+  fi
+done < <(preset_codes)
+[[ "$missing_docs" == 0 ]] && echo "[ OK ] 全部预置 modelDocsUrl 为 https 链接且前端镜像一致"
+
 echo "== verify-provider-catalog-parity: 预置 $covered 条（有种子 ${#SEEDED[@]} + 发现驱动 ${#DISCOVERY_DRIVEN[@]} + 无种子白名单 ${#NO_SEED[@]}）；$([ $FAILS -eq 0 ] && echo 全部通过 || echo "${FAILS} 处失配")"
 exit $FAILS

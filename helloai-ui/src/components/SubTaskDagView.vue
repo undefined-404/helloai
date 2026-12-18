@@ -22,6 +22,7 @@ import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import * as echarts from 'echarts'
 import { SUB_TASK_STATUS_MAP } from '@/types'
 import type { SubTask } from '@/types'
+import type { CustomSeriesRenderItemAPI, CustomSeriesRenderItemParams, CustomSeriesRenderItemReturn, ECElementEvent } from 'echarts'
 import { computeDagLayers, reduceDependencies } from '@/utils/subTaskDag'
 import { fmtTime } from '@/utils/tableConfig'
 
@@ -139,9 +140,10 @@ function buildOption(): echarts.EChartsOption {
     tooltip: {
       trigger: 'item',
       confine: true,
-      formatter: (params: any) => {
-        if (params.dataType !== 'node') return ''
-        const s = byId.get(String(params.data.id))
+      formatter: (params: unknown) => {
+        const p = params as { dataType?: string; data?: { id?: string | number } }
+        if (p.dataType !== 'node') return ''
+        const s = byId.get(String(p.data?.id))
         if (!s) return ''
         const meta = SUB_TASK_STATUS_MAP[s.status]
         // DONE 是终态，最后一次更新时间即完成时刻
@@ -180,7 +182,7 @@ function buildOption(): echarts.EChartsOption {
         coordinateSystem: 'cartesian2d',
         silent: true,
         z: 1,
-        renderItem: (params: any, api: any) => {
+        renderItem: (params: CustomSeriesRenderItemParams, api: CustomSeriesRenderItemAPI) => {
           const p1 = api.coord([api.value(0), api.value(1)])
           const p2 = api.coord([api.value(2), api.value(3)])
           const edge = edges[params.dataIndex]
@@ -191,7 +193,13 @@ function buildOption(): echarts.EChartsOption {
           const y2 = p2[1]
           const x2 = tipX - ARROW_W
           const dx = Math.max(24, (x2 - x1) * 0.45)
-          const line: any = {
+          type CustomLine = {
+            type: string
+            shape: Record<string, number>
+            style: Record<string, unknown>
+            keyframeAnimation?: unknown
+          }
+          const line: CustomLine = {
             type: 'bezierCurve',
             shape: { x1, y1, x2, y2, cpx1: x1 + dx, cpy1: y1, cpx2: x2 - dx, cpy2: y2 },
             style: {
@@ -223,7 +231,7 @@ function buildOption(): echarts.EChartsOption {
               },
               style: { fill: edge.color, opacity: 0.95 }
             }]
-          }
+          } as CustomSeriesRenderItemReturn
         },
         data: edges
       },
@@ -254,8 +262,9 @@ async function render() {
   if (!chartInstance) chartInstance = echarts.init(chartRef.value)
   chartInstance.setOption(buildOption(), true)
   chartInstance.off('click')
-  chartInstance.on('click', (params: any) => {
-    if (params.dataType === 'node' && params.data?.id) emit('node-click', String(params.data.id))
+  chartInstance.on('click', (params: ECElementEvent) => {
+    const data = params.data as { id?: string | number } | undefined
+    if (params.dataType === 'node' && data?.id) emit('node-click', String(data.id))
   })
   chartInstance.resize()
 }

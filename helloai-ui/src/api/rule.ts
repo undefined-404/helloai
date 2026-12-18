@@ -4,10 +4,10 @@ import type { Rule, LongId } from '@/types'
 
 export const ruleApi = {
   list(params?: { ruleType?: string }) {
-    return request.get<any, Rule[]>(paths.rules.list, { params })
+    return request.get<unknown, Rule[]>(paths.rules.list, { params })
   },
   getById(id: LongId) {
-    return request.get<any, Rule>(paths.rules.getById(id))
+    return request.get<unknown, Rule>(paths.rules.getById(id))
   },
   create(data: Partial<Rule>) {
     return request.post(paths.rules.create, data)

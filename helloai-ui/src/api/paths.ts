@@ -205,8 +205,7 @@ export const paths = {
     quotaRefresh: (key: string) => `/admin/quota/refresh/${enc(key)}`,
     // G-026 浮球运行期配置（quota:view 保护，避免依赖未绑 ADMIN 的 config:view）
   quotaWidgetConfig: '/admin/quota/widget-config',
-  // MiniMax Admin API Key（按量付费余额查询专用，与推理用 API Key 分开）
-  quotaMinimaxAdminKey: '/admin/quota/minimax-admin-key'
+  // MiniMax Admin API Key 配置已从设置页移除；后端保留兼容端点，前端不再调用。
   },
   activity: {
     list: '/activity/list'

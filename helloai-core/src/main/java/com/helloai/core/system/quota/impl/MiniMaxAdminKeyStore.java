@@ -19,7 +19,8 @@ import java.util.Optional;
  *
  * <p>存储：{@code sys_config["quota.minimax.admin-api-key"]}（{@code enc:}{AES-GCM-Base64} 加密，
  * 仿博查搜索 Key 的做法），blank 视为清除；未见配置时回落环境变量
- * {@code MINIMAX_ADMIN_API_KEY}（部署级兜底）。设置页只回显脱敏串。</p>
+ * {@code MINIMAX_ADMIN_API_KEY}（部署级兜底）。系统设置页已移除独立配置区，
+ * 仅保留状态/保存后端口供兼容。</p>
  */
 @Slf4j
 @Component

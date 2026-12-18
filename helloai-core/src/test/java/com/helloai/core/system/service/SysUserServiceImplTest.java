@@ -182,4 +182,66 @@ class SysUserServiceImplTest {
             verify(sysRoleService, never()).assignUserRoles(any(), any());
         }
     }
+    @Nested
+    @DisplayName("HRD-2 密码重置 / 修改的强制改密标记")
+    class PasswordChangeFlag {
+
+        private SysUserServiceImpl spyWithUser(SysUser user) throws Exception {
+            SysUserServiceImpl spy = org.mockito.Mockito.spy(new SysUserServiceImpl(
+                    authService, sysUserDepartMapper, sysPermissionDataRuleService, sysRoleService));
+            injectBaseMapper(spy, sysUserMapper);
+            when(sysUserMapper.selectById(user.getId())).thenReturn(user);
+            when(authService.matchesPassword(any(), any())).thenReturn(true);
+            when(authService.encodePassword(any())).thenReturn("encoded-new");
+            doReturn(true).when(spy).updateById(any(SysUser.class));
+            return spy;
+        }
+
+        @Test
+        @DisplayName("管理员重置他人密码 → mustChangePassword=1（下次登录必须改密）")
+        void resetPasswordShouldRequireChange() throws Exception {
+            SysUser user = new SysUser();
+            user.setId(42L);
+            user.setPassword("old");
+            SysUserServiceImpl spy = spyWithUser(user);
+
+            spy.resetPassword(42L, "Temp123456");
+
+            assertThat(user.getMustChangePassword()).isEqualTo(1);
+            assertThat(user.getPassword()).isEqualTo("encoded-new");
+            verify(spy).updateById(user);
+        }
+
+        @Test
+        @DisplayName("本人改密成功 → mustChangePassword=0（解除强制改密标记）")
+        void changePasswordShouldClearFlag() throws Exception {
+            SysUser user = new SysUser();
+            user.setId(43L);
+            user.setPassword("old");
+            user.setMustChangePassword(1);
+            SysUserServiceImpl spy = spyWithUser(user);
+
+            spy.changePassword(43L, "oldpass", "Newpass123");
+
+            assertThat(user.getMustChangePassword()).isZero();
+            assertThat(user.getPassword()).isEqualTo("encoded-new");
+        }
+
+        @Test
+        @DisplayName("新密码与当前密码相同 → 拒绝且不改标记")
+        void samePasswordRejectedShouldKeepFlag() throws Exception {
+            SysUser user = new SysUser();
+            user.setId(44L);
+            user.setPassword("old");
+            user.setMustChangePassword(1);
+            SysUserServiceImpl spy = spyWithUser(user);
+
+            BizException ex = assertThrows(BizException.class,
+                    () -> spy.changePassword(44L, "oldpass", "oldpass"));
+
+            assertThat(ex.getMessage()).contains("不能与当前密码相同");
+            assertThat(user.getMustChangePassword()).isEqualTo(1);
+            verify(spy, never()).updateById(any(SysUser.class));
+        }
+    }
 }

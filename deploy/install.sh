@@ -17,7 +17,8 @@
 #
 # ARGUMENTS / ENV
 #   bash -s -- --with-sandbox        everything after `--` goes to start.sh
-#   HELLOAI_REF=v0.2.2               pin a tag instead of the moving branch
+#   HELLOAI_REF=v0.2.2               pin a tag instead of the moving branch (default now pinned)
+#   HELLOAI_SHA256=<hex>             expected SHA-256 of the downloaded archive (verified when set)
 #   HELLOAI_INSTALL_DIR=$HOME/hai    where to unpack (default ./helloai)
 #   HELLOAI_REPO=<url>               mirror / fork
 #
@@ -28,11 +29,11 @@
 set -euo pipefail
 
 REPO="${HELLOAI_REPO:-https://gitee.com/undefined_404/helloai}"
-# Default to the branch on purpose: a tag is the right default for a RELEASE,
-# but older tags (v1.0.0) predate deploy/quickstart, so pointing at them would
-# download a tree that has no installer to run. Release tags that DO ship the
-# bundle are v0.2.0 and later -- pin them with HELLOAI_REF=v0.2.2.
-REF="${HELLOAI_REF:-master}"
+# HRD-2: default to a pinned release tag (was the moving master branch).
+# Older tags (v1.0.0) predate deploy/quickstart; release tags that DO ship the
+# bundle are v0.2.0 and later. Override with HELLOAI_REF=<tag> when needed.
+REF="${HELLOAI_REF:-v0.2.2}"
+EXPECTED_SHA256="${HELLOAI_SHA256:-}"
 
 # Where to lay the files down.
 #
@@ -91,6 +92,13 @@ log "fetching $REPO @ $REF"
 ok=0
 for url in "${CANDIDATES[@]}"; do
   if curl -fsSL "$url" -o "$TMP/src.tar.gz" 2>/dev/null && tar tzf "$TMP/src.tar.gz" >/dev/null 2>&1; then
+    if [ -n "$EXPECTED_SHA256" ]; then
+      if command -v sha256sum >/dev/null 2>&1; then ACTUAL_SHA256="$(sha256sum "$TMP/src.tar.gz" | awk '{print $1}')";
+      elif command -v shasum >/dev/null 2>&1; then ACTUAL_SHA256="$(shasum -a 256 "$TMP/src.tar.gz" | awk '{print $1}')";
+      else die "HELLOAI_SHA256 is set but neither sha256sum nor shasum is available"; fi
+      [ "$ACTUAL_SHA256" = "$(printf '%s' "$EXPECTED_SHA256" | tr 'A-F' 'a-f')" ] || die "SHA-256 mismatch for $url (got $ACTUAL_SHA256)";
+      log "SHA-256 verified"
+    fi
     ok=1
     break
   fi

@@ -15,6 +15,7 @@ const KEY_ADMIN_ROLES = 'adminRoles'
 const KEY_AGENT_KEY = 'agentKey'
 const KEY_AGENT_NAME = 'agentName'
 const KEY_LOGIN_TYPE = 'loginType'
+const KEY_MUST_CHANGE_PASSWORD = 'mustChangePassword'
 
 /** 权限码/角色码的 sessionStorage 存取：JSON 数组，读写都收口在这里 */
 function readStringList(key: string): string[] {
@@ -47,6 +48,8 @@ export const useAuthStore = defineStore('auth', () => {
     (sessionStorage.getItem(KEY_LOGIN_TYPE) as LoginType | null)
       || (agentKey.value ? 'agent' : 'admin')
   )
+  // HRD-2：首次登录强制改密标记（登录响应写入；改密成功后 logout 清空）
+  const mustChangePassword = ref(sessionStorage.getItem(KEY_MUST_CHANGE_PASSWORD) === '1')
 
   const isLoggedIn = computed(() => !!adminToken.value || !!agentKey.value)
   const isAdmin = computed(() => !!adminToken.value)
@@ -69,7 +72,8 @@ export const useAuthStore = defineStore('auth', () => {
     return permissions.value.includes(code)
   }
 
-  function setAdmin(token: string, username: string, userPermissions: string[] = [], userRoles: string[] = []) {
+  function setAdmin(token: string, username: string, userPermissions: string[] = [], userRoles: string[] = [],
+    mustChange = false) {
     adminToken.value = token
     adminUser.value = username
     permissions.value = userPermissions
@@ -82,6 +86,9 @@ export const useAuthStore = defineStore('auth', () => {
     sessionStorage.removeItem(KEY_AGENT_NAME)
     loginType.value = 'admin'
     sessionStorage.setItem(KEY_LOGIN_TYPE, 'admin')
+    mustChangePassword.value = mustChange
+    if (mustChange) sessionStorage.setItem(KEY_MUST_CHANGE_PASSWORD, '1')
+    else sessionStorage.removeItem(KEY_MUST_CHANGE_PASSWORD)
   }
 
   function setAgent(key: string, name?: string) {
@@ -97,6 +104,8 @@ export const useAuthStore = defineStore('auth', () => {
     sessionStorage.removeItem(KEY_ADMIN_ROLES)
     loginType.value = 'agent'
     sessionStorage.setItem(KEY_LOGIN_TYPE, 'agent')
+    mustChangePassword.value = false
+    sessionStorage.removeItem(KEY_MUST_CHANGE_PASSWORD)
   }
 
   function logout() {
@@ -108,6 +117,7 @@ export const useAuthStore = defineStore('auth', () => {
     agentName.value = ''
     loginType.value = 'admin'
     sessionStorage.clear()
+    mustChangePassword.value = false
     window.location.hash = '#/login'
   }
 
@@ -119,6 +129,7 @@ export const useAuthStore = defineStore('auth', () => {
     agentKey,
     agentName,
     loginType,
+    mustChangePassword,
     isLoggedIn,
     isAdmin,
     isAgent,

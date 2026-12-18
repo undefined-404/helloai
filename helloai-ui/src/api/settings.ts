@@ -16,6 +16,9 @@ export interface ProviderConfigItem {
 /** 协议类型枚举（方案B）。 */
 export type ProtocolType = 'OPENAI_COMPATIBLE' | 'ANTHROPIC_COMPATIBLE'
 
+/** 接入/计费类型：当前仅支持 API Key（按量付费）。 */
+export type BillingType = 'API_KEY'
+
 /** 平台级 LLM Provider 详情 / 列表项（方案B，对应 /api/admin/llm-providers/*）。 */
 export interface LlmProviderResponse {
   id: LongId
@@ -27,9 +30,9 @@ export interface LlmProviderResponse {
   enabled: number
   builtin: number
   sortOrder: number
-  /** 计费类型：API_KEY=按量付费（默认）；TOKEN_PLAN / CODING_PLAN 预留暂不可用。 */
-  billingType?: string
-  extraConfig?: Record<string, any>
+  /** 接入/计费类型：固定为 API_KEY（按量付费）。 */
+  billingType?: BillingType
+  extraConfig?: Record<string, unknown>
   apiKeyConfigured: boolean
   apiKeyMasked?: string
   apiKeyFromVault: boolean
@@ -44,9 +47,9 @@ export interface CreateLlmProviderRequest {
   defaultModel?: string
   enabled?: number
   sortOrder?: number
-  /** 计费类型（不传后端兜底 API_KEY）。 */
-  billingType?: string
-  extraConfig?: Record<string, any>
+  /** 接入/计费类型（仅 API_KEY；不传后端兜底为 API_KEY）。 */
+  billingType?: BillingType
+  extraConfig?: Record<string, unknown>
 }
 
 /** 修改 LLM Provider 请求体（局部更新）。 */
@@ -57,8 +60,8 @@ export interface UpdateLlmProviderRequest {
   defaultModel?: string
   enabled?: number
   sortOrder?: number
-  billingType?: string
-  extraConfig?: Record<string, any>
+  billingType?: BillingType
+  extraConfig?: Record<string, unknown>
 }
 
 /** LLM Provider 模型项（V49，对应 /api/admin/llm-providers/{id}/models/list）。 */
@@ -102,8 +105,10 @@ export interface LlmProviderPreset {
   apiKeyUrl?: string
   /** 是否有迁移种子（内置 9 家 true；新版发现驱动型如小米 false）。 */
   seeded: boolean
-  /** 是否支持「发现模型」（仅 OPENAI_COMPATIBLE 为 true）。 */
+  /** 是否支持「发现模型」。 */
   discoverable: boolean
+  /** 该厂商模型列表 / API 文档链接；自动发现失败时供管理员手工配置模型。 */
+  modelDocsUrl?: string
 }
 
 /** 「发现模型」候选（LP-1：`POST /admin/llm-providers/discoverModels/{id}` 返回，不落库）。 */
@@ -119,11 +124,13 @@ export const PROTOCOL_OPTIONS: { label: string; value: ProtocolType }[] = [
   { label: 'Anthropic 兼容', value: 'ANTHROPIC_COMPATIBLE' }
 ]
 
-/** 计费类型选项（前端下拉）：当前仅按量付费可用，其余预留置灰。 */
-export const BILLING_TYPE_OPTIONS: { label: string; value: string; disabled: boolean }[] = [
-  { label: '按量付费（API Key）', value: 'API_KEY', disabled: false },
-  { label: 'Token Plan（敬请期待）', value: 'TOKEN_PLAN', disabled: true },
-  { label: 'Coding Plan（敬请期待）', value: 'CODING_PLAN', disabled: true }
+/** 接入/计费类型选项：仅 API Key（按量付费）。 */
+export const BILLING_TYPE_OPTIONS: { label: string; value: BillingType; description: string }[] = [
+  {
+    label: 'API Key（按量付费）',
+    value: 'API_KEY',
+    description: '按实际用量扣账户余额，平台仅支持此接入/计费方式。'
+  }
 ]
 
 /** API Key 验证结果（后端 verifyApiKeyById / verifyWebSearchApiKey 响应）。 */
@@ -191,16 +198,16 @@ export interface WebSearchApiKeyState {
 
 export const settingsApi = {
   getStatus() {
-    return request.get<any, { setupFinished: boolean; hasUsers: boolean; userCount: number; registerEnabled?: boolean }>(paths.setup.getStatus)
+    return request.get<unknown, { setupFinished: boolean; hasUsers: boolean; userCount: number; registerEnabled?: boolean }>(paths.setup.getStatus)
   },
   initialize(data: { adminPassword: string; systemName: string; systemDescription?: string; adminUsername?: string }) {
     return request.post(paths.setup.initialize, data)
   },
   getConfig() {
-    return request.get<any, Record<string, string>>(paths.admin.config)
+    return request.get<unknown, Record<string, string>>(paths.admin.config)
   },
   getConfigValue(key: string) {
-    return request.get<any, string>(paths.admin.configByKey(key))
+    return request.get<unknown, string>(paths.admin.configByKey(key))
   },
   updateConfig(key: string, value: string) {
     return request.put(paths.admin.configUpdateByKey(key), { value })
@@ -215,7 +222,7 @@ export const settingsApi = {
   },
   /** 博查 API Key 配置状态（脱敏回显：前 4 + … + 后 4；与保存共用同一路径，GET/PUT 区分）。 */
   getWebSearchApiKeyState() {
-    return request.get<any, WebSearchApiKeyState>(paths.admin.webSearchApiKey)
+    return request.get<unknown, WebSearchApiKeyState>(paths.admin.webSearchApiKey)
   },
   /** 保存博查联网搜索 API Key（后端加密落库，实时生效）。 */
   saveWebSearchApiKey(value: string) {
@@ -223,11 +230,11 @@ export const settingsApi = {
   },
   /** 验证博查联网搜索 API Key（最小搜索请求探测）。 */
   verifyWebSearchApiKey() {
-    return request.post<any, ApiKeyVerifyResult>(paths.admin.verifyWebSearchApiKey)
+    return request.post<unknown, ApiKeyVerifyResult>(paths.admin.verifyWebSearchApiKey)
   },
   // ---- 旧端点（保留兼容）----
   listProviders() {
-    return request.get<any, ProviderConfigItem[]>(paths.admin.platformProviders)
+    return request.get<unknown, ProviderConfigItem[]>(paths.admin.platformProviders)
   },
   saveProviderApiKey(provider: string, apiKey: string) {
     return request.put(paths.admin.platformProviderApiKey(provider), { apiKey })
@@ -237,13 +244,13 @@ export const settingsApi = {
   },
   // ---- 新端点（方案B 动态化 LLM Provider）----
   listLlmProviders() {
-    return request.get<any, LlmProviderResponse[]>(paths.admin.llmProviders)
+    return request.get<unknown, LlmProviderResponse[]>(paths.admin.llmProviders)
   },
   getLlmProvider(id: LongId) {
-    return request.get<any, LlmProviderResponse>(paths.admin.llmProviderById(id))
+    return request.get<unknown, LlmProviderResponse>(paths.admin.llmProviderById(id))
   },
   createLlmProvider(data: CreateLlmProviderRequest) {
-    return request.post<any, LlmProviderResponse>(paths.admin.llmProviderCreate, data)
+    return request.post<unknown, LlmProviderResponse>(paths.admin.llmProviderCreate, data)
   },
   updateLlmProvider(id: LongId, data: UpdateLlmProviderRequest) {
     return request.put(paths.admin.llmProviderUpdate(id), data)
@@ -260,7 +267,7 @@ export const settingsApi = {
    * `G-064` 单行覆盖：保存即覆盖当前 Key，重复保存同一把也成功。
    */
   saveLlmProviderApiKey(id: LongId, apiKey: string) {
-    return request.put<any, ApiKeySaveResult>(paths.admin.llmProviderApiKey(id), apiKey, {
+    return request.put<unknown, ApiKeySaveResult>(paths.admin.llmProviderApiKey(id), apiKey, {
       headers: { 'Content-Type': 'text/plain' }
     })
   },
@@ -269,41 +276,41 @@ export const settingsApi = {
    * （换行 / 逗号 / 分号 / 空格分隔）；`G-064` 只取最后一把覆盖当前 Key。
    */
   saveLlmProviderApiKeys(id: LongId, rawText: string) {
-    return request.put<any, ApiKeyBatchSaveResult>(paths.admin.llmProviderApiKeys(id), rawText, {
+    return request.put<unknown, ApiKeyBatchSaveResult>(paths.admin.llmProviderApiKeys(id), rawText, {
       headers: { 'Content-Type': 'text/plain' }
     })
   },
   // ---- `G-064` 平台级 Key 管理（单行覆盖：列表 / 删除）----
   /** Key 列表（正常只有当前生效的一把，不含密文；明文仅以 masked 脱敏形态出现）。 */
   listLlmProviderApiKeys(id: LongId) {
-    return request.get<any, LlmProviderApiKeyItem[]>(paths.admin.llmProviderApiKeyList(id))
+    return request.get<unknown, LlmProviderApiKeyItem[]>(paths.admin.llmProviderApiKeyList(id))
   },
   /** 删除（软删）；删除当前生效 Key 后供应商回到「未配置」。 */
   deleteLlmProviderApiKey(id: LongId, credentialId: LongId) {
-    return request.delete<any, LlmProviderApiKeyChange>(paths.admin.llmProviderApiKeyDelete(id, credentialId))
+    return request.delete<unknown, LlmProviderApiKeyChange>(paths.admin.llmProviderApiKeyDelete(id, credentialId))
   },
   /** 验证 Provider API Key（最小请求直探端点，耗时最长约 20s）。 */
   verifyLlmProviderApiKey(id: LongId) {
-    return request.post<any, ApiKeyVerifyResult>(paths.admin.llmProviderVerifyApiKey(id), null, {
+    return request.post<unknown, ApiKeyVerifyResult>(paths.admin.llmProviderVerifyApiKey(id), null, {
       timeout: 30000
     })
   },
   // ---- 模型管理（V49，模型多选配置）----
   /** LP-6：厂商预设目录（九宫格第一步数据源，provider-preset.json 单源）。 */
   listProviderPresets() {
-    return request.get<any, LlmProviderPreset[]>(paths.admin.llmProviderPresets)
+    return request.get<unknown, LlmProviderPreset[]>(paths.admin.llmProviderPresets)
   },
-  /** LP-1：发现 Provider 候选模型（POST `{baseUrl}/v1/models`，仅展示不落库）。 */
+  /** 发现 Provider 候选模型（GET {baseUrl}/v1/models，仅展示不落库）。 */
   discoverProviderModels(id: LongId) {
-    return request.post<any, DiscoveredModel[]>(paths.admin.llmProviderDiscoverModels(id), null, {
+    return request.post<unknown, DiscoveredModel[]>(paths.admin.llmProviderDiscoverModels(id), null, {
       timeout: 15000
     })
   },
   listProviderModels(id: LongId) {
-    return request.get<any, LlmProviderModelResponse[]>(paths.admin.llmProviderModels(id))
+    return request.get<unknown, LlmProviderModelResponse[]>(paths.admin.llmProviderModels(id))
   },
   addProviderModel(id: LongId, modelName: string, isDefault: boolean, tokenLimits?: TokenLimits) {
-    return request.post<any, LlmProviderModelResponse>(paths.admin.llmProviderModelCreate(id), {
+    return request.post<unknown, LlmProviderModelResponse>(paths.admin.llmProviderModelCreate(id), {
       modelName,
       isDefault,
       contextWindowTokens: tokenLimits?.contextWindowTokens ?? null,

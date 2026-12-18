@@ -139,3 +139,12 @@ Final Result
 ```
 
 第一阶段允许 Runtime 继续支持单步/单次执行，不要求一次性完成完整 Tool Loop。
+
+### 模型参数现状（HRD-10，2026-12-18）
+
+- 内部执行链（`ChatModelToolLoop` / `AgentLoopInput`）按 `(provider, model)` 读取
+  `llm_provider_model.context_window_tokens / max_output_tokens` 计算压缩预算与输出预留
+  （缺失回落 `helloai.agent.execution.context-window-tokens` 全局配置）。
+- **`Agent.modelConfig` 的 `temperature` / `max_tokens` 目前不生效**：只做存取与接口透传，
+  内部 loop / 模型构建不消费。已登记差距表 G-067，Agent 编辑弹窗内有字段提示；
+  实际采样参数由平台模型接入配置决定。后续版本接入消费后再更新本条。

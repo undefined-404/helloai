@@ -6,6 +6,7 @@ import lombok.Data;
 
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 执行恢复点（Recovery 消费面读侧暴露）。
@@ -31,6 +32,12 @@ public class RecoveryPointItem {
 
     /** 未闭合轮次内已完成的工具名（按事件序保序去重） */
     private List<String> completedTools;
+
+    /** 未闭合轮次内已失败（success=false）的工具名（按事件序保序去重） */
+    private List<String> failedTools;
+
+    /** 失败工具的 errorMessage（key = callId）；无则空表 */
+    private Map<String, String> toolErrors;
 
     /** 事件流最后一条事件的类型；轨迹为空时为空 */
     private String lastEventType;

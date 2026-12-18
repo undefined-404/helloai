@@ -223,6 +223,7 @@ class SubTaskBackoffClockIT extends AbstractItTestBase {
         assertEquals("PENDING", readStatus());
         assertEquals(2, readAttemptTotal());
         assertNotNull(readLastAttemptTimeInstant(), "人工放行同样推进退避时钟");
-        verify(taskDispatchPort, times(1)).assignNext(eq(PREFERRED_AGENT), eq(SUB), any());
+        // 人工指定入口自 2026-11-29 起走「最高权限」assignNextManual，不再走 assignNext 选人约束预检。
+        verify(taskDispatchPort, times(1)).assignNextManual(PREFERRED_AGENT, SUB);
     }
 }

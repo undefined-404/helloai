@@ -48,6 +48,8 @@ export interface Task {
   derivationReason?: string | null
   // GT-15/B4-1：交付状态轴（与 task.status 正交；任务级 Git 交付面板用）
   deliveryState?: DeliveryState
+  // 任务上下文（列表行/详情返回；TaskList 的「任务详情」从 requirementPackage 读取需求包）
+  context?: Record<string, unknown> | null
 }
 
 // TD-1 交付物原型六类（对齐后端 TaskArchetype）
@@ -160,8 +162,8 @@ export interface SubTask {
    * {@code SubTaskDetail} 的 executionResult 前先经时间线兜底）/ {@code noCandidate} /
    * {@code manualIntervention}（人工介入面板），移动端开工前必须完成迁移。</p>
    */
-  context: Record<string, any> | null
-  scoreFactors: Record<string, any> | null
+  context: Record<string, unknown> | null
+  scoreFactors: Record<string, unknown> | null
   compositeScore: number | null
   scoreGrade: string | null
   deadline: string | null
@@ -214,7 +216,7 @@ export interface PlanDraft {
   constraints?: string | null
   uncertainties?: Uncertainty[] | null
   dependsOnCodes?: string[] | null
-  context?: Record<string, any> | null
+  context?: Record<string, unknown> | null
   updateTime?: string | null
 }
 
@@ -366,7 +368,7 @@ export interface Agent {
   // M4.5: 接入类型，用于前端过滤可派发 Agent（CLI_CLIENT / API_KEY_LLM）
   accessType?: 'CLI_CLIENT' | 'API_KEY_LLM' | string
   modelType: string | null
-  modelConfig: Record<string, any> | null
+  modelConfig: Record<string, unknown> | null
   status: AgentStatus
   score: number
   remark: string | null
@@ -385,7 +387,8 @@ export interface AgentListItem {
   accessType?: 'CLI_CLIENT' | 'API_KEY_LLM' | string
   // V52: 内部 LLM Agent 绑定的 provider:model（编辑弹窗技能区按模型能力渲染），外部 Agent 为 null
   modelType?: string | null
-  apiKey: string
+  /** 读接口只返回不可逆指纹；明文 API Key 仅在注册 / 重置时一次性返回。 */
+  apiKeyFingerprint?: string | null
   description: string
   remark?: string | null
   status: AgentStatus
@@ -410,7 +413,6 @@ export interface AgentDetail extends AgentListItem {
   rewardCount: number
   penaltyCount: number
   totalRewardRecords: number
-  apiKey: string
   modelType: string | null
 }
 
@@ -446,7 +448,7 @@ export interface ActivityLogItem {
   agentId: string
   subTaskId: LongId | null
   action: string
-  detail: Record<string, any> | null
+  detail: Record<string, unknown> | null
   level: string
   source: string
   createTime: string
@@ -512,7 +514,7 @@ export interface ActivityLog {
   agentId: LongId
   subTaskId: LongId | null
   action: string
-  detail: Record<string, any> | null
+  detail: Record<string, unknown> | null
   createTime: string
 }
 
@@ -521,7 +523,7 @@ export interface AgentOutboxEvent {
   eventId: string
   eventType: string
   routingKey: string
-  payload: Record<string, any>
+  payload: Record<string, unknown>
   status: number
   retryCount: number
   errorMsg: string | null
@@ -557,7 +559,7 @@ export interface AgentEventItem {
   step: number | null
   eventType: string
   agentId: LongId | null
-  payload: Record<string, any> | null
+  payload: Record<string, unknown> | null
   createTime: string
 }
 
@@ -578,7 +580,7 @@ export interface TaskTimelineItem {
   eventType: string
   role: string | null
   agentId: LongId | null
-  payload: Record<string, any> | null
+  payload: Record<string, unknown> | null
   createTime: string
 }
 

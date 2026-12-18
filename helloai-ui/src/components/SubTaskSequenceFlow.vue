@@ -75,6 +75,7 @@
 </template>
 
 <script setup lang="ts">
+import { errorDetail } from '@/utils/errors'
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import mermaid from 'mermaid'
 import DOMPurify from 'dompurify'
@@ -225,8 +226,8 @@ async function render() {
       FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onblur']
     })
     chartRef.value.innerHTML = safeSvg
-  } catch (e: any) {
-    renderError.value = '时序图渲染失败：' + (e?.message || String(e))
+  } catch (e: unknown) {
+    renderError.value = '时序图渲染失败：' + errorDetail(e)
     // 保留语法可见以便排查
     if (chartRef.value) chartRef.value.innerHTML = ''
   } finally {

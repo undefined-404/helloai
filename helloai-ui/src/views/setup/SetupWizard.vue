@@ -1,4 +1,4 @@
-﻿<template>
+<template>
   <div class="setup-page">
     <div class="setup-card">
       <div class="setup-header">
@@ -112,7 +112,7 @@ async function handleSubmit() {
     })
     ElMessage.success('初始化完成，请登录')
     router.push('/login')
-  } catch (e: any) { ElMessage.error("初始化失败，请重试") } finally { submitting.value = false }
+  } catch { ElMessage.error("初始化失败，请重试") } finally { submitting.value = false }
 }
 </script>
 

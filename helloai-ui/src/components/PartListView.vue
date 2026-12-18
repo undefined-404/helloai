@@ -37,7 +37,9 @@
         v-else-if="part.type === 'file'"
         class="plv-file"
       >
-        <el-icon class="plv-file-icon"><Document /></el-icon>
+        <el-icon class="plv-file-icon">
+          <Document />
+        </el-icon>
         <span>{{ part.fileName || '附件' }}</span>
         <span
           v-if="part.mimeType"

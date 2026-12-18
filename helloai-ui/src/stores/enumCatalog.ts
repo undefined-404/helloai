@@ -58,7 +58,7 @@ export const useEnumCatalogStore = defineStore('enumCatalog', () => {
     if (loaded.value || loading.value) return
     loading.value = true
     try {
-      items.value = await request.get<any, EnumCatalog>('/enums/catalog')
+      items.value = await request.get<unknown, EnumCatalog>('/enums/catalog')
       loaded.value = true
     } catch {
       // 静默：降级路径见 labelOf / descOf

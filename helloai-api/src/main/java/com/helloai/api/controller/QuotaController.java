@@ -91,8 +91,9 @@ public class QuotaController {
     /**
      * MiniMax Admin API Key 配置状态（脱敏回显，不含明文）。
      *
-     * <p>MiniMax 按量付费余额查询需要 Admin API Key（与推理用普通 API Key 不同）。
-     * 设置页「额度监控」写入，保存即生效。</p>
+     * <p>MiniMax 按量付费余额查询可选用 Admin API Key（与推理用普通 API Key 不同）。
+     * 系统设置页不再提供独立配置入口（推理 Key 的余额查询按供应商计费类型自动路由）；
+     * 本接口仅为兼容既有运维脚本保留。</p>
      */
     @SaCheckPermission("quota:view")
     @GetMapping("/minimax-admin-key")

@@ -83,7 +83,7 @@ class LoopCancellationWiringTest {
             return ToolExecutionResult.success(name, "[]");
         };
 
-        AgentLoopInput input = new AgentLoopInput(model, "sys", "user", toolExecutor, List.of(),
+        AgentLoopInput input = new AgentLoopInput(model, "sys", "user", toolExecutor, named("internal_list_skills"),
                 5, "run-1-1", 1L, 2L, 1, 3L, null, null, null,
                 new LoopCancellation(token, 0L));
 
@@ -114,7 +114,7 @@ class LoopCancellationWiringTest {
         };
         ToolExecutor toolExecutor = (name, args) -> ToolExecutionResult.success(name, "ok");
 
-        AgentLoopInput input = new AgentLoopInput(model, "sys", "user", toolExecutor, List.of(),
+        AgentLoopInput input = new AgentLoopInput(model, "sys", "user", toolExecutor, named("internal_list_skills"),
                 5, "run-1-1", 1L, 2L, 1, 3L, null, null, null,
                 LoopCancellation.of(1, 0));
 
@@ -132,7 +132,7 @@ class LoopCancellationWiringTest {
                 AssistantMessage.builder().content("final").build())), null);
         ToolExecutor toolExecutor = (name, args) -> ToolExecutionResult.success(name, "ok");
 
-        AgentLoopInput input = new AgentLoopInput(model, "sys", "user", toolExecutor, List.of(),
+        AgentLoopInput input = new AgentLoopInput(model, "sys", "user", toolExecutor, named("internal_list_skills"),
                 5, "run-1-1", 1L, 2L, 1, 3L, null, null, null, LoopCancellation.of(60, 1000));
 
         AgentLoopResult result = new ChatModelToolLoop().run(input);
@@ -140,5 +140,20 @@ class LoopCancellationWiringTest {
         assertThat(result.success()).isTrue();
         assertThat(result.text()).isEqualTo("final");
         assertThat(result.finishReason()).isEqualTo("STOP");
+    }
+
+    /** HRD-4：工具必须在本轮 options 的 callbacks 中（否则 loop 层按不可见工具拒绝，不执行）。 */
+    private static List<org.springframework.ai.tool.ToolCallback> named(String... names) {
+        List<org.springframework.ai.tool.ToolCallback> list = new java.util.ArrayList<>();
+        for (String name : names) {
+            list.add(new org.springframework.ai.tool.ToolCallback() {
+                @Override public org.springframework.ai.tool.definition.ToolDefinition getToolDefinition() {
+                    return org.springframework.ai.tool.definition.ToolDefinition.builder()
+                            .name(name).description("test tool").inputSchema("{}").build();
+                }
+                @Override public String call(String toolInput) { return "{}"; }
+            });
+        }
+        return list;
     }
 }

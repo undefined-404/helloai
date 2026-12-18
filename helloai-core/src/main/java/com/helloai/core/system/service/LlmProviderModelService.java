@@ -18,7 +18,7 @@ public interface LlmProviderModelService extends IService<LlmProviderModel> {
      * 批量保存 Provider 的模型配置（多选）。
      *
      * <p>逻辑：先删除该 Provider 的所有现有模型，再插入新选择的模型。
-     * 必须保证至少有一个模型，且必须指定一个默认模型。</p>
+     * 第一次添加/批量配置仍要求至少选择一个模型并指定默认模型；之后可单独禁用或删除任意模型。</p>
      *
      * @param providerId   Provider ID
      * @param providerCode Provider Code（冗余）
@@ -66,7 +66,7 @@ public interface LlmProviderModelService extends IService<LlmProviderModel> {
      *
      * @param providerId Provider ID
      * @param modelName  模型名称
-     * @throws com.helloai.common.base.BizException 当删除的是默认模型或最后一个模型时
+     * <p>允许删除默认模型与最后一个模型；删除默认模型时若有其他启用模型会自动切换默认。</p>
      */
     void deleteModel(Long providerId, String modelName);
 

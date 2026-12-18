@@ -10,21 +10,41 @@
           <div class="wb-topbar-text">
             <div class="wb-topbar-name">
               <span class="wb-topbar-name-text">{{ profile.name }}</span>
-              <span v-if="currentTitle" class="wb-topbar-conv-chip">{{ currentTitle }}</span>
+              <span
+                v-if="currentTitle"
+                class="wb-topbar-conv-chip"
+              >{{ currentTitle }}</span>
             </div>
-            <div class="wb-topbar-sub">{{ profile.identity }} · {{ modelLabel }}</div>
+            <div class="wb-topbar-sub">
+              {{ profile.identity }} · {{ modelLabel }}
+            </div>
           </div>
         </div>
         <div class="wb-topbar-ops">
-          <span class="wb-model-chip" :title="modelChipTitle">
+          <span
+            class="wb-model-chip"
+            :title="modelChipTitle"
+          >
             <span class="wb-model-dot" />
             <span>{{ modelLabel }}</span>
           </span>
-          <button class="wb-icon-btn" type="button" title="历史对话" @click="openHistory">
+          <button
+            class="wb-icon-btn"
+            type="button"
+            title="历史对话"
+            @click="openHistory"
+          >
             <el-icon><Clock /></el-icon>
           </button>
-          <el-dropdown trigger="click" @command="onTopCommand">
-            <button class="wb-icon-btn" type="button" title="更多操作">
+          <el-dropdown
+            trigger="click"
+            @command="onTopCommand"
+          >
+            <button
+              class="wb-icon-btn"
+              type="button"
+              title="更多操作"
+            >
               <el-icon><MoreFilled /></el-icon>
             </button>
             <template #dropdown>
@@ -42,12 +62,20 @@
       </header>
 
       <!-- 舞台：空闲态 / 对话态 -->
-      <div ref="stageEl" class="wb-stage">
-        <div v-if="isIdle" class="wb-idle">
+      <div
+        ref="stageEl"
+        class="wb-stage"
+      >
+        <div
+          v-if="isIdle"
+          class="wb-idle"
+        >
           <div class="wb-idle-icon">
             <el-icon><MagicStick /></el-icon>
           </div>
-          <h1 class="wb-idle-title">你好，今天想让 AI 帮你做什么？</h1>
+          <h1 class="wb-idle-title">
+            你好，今天想让 AI 帮你做什么？
+          </h1>
           <p class="wb-idle-desc">
             描述你想做的事情，或直接向 AI 助手提问——它会解答疑问、帮你梳理思路。
           </p>
@@ -71,14 +99,24 @@
           </div>
         </div>
 
-        <div v-else class="wb-thread">
-          <div v-if="convertMode" class="wb-convert-dock">
+        <div
+          v-else
+          class="wb-thread"
+        >
+          <div
+            v-if="convertMode"
+            class="wb-convert-dock"
+          >
             <div class="wb-convert-hint">
               <span class="wb-convert-hint-left">
                 <el-icon><Tickets /></el-icon>
                 <span>多选模式：勾选左侧消息，可把多轮对话合并为一条任务</span>
               </span>
-              <button class="wb-convert-hint-exit" type="button" @click="cancelConvert">
+              <button
+                class="wb-convert-hint-exit"
+                type="button"
+                @click="cancelConvert"
+              >
                 退出多选
                 <el-icon><ArrowUp /></el-icon>
               </button>
@@ -90,7 +128,10 @@
             class="wb-msg"
             :class="row.msg.role === 'user' ? 'is-user' : 'is-assistant'"
           >
-            <span v-if="convertMode" class="wb-msg-check">
+            <span
+              v-if="convertMode"
+              class="wb-msg-check"
+            >
               <span
                 class="wb-check"
                 :class="{ 'is-checked': isConvertSelected(row.msg) }"
@@ -98,30 +139,54 @@
                 :aria-checked="isConvertSelected(row.msg)"
                 @click="onConvertCheckboxChange(row.msg, !isConvertSelected(row.msg))"
               >
-                <svg v-if="isConvertSelected(row.msg)" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-                  <path d="M1.6 5.2 3.9 7.5 8.4 2.5" fill="none" stroke="#FFFFFF" stroke-width="1.8"
-                        stroke-linecap="round" stroke-linejoin="round" />
+                <svg
+                  v-if="isConvertSelected(row.msg)"
+                  width="10"
+                  height="10"
+                  viewBox="0 0 10 10"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M1.6 5.2 3.9 7.5 8.4 2.5"
+                    fill="none"
+                    stroke="#FFFFFF"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
                 </svg>
               </span>
             </span>
-            <span v-if="row.msg.role === 'assistant'" class="wb-msg-avatar">
+            <span
+              v-if="row.msg.role === 'assistant'"
+              class="wb-msg-avatar"
+            >
               <el-icon><MagicStick /></el-icon>
             </span>
             <div class="wb-msg-col">
               <!-- 联网搜索查验条（历史消息）：与需求对话同一组件，payload 有 trace 才渲染 -->
-              <WebSearchBar v-if="row.webSearch" :trace="row.webSearch" />
+              <WebSearchBar
+                v-if="row.webSearch"
+                :trace="row.webSearch"
+              />
               <!-- 历史过程区：思考 + 检索步骤随 payload 落库，默认折叠、可展开回看 -->
               <div
                 v-if="row.process && (row.process.thinking || (row.process.steps && row.process.steps.length))"
                 class="wb-process"
               >
-                <div class="wb-process-head" @click="toggleHistoryProcess(row.msg.id)">
+                <div
+                  class="wb-process-head"
+                  @click="toggleHistoryProcess(row.msg.id)"
+                >
                   <span>{{ historyProcessHeadline(row.process) }}</span>
                   <span class="wb-process-toggle">
                     {{ expandedHistoryProcess === String(row.msg.id) ? '收起' : '展开' }}
                   </span>
                 </div>
-                <div v-if="expandedHistoryProcess === String(row.msg.id)" class="wb-process-body">
+                <div
+                  v-if="expandedHistoryProcess === String(row.msg.id)"
+                  class="wb-process-body"
+                >
                   <div
                     v-for="(step, si) in row.process.steps || []"
                     :key="`hstep-${si}`"
@@ -129,30 +194,58 @@
                   >
                     {{ step }}
                   </div>
-                  <div v-if="row.process.thinking" class="wb-process-thinking">
-                    <MarkdownView compact :content="row.process.thinking" />
+                  <div
+                    v-if="row.process.thinking"
+                    class="wb-process-thinking"
+                  >
+                    <MarkdownView
+                      compact
+                      :content="row.process.thinking"
+                    />
                   </div>
                 </div>
               </div>
-              <div class="wb-bubble" :class="{ 'is-user': row.msg.role === 'user' }">
+              <div
+                class="wb-bubble"
+                :class="{ 'is-user': row.msg.role === 'user' }"
+              >
                 <MarkdownView
                   v-if="row.msg.role === 'assistant' && row.msg.content.trim()"
                   :content="row.msg.content"
                 />
-                <div v-else-if="row.msg.role === 'assistant'" class="wb-msg-empty">
+                <div
+                  v-else-if="row.msg.role === 'assistant'"
+                  class="wb-msg-empty"
+                >
                   助手未返回内容（可能是模型服务繁忙），请重试。
                 </div>
-                <template v-else>{{ row.msg.content }}</template>
+                <template v-else>
+                  {{ row.msg.content }}
+                </template>
               </div>
-              <div v-if="row.msg.role === 'user'" class="wb-msg-meta">
+              <div
+                v-if="row.msg.role === 'user'"
+                class="wb-msg-meta"
+              >
                 <span class="wb-msg-time">{{ messageTime(row.msg.createTime) }}</span>
                 <span class="wb-msg-me"><el-icon><User /></el-icon></span>
               </div>
-              <div v-if="row.msg.role === 'assistant'" class="wb-msg-actions">
-                <button class="wb-act" type="button" @click="copyMessage(row.msg)">
+              <div
+                v-if="row.msg.role === 'assistant'"
+                class="wb-msg-actions"
+              >
+                <button
+                  class="wb-act"
+                  type="button"
+                  @click="copyMessage(row.msg)"
+                >
                   <el-icon><CopyDocument /></el-icon>复制
                 </button>
-                <button class="wb-act" type="button" @click="toTask(row.msg)">
+                <button
+                  class="wb-act"
+                  type="button"
+                  @click="toTask(row.msg)"
+                >
                   <el-icon><Tickets /></el-icon>转为任务
                 </button>
                 <button
@@ -169,7 +262,10 @@
             </div>
           </article>
           <!-- 上轮回复失败（最后一条是已落库的 user 消息）：手动重试条 -->
-          <article v-if="canRetry" class="wb-msg is-assistant">
+          <article
+            v-if="canRetry"
+            class="wb-msg is-assistant"
+          >
             <span class="wb-msg-avatar">
               <el-icon><MagicStick /></el-icon>
             </span>
@@ -189,28 +285,48 @@
             </div>
           </article>
           <!-- 发送中占位气泡：用户消息在服务端落库前先本地回显，避免等待回复期间"消息消失" -->
-          <article v-if="sending && pendingUserText" class="wb-msg is-user">
+          <article
+            v-if="sending && pendingUserText"
+            class="wb-msg is-user"
+          >
             <div class="wb-msg-col">
               <div class="wb-bubble is-user">
                 {{ pendingUserText }}
               </div>
             </div>
           </article>
-          <article v-if="sending" class="wb-msg is-assistant">
+          <article
+            v-if="sending"
+            class="wb-msg is-assistant"
+          >
             <span class="wb-msg-avatar">
               <el-icon><MagicStick /></el-icon>
             </span>
             <div class="wb-msg-col">
               <!-- 过程区：检索步骤 + 推理思考混排；正文开始后自动折叠，可展开回看 -->
-              <div v-if="processSteps.length || thinkingText" class="wb-process">
-                <div class="wb-process-head" @click="thinkingExpanded = !thinkingExpanded">
-                  <el-icon v-if="isProcessRunning" class="is-loading"><Loading /></el-icon>
+              <div
+                v-if="processSteps.length || thinkingText"
+                class="wb-process"
+              >
+                <div
+                  class="wb-process-head"
+                  @click="thinkingExpanded = !thinkingExpanded"
+                >
+                  <el-icon
+                    v-if="isProcessRunning"
+                    class="is-loading"
+                  >
+                    <Loading />
+                  </el-icon>
                   <span>{{ processHeadline }}</span>
                   <span class="wb-process-toggle">
                     {{ thinkingExpanded || isProcessRunning ? '收起' : '展开' }}
                   </span>
                 </div>
-                <div v-if="thinkingExpanded || isProcessRunning" class="wb-process-body">
+                <div
+                  v-if="thinkingExpanded || isProcessRunning"
+                  class="wb-process-body"
+                >
                   <div
                     v-for="(step, si) in processSteps"
                     :key="`step-${si}`"
@@ -218,15 +334,29 @@
                   >
                     {{ step }}
                   </div>
-                  <div v-if="thinkingText" class="wb-process-thinking">
-                    <MarkdownView compact :content="thinkingText" />
+                  <div
+                    v-if="thinkingText"
+                    class="wb-process-thinking"
+                  >
+                    <MarkdownView
+                      compact
+                      :content="thinkingText"
+                    />
                   </div>
                 </div>
               </div>
-              <div v-if="streamText" class="wb-bubble">
+              <div
+                v-if="streamText"
+                class="wb-bubble"
+              >
                 <MarkdownView :content="streamText" />
               </div>
-              <div v-else-if="!thinkingText && !processSteps.length" class="wb-typing">正在思考…</div>
+              <div
+                v-else-if="!thinkingText && !processSteps.length"
+                class="wb-typing"
+              >
+                正在思考…
+              </div>
             </div>
           </article>
         </div>
@@ -235,7 +365,10 @@
       <!-- 输入区 -->
       <div class="wb-composer-wrap">
         <!-- G-059：多选操作栏（与输入框同宽，输入框上方） -->
-        <div v-if="convertMode" class="wb-convert-bar">
+        <div
+          v-if="convertMode"
+          class="wb-convert-bar"
+        >
           <div class="wb-cv-left">
             <span class="wb-cv-icon"><el-icon><Tickets /></el-icon></span>
             <div class="wb-cv-text">
@@ -245,24 +378,56 @@
                 <span class="muted">条消息</span>
                 <span class="tag"><el-icon><CircleCheckFilled /></el-icon>合并为 1 个任务</span>
               </div>
-              <div class="wb-cv-sub">多轮对话会合并为一条任务描述，派发给空闲 Agent</div>
+              <div class="wb-cv-sub">
+                多轮对话会合并为一条任务描述，派发给空闲 Agent
+              </div>
             </div>
           </div>
           <div class="wb-cv-actions">
-            <button class="wb-cv-btn ghost" type="button" :disabled="convertMessageList.length === 0 || convertAllSelected" @click="convertSelectAll">全选</button>
-            <button class="wb-cv-btn plain" type="button" :disabled="convertSelectionEmpty" @click="convertClearAll">取消全选</button>
-            <span class="wb-cv-divider"></span>
-            <button class="wb-cv-btn outline" type="button" @click="cancelConvert">取消</button>
-            <button class="wb-cv-btn primary" type="button"
-                    :disabled="convertSelectionEmpty || convertSubmitting" @click="confirmConvert">
+            <button
+              class="wb-cv-btn ghost"
+              type="button"
+              :disabled="convertMessageList.length === 0 || convertAllSelected"
+              @click="convertSelectAll"
+            >
+              全选
+            </button>
+            <button
+              class="wb-cv-btn plain"
+              type="button"
+              :disabled="convertSelectionEmpty"
+              @click="convertClearAll"
+            >
+              取消全选
+            </button>
+            <span class="wb-cv-divider" />
+            <button
+              class="wb-cv-btn outline"
+              type="button"
+              @click="cancelConvert"
+            >
+              取消
+            </button>
+            <button
+              class="wb-cv-btn primary"
+              type="button"
+              :disabled="convertSelectionEmpty || convertSubmitting"
+              @click="confirmConvert"
+            >
               <el-icon><TopRight /></el-icon>转为任务
             </button>
           </div>
         </div>
-        <div class="wb-composer" :class="{ 'is-convert-disabled': convertMode }">
+        <div
+          class="wb-composer"
+          :class="{ 'is-convert-disabled': convertMode }"
+        >
           <!-- 技能 / 附件 胶囊条（选技能只挂载不发送；附件上传后即时可见）
                ATT-3：附件胶囊可点击切换「本轮是否参与」，与需求对话页同一份判定 -->
-          <div v-if="chips.length" class="wb-chips">
+          <div
+            v-if="chips.length"
+            class="wb-chips"
+          >
             <span
               v-for="chip in chips"
               :key="chip.key"
@@ -278,7 +443,10 @@
               </el-icon>
               <el-icon v-else><component :is="chip.icon" /></el-icon>
               <span class="wb-chip-name">{{ chip.name }}</span>
-              <span v-if="chip.state" class="wb-chip-state">{{ chip.state }}</span>
+              <span
+                v-if="chip.state"
+                class="wb-chip-state"
+              >{{ chip.state }}</span>
               <button
                 v-if="chip.remove"
                 class="wb-chip-x"
@@ -311,12 +479,18 @@
                 popper-class="wb-plus-popover"
               >
                 <template #reference>
-                  <button class="wb-plus-btn" type="button" title="技能与文件">
+                  <button
+                    class="wb-plus-btn"
+                    type="button"
+                    title="技能与文件"
+                  >
                     <el-icon><Plus /></el-icon>
                   </button>
                 </template>
                 <div class="wb-plus-menu">
-                  <div class="wb-plus-group-title">技能</div>
+                  <div class="wb-plus-group-title">
+                    技能
+                  </div>
                   <button
                     v-for="pkg in packageSkills"
                     :key="pkg.name"
@@ -330,12 +504,21 @@
                       <span class="wb-plus-name">{{ pkg.name }}</span>
                       <span class="wb-plus-desc">{{ shortSkillDesc(pkg.description) }}</span>
                     </span>
-                    <span v-if="activeSkill === `pkg:${pkg.name}`" class="wb-plus-check">
+                    <span
+                      v-if="activeSkill === `pkg:${pkg.name}`"
+                      class="wb-plus-check"
+                    >
                       <el-icon><Check /></el-icon>
                     </span>
                   </button>
-                  <div class="wb-plus-group-title">文件</div>
-                  <button type="button" class="wb-plus-item" @click="pickFiles">
+                  <div class="wb-plus-group-title">
+                    文件
+                  </div>
+                  <button
+                    type="button"
+                    class="wb-plus-item"
+                    @click="pickFiles"
+                  >
                     <span class="wb-plus-icon"><el-icon><Document /></el-icon></span>
                     <span class="wb-plus-text">
                       <span class="wb-plus-name">添加文件</span>
@@ -404,11 +587,17 @@
                 popper-class="wb-model-popper"
               >
                 <template #reference>
-                  <button class="wb-tool-btn" type="button" :title="modelChipTitle">
+                  <button
+                    class="wb-tool-btn"
+                    type="button"
+                    :title="modelChipTitle"
+                  >
                     <el-icon><MagicStick /></el-icon>
                     <span>{{ modelLabel }}</span>
                     <span class="wb-tool-tag">LLM</span>
-                    <el-icon class="wb-caret"><ArrowDown /></el-icon>
+                    <el-icon class="wb-caret">
+                      <ArrowDown />
+                    </el-icon>
                   </button>
                 </template>
 
@@ -435,13 +624,19 @@
                     >
                       <span class="wb-mp-mark">
                         <el-icon v-if="!currentModelType"><Check /></el-icon>
-                        <span v-else class="wb-mp-dot" />
+                        <span
+                          v-else
+                          class="wb-mp-dot"
+                        />
                       </span>
                       <span class="wb-mp-meta">
                         <span class="wb-mp-name">跟随助理 Agent</span>
                         <span class="wb-mp-desc">未指定时由助理绑定的模型回答</span>
                       </span>
-                      <span v-if="!currentModelType" class="wb-mp-badge">已选</span>
+                      <span
+                        v-if="!currentModelType"
+                        class="wb-mp-badge"
+                      >已选</span>
                     </button>
                     <button
                       v-for="m in modelOptions"
@@ -453,15 +648,24 @@
                     >
                       <span class="wb-mp-mark">
                         <el-icon v-if="m.modelType === currentModelType"><Check /></el-icon>
-                        <span v-else class="wb-mp-dot" />
+                        <span
+                          v-else
+                          class="wb-mp-dot"
+                        />
                       </span>
                       <span class="wb-mp-meta">
                         <span class="wb-mp-name">{{ m.modelName }}</span>
                         <span class="wb-mp-desc">{{ modelDesc(m) }}</span>
                       </span>
-                      <span v-if="m.modelType === currentModelType" class="wb-mp-badge">已选</span>
+                      <span
+                        v-if="m.modelType === currentModelType"
+                        class="wb-mp-badge"
+                      >已选</span>
                     </button>
-                    <div v-if="!modelOptions.length" class="wb-mp-empty">
+                    <div
+                      v-if="!modelOptions.length"
+                      class="wb-mp-empty"
+                    >
                       暂无可用模型，请到「系统设置 › 模型注册」检查供应商密钥
                     </div>
                   </div>
@@ -526,19 +730,44 @@
                     <span>上下文窗口</span>
                     <span class="ctx-ratio">{{ contextUsage ? contextRatioPct : 0 }}%</span>
                   </div>
-                  <div v-if="contextUsage" class="ctx-bar">
-                    <div class="ctx-bar-fill" :style="{ width: contextRatioPct + '%' }" />
+                  <div
+                    v-if="contextUsage"
+                    class="ctx-bar"
+                  >
+                    <div
+                      class="ctx-bar-fill"
+                      :style="{ width: contextRatioPct + '%' }"
+                    />
                   </div>
                   <template v-if="contextUsage">
-                    <div class="ctx-row"><span>系统提示词</span><span>{{ contextUsage.systemPromptTokens }}</span></div>
-                    <div class="ctx-row"><span>系统工具</span><span>{{ contextUsage.toolTokens }}</span></div>
-                    <div class="ctx-row"><span>Skill</span><span>{{ contextUsage.skillTokens }}</span></div>
-                    <div class="ctx-row"><span>消息</span><span>{{ contextUsage.messageTokens }}</span></div>
-                    <div class="ctx-row"><span>其他</span><span>{{ contextUsage.otherTokens }}</span></div>
-                    <div class="ctx-row ctx-total"><span>合计 / 窗口</span><span>{{ contextUsage.totalTokens }} / {{ contextUsage.contextSize }}</span></div>
-                    <div class="ctx-meta">已压缩到 seq {{ contextUsage.compactedUntilSeq }} · 摘要 v{{ contextUsage.summaryVersion }}</div>
+                    <div class="ctx-row">
+                      <span>系统提示词</span><span>{{ contextUsage.systemPromptTokens }}</span>
+                    </div>
+                    <div class="ctx-row">
+                      <span>系统工具</span><span>{{ contextUsage.toolTokens }}</span>
+                    </div>
+                    <div class="ctx-row">
+                      <span>Skill</span><span>{{ contextUsage.skillTokens }}</span>
+                    </div>
+                    <div class="ctx-row">
+                      <span>消息</span><span>{{ contextUsage.messageTokens }}</span>
+                    </div>
+                    <div class="ctx-row">
+                      <span>其他</span><span>{{ contextUsage.otherTokens }}</span>
+                    </div>
+                    <div class="ctx-row ctx-total">
+                      <span>合计 / 窗口</span><span>{{ contextUsage.totalTokens }} / {{ contextUsage.contextSize }}</span>
+                    </div>
+                    <div class="ctx-meta">
+                      已压缩到 seq {{ contextUsage.compactedUntilSeq }} · 摘要 v{{ contextUsage.summaryVersion }}
+                    </div>
                   </template>
-                  <div v-else class="ctx-empty">打开会话后可查看占用</div>
+                  <div
+                    v-else
+                    class="ctx-empty"
+                  >
+                    打开会话后可查看占用
+                  </div>
                   <el-button
                     size="small"
                     type="primary"
@@ -547,7 +776,9 @@
                     :loading="compacting"
                     :disabled="activeId == null"
                     @click="compactContext"
-                  >压缩上下文</el-button>
+                  >
+                    压缩上下文
+                  </el-button>
                 </div>
               </el-popover>
 
@@ -559,7 +790,9 @@
                 :disabled="!input.trim() || sending || enhancing"
                 @click="optimizeInput"
               >
-                <el-icon :class="{ 'is-loading': enhancing }"><MagicStick /></el-icon>
+                <el-icon :class="{ 'is-loading': enhancing }">
+                  <MagicStick />
+                </el-icon>
               </button>
 
               <!-- 语音输入：暂未开放，先置灰 -->
@@ -588,7 +821,9 @@
           </div>
         </div>
         <!-- 页脚：与 Kimi / DeepSeek 网页版同口径，输入框正下方居中一行 -->
-        <p class="wb-disclaimer">内容由 AI 生成，请仔细甄别</p>
+        <p class="wb-disclaimer">
+          内容由 AI 生成，请仔细甄别
+        </p>
       </div>
     </section>
 
@@ -596,7 +831,9 @@
     <aside class="wb-panel">
       <header class="wb-panel-head">
         <div class="wb-panel-title">
-          <el-icon class="wb-panel-icon"><Grid /></el-icon>
+          <el-icon class="wb-panel-icon">
+            <Grid />
+          </el-icon>
           <span>工作台</span>
           <span class="wb-scope-chip">个人</span>
         </div>
@@ -648,8 +885,12 @@
             <div class="wb-status-id">
               <span class="wb-status-avatar"><el-icon><MagicStick /></el-icon></span>
               <div class="wb-status-text">
-                <div class="wb-status-name">{{ profile.name }}</div>
-                <div class="wb-status-model">{{ modelLabel }}</div>
+                <div class="wb-status-name">
+                  {{ profile.name }}
+                </div>
+                <div class="wb-status-model">
+                  {{ modelLabel }}
+                </div>
               </div>
             </div>
             <span class="wb-ready-pill">
@@ -661,7 +902,10 @@
               <span class="wb-metric-label">可用余额</span>
               <span class="wb-metric-value">{{ balanceText }}</span>
             </div>
-            <div v-if="activeId != null" class="wb-metric-row">
+            <div
+              v-if="activeId != null"
+              class="wb-metric-row"
+            >
               <span class="wb-metric-label">上下文</span>
               <span class="wb-metric-value">
                 <template v-if="contextUsage">
@@ -677,14 +921,27 @@
         <!-- 任务概况 -->
         <section class="wb-section wb-section--overview">
           <div class="wb-section-head">
-            <h3 class="wb-section-title">任务概况</h3>
+            <h3 class="wb-section-title">
+              任务概况
+            </h3>
           </div>
           <div class="wb-stat-grid">
-            <div v-for="s in statCards" :key="s.label" class="wb-stat">
-              <div class="wb-stat-label">{{ s.label }}</div>
-              <div class="wb-stat-value">{{ s.value }}</div>
+            <div
+              v-for="s in statCards"
+              :key="s.label"
+              class="wb-stat"
+            >
+              <div class="wb-stat-label">
+                {{ s.label }}
+              </div>
+              <div class="wb-stat-value">
+                {{ s.value }}
+              </div>
               <div class="wb-stat-hint">
-                <span class="wb-stat-dot" :style="{ background: s.color }" />{{ s.hint }}
+                <span
+                  class="wb-stat-dot"
+                  :style="{ background: s.color }"
+                />{{ s.hint }}
               </div>
             </div>
           </div>
@@ -693,25 +950,56 @@
         <!-- 活跃 Agent（内部 LLM 常驻在线 + 外部 Agent 心跳在线者） -->
         <section class="wb-section wb-section--agents">
           <div class="wb-section-head">
-            <h3 class="wb-section-title" :title="AGENT_ROSTER_RULE">活跃 Agent</h3>
+            <h3
+              class="wb-section-title"
+              :title="AGENT_ROSTER_RULE"
+            >
+              活跃 Agent
+            </h3>
             <span class="wb-section-count">{{ activeAgents.length }}</span>
             <!--
               隐藏条数必须显式展示：直接藏掉离线的外部 Agent 会让用户以为「这台不在平台上」，
               而不是「它离线了」（判据「不静默失败」）。
             -->
-            <span v-if="hiddenOfflineAgents > 0" class="wb-section-note" :title="hiddenAgentHint">
+            <span
+              v-if="hiddenOfflineAgents > 0"
+              class="wb-section-note"
+              :title="hiddenAgentHint"
+            >
               隐藏 {{ hiddenOfflineAgents }}
             </span>
-            <span class="wb-section-link" @click="router.push('/agents')">管理</span>
+            <span
+              class="wb-section-link"
+              @click="router.push('/agents')"
+            >管理</span>
           </div>
-          <div v-if="!activeAgents.length" class="wb-empty">暂无可用 Agent</div>
-          <div v-else class="wb-agent-list">
-            <div v-for="a in visibleAgents" :key="String(a.agentId)" class="wb-agent" :title="agentTitle(a)">
-              <span class="wb-agent-avatar" :class="agentRoleClass(a)">
+          <div
+            v-if="!activeAgents.length"
+            class="wb-empty"
+          >
+            暂无可用 Agent
+          </div>
+          <div
+            v-else
+            class="wb-agent-list"
+          >
+            <div
+              v-for="a in visibleAgents"
+              :key="String(a.agentId)"
+              class="wb-agent"
+              :title="agentTitle(a)"
+            >
+              <span
+                class="wb-agent-avatar"
+                :class="agentRoleClass(a)"
+              >
                 <el-icon><component :is="agentIcon(a)" /></el-icon>
               </span>
               <span class="wb-agent-name">{{ a.name }}</span>
-              <span class="wb-agent-status" :class="agentStatusClass(a)">
+              <span
+                class="wb-agent-status"
+                :class="agentStatusClass(a)"
+              >
                 <span class="wb-agent-dot" />{{ agentStatusLabel(a.status) }}
               </span>
             </div>
@@ -721,17 +1009,39 @@
         <!-- 最近任务 -->
         <section class="wb-section wb-section--tasks">
           <div class="wb-section-head">
-            <h3 class="wb-section-title">最近任务</h3>
+            <h3 class="wb-section-title">
+              最近任务
+            </h3>
             <span class="wb-section-count">{{ recentTasks.length }}</span>
-            <span class="wb-section-link" @click="router.push('/tasks')">查看全部</span>
+            <span
+              class="wb-section-link"
+              @click="router.push('/tasks')"
+            >查看全部</span>
           </div>
-          <div v-if="!recentTasks.length" class="wb-empty">暂无进行中的任务</div>
-          <div v-for="t in visibleTasks" :key="String(t.id)" class="wb-task-item">
-            <span class="wb-task-dot" :style="{ background: taskStatusColor(t.status) }" />
+          <div
+            v-if="!recentTasks.length"
+            class="wb-empty"
+          >
+            暂无进行中的任务
+          </div>
+          <div
+            v-for="t in visibleTasks"
+            :key="String(t.id)"
+            class="wb-task-item"
+          >
+            <span
+              class="wb-task-dot"
+              :style="{ background: taskStatusColor(t.status) }"
+            />
             <div class="wb-task-body">
-              <div class="wb-task-title">{{ t.title }}</div>
+              <div class="wb-task-title">
+                {{ t.title }}
+              </div>
               <div class="wb-task-meta">
-                <span class="wb-task-tag" :style="taskTagStyle(t.status)">{{ taskStatusLabel(t.status) }}</span>
+                <span
+                  class="wb-task-tag"
+                  :style="taskTagStyle(t.status)"
+                >{{ taskStatusLabel(t.status) }}</span>
                 <span class="wb-task-time">{{ fmtTime(t.createTime) }}</span>
               </div>
             </div>
@@ -745,7 +1055,9 @@
               :disabled="releasingTaskId === String(t.id)"
               @click.stop="confirmReleaseLease(t)"
             >
-              <el-icon v-if="releasingTaskId === String(t.id)"><Loading /></el-icon>
+              <el-icon v-if="releasingTaskId === String(t.id)">
+                <Loading />
+              </el-icon>
               <span v-else>释放</span>
             </button>
           </div>
@@ -754,25 +1066,47 @@
         <!-- 最近产物 -->
         <section class="wb-section wb-section--artifacts">
           <div class="wb-section-head">
-            <h3 class="wb-section-title">最近产物</h3>
+            <h3 class="wb-section-title">
+              最近产物
+            </h3>
             <span class="wb-section-count">{{ artifacts.length }}</span>
-            <span class="wb-section-link" @click="router.push('/attachments')">更多</span>
+            <span
+              class="wb-section-link"
+              @click="router.push('/attachments')"
+            >更多</span>
           </div>
-          <div v-if="!artifacts.length" class="wb-empty">暂无产物</div>
-          <div v-for="a in visibleArtifacts" :key="a.source + '-' + String(a.id)" class="wb-artifact">
+          <div
+            v-if="!artifacts.length"
+            class="wb-empty"
+          >
+            暂无产物
+          </div>
+          <div
+            v-for="a in visibleArtifacts"
+            :key="a.source + '-' + String(a.id)"
+            class="wb-artifact"
+          >
             <span class="wb-artifact-icon"><el-icon><Document /></el-icon></span>
             <div class="wb-artifact-body">
-              <div class="wb-artifact-name">{{ a.fileName }}</div>
+              <div class="wb-artifact-name">
+                {{ a.fileName }}
+              </div>
               <div class="wb-artifact-sub">
-                {{ sizeLabel(a.fileSize) }}<template v-if="a.contextTitle"> · {{ a.contextTitle }}</template>
+                {{ sizeLabel(a.fileSize) }}<template v-if="a.contextTitle">
+                  · {{ a.contextTitle }}
+                </template>
               </div>
             </div>
-            <button class="wb-icon-btn" type="button" title="下载" @click="downloadArtifact(a)">
+            <button
+              class="wb-icon-btn"
+              type="button"
+              title="下载"
+              @click="downloadArtifact(a)"
+            >
               <el-icon><Download /></el-icon>
             </button>
           </div>
         </section>
-
       </div>
     </aside>
 
@@ -798,8 +1132,17 @@
             <el-icon><Search /></el-icon>
           </template>
         </el-input>
-        <div ref="historyListEl" class="wb-history-list" @scroll="onHistoryScroll">
-          <div v-if="historyLoading && !historyItems.length" class="wb-history-state">加载中…</div>
+        <div
+          ref="historyListEl"
+          class="wb-history-list"
+          @scroll="onHistoryScroll"
+        >
+          <div
+            v-if="historyLoading && !historyItems.length"
+            class="wb-history-state"
+          >
+            加载中…
+          </div>
           <div
             v-for="item in historyItems"
             :key="String(item.id)"
@@ -811,8 +1154,12 @@
             @keydown.enter.prevent="openHistoryItem(item)"
           >
             <div class="wb-history-main">
-              <div class="wb-history-title">{{ displayTitle(item.title) || '未命名对话' }}</div>
-              <div class="wb-history-snippet">{{ item.snippet || '暂无内容' }}</div>
+              <div class="wb-history-title">
+                {{ displayTitle(item.title) || '未命名对话' }}
+              </div>
+              <div class="wb-history-snippet">
+                {{ item.snippet || '暂无内容' }}
+              </div>
             </div>
             <span class="wb-history-time">{{ fmtTime(item.updateTime) }}</span>
             <button
@@ -823,14 +1170,26 @@
               @click.stop="confirmDeleteHistory(item)"
               @keydown.enter.stop.prevent="confirmDeleteHistory(item)"
             >
-              <el-icon v-if="deletingHistoryId === String(item.id)"><Loading /></el-icon>
-              <el-icon v-else><Delete /></el-icon>
+              <el-icon v-if="deletingHistoryId === String(item.id)">
+                <Loading />
+              </el-icon>
+              <el-icon v-else>
+                <Delete />
+              </el-icon>
             </button>
           </div>
-          <div v-if="!historyLoading && !historyItems.length" class="wb-history-state">
+          <div
+            v-if="!historyLoading && !historyItems.length"
+            class="wb-history-state"
+          >
             {{ historyQuery.trim() ? '没有匹配的对话' : '暂无历史对话' }}
           </div>
-          <div v-if="historyItems.length && historyLoading" class="wb-history-state">加载中…</div>
+          <div
+            v-if="historyItems.length && historyLoading"
+            class="wb-history-state"
+          >
+            加载中…
+          </div>
           <div
             v-if="historyItems.length && !historyLoading && !historyHasMore"
             class="wb-history-state wb-history-end"
@@ -842,7 +1201,6 @@
     </el-dialog>
 
     <!-- GT-14-F2：独立项目弹窗已改为 composer 内下拉（见工具条），此处不再挂载 -->
-
   </div>
 </template>
 
@@ -2063,10 +2421,6 @@ const convertMessageList = computed<RequirementMessage[]>(() => messages.value)
 const convertSelectionEmpty = computed(() => convertSelectedIds.value.length === 0)
 const convertAllSelected = computed(() => convertMessageList.value.length > 0
   && convertMessageList.value.every((x) => convertSelectedIds.value.includes(String(x.id))))
-const convertMessagePreview = (m: RequirementMessage) => {
-  const text = (m.content ?? '').replace(/\s+/g, ' ').trim()
-  return text.length <= 120 ? text : `${text.slice(0, 120)}…`
-}
 const isConvertSelected = (m: RequirementMessage) => convertSelectedIds.value.includes(String(m.id))
 const onConvertCheckboxChange = (m: RequirementMessage, value: unknown) => {
   const id = String(m.id)
@@ -2438,6 +2792,14 @@ function startStream() {
   streamAbort = ctrl
   void streamWorkbenchEvents({
     onTaskChange: () => { void loadWorkbench() },
+    // HRD-11：401 已由 streamWorkbenchEvents 触发登出；停止重连（不每 5 秒无限刷）
+    onUnauthorized: () => {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer)
+        reconnectTimer = null
+      }
+      ctrl.abort()
+    },
     onClosed: () => {
       if (ctrl.signal.aborted) return
       reconnectTimer = setTimeout(startStream, 5000)

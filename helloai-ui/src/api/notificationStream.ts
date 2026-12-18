@@ -17,6 +17,11 @@ export interface NotificationStreamHandlers {
   onNotification: () => void
   /** 流结束或建连失败（主动 abort 不回调） */
   onClosed: () => void
+  /**
+   * HRD-11：服务端明确返回 401（会话失效 / 未认证）→ 已触发登出，
+   * 调用方必须停止重连（不能每 5 秒无限重连）。
+   */
+  onUnauthorized?: () => void
 }
 
 export async function streamNotifications(
@@ -38,6 +43,12 @@ export async function streamNotifications(
       headers,
       signal
     })
+    if (resp.status === 401) {
+      // HRD-11：401 不是瞬时网络故障，重连只会无限刷 401 → 登出并交给调用方停连
+      auth.logout()
+      handlers.onUnauthorized?.()
+      return
+    }
     if (!resp.ok || !resp.body) {
       handlers.onClosed()
       return

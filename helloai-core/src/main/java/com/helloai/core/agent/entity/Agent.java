@@ -61,6 +61,13 @@ public class Agent extends BaseEntity {
 
     private String modelType;
 
+    /**
+     * 模型参数覆盖（temperature / max_tokens 等）。
+     *
+     * <p><b>HRD-10 如实说明：当前内部 loop / 模型构建尚未消费本字段</b>（只做存取与接口透传），
+     * 实际生效的采样参数由 ChatModel 接入配置决定。编辑本字段不会改变运行时行为，
+     * 属于已知差距，消费本字段为后续项（见计划 HRD-10 剩余动作）。</p>
+     */
     @TableField(typeHandler = PgJsonbTypeHandler.class)
     private Map<String, Object> modelConfig;
 

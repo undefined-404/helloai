@@ -2030,4 +2030,16 @@ class SubTaskReviewServiceTest {
         verify(subTaskService).complete(SUB_TASK_ID);
     }
 
+
+    @Test
+    @DisplayName("HRD-3：自动核验的 @Async 使用专用线程池 subTaskReviewExecutor（不再挤占 appEventExecutor）")
+    void autoReviewUsesDedicatedExecutor() throws Exception {
+        java.lang.reflect.Method method = SubTaskReviewServiceImpl.class.getMethod(
+                "onSubmittedForReview",
+                com.helloai.core.shared.event.SubTaskSubmittedForReviewEvent.class);
+        org.springframework.scheduling.annotation.Async async =
+                method.getAnnotation(org.springframework.scheduling.annotation.Async.class);
+        assertThat(async).isNotNull();
+        assertThat(async.value()).isEqualTo("subTaskReviewExecutor");
+    }
 }

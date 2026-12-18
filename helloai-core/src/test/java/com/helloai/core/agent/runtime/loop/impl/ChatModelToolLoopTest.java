@@ -1,5 +1,6 @@
 package com.helloai.core.agent.runtime.loop.impl;
 
+import com.helloai.common.config.AgentExecutionProperties;
 import com.helloai.common.constant.AgentEventType;
 import com.helloai.core.agent.event.AgentEventRecorder;
 import com.helloai.core.agent.runtime.loop.AgentLoop;
@@ -26,6 +27,8 @@ import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.tool.ToolCallback;
+import org.springframework.ai.tool.definition.ToolDefinition;
 
 import java.util.ArrayList;
 import java.util.LinkedList;
@@ -319,7 +322,7 @@ class ChatModelToolLoopTest {
                 .enqueue(responseWithText("ok"));
         when(toolExecutor.execute("echo", "{}")).thenReturn(ToolExecutionResult.success("echo", "o"));
 
-        AgentLoopInput input = new AgentLoopInput(model, "s", "u", toolExecutor, List.of(),
+        AgentLoopInput input = new AgentLoopInput(model, "s", "u", toolExecutor, callbacks("echo"),
                 5, "run-1-1", 1L, 10L, 1, 3L, null);
 
         AgentLoopResult result = loop.run(input);
@@ -327,6 +330,77 @@ class ChatModelToolLoopTest {
         assertThat(result.success()).isTrue();
         assertThat(result.toolCallCount()).isEqualTo(1);
         verifyNoInteractions(eventRecorder);
+    }
+
+    @Test
+    @DisplayName("★ HRD-4 模型请求了本轮不可见的工具名 ⇒ 不执行回调，回喂 tool_not_allowed")
+    void shouldRejectToolNotVisibleThisRound() {
+        StubChatModel model = new StubChatModel()
+                .enqueue(responseWithToolCall("tc1", "secret_tool", "{}"))
+                .enqueue(responseWithText("done"));
+
+        AgentLoopInput input = new AgentLoopInput(model, "sys", "user", toolExecutor, callbacks("echo"),
+                AgentLoopInput.DEFAULT_MAX_ITERATIONS, "run-1-1", 1L, 10L, 1, 3L, eventRecorder);
+        AgentLoopResult result = loop.run(input);
+
+        verify(toolExecutor, never()).execute(org.mockito.ArgumentMatchers.eq("secret_tool"), anyString());
+        assertThat(result.success()).isTrue();
+        ToolResponseMessage feedback = (ToolResponseMessage) model.lastMessages()
+                .get(model.lastMessages().size() - 1);
+        assertThat(feedback.getResponses().get(0).responseData()).contains("tool_not_allowed");
+    }
+
+    @Test
+    @DisplayName("★ HRD-10 maxIterations=2：第 1 轮仍可调工具，第 2 轮禁工具兜底（MIN=2 的结构性理由）")
+    void shouldAllowToolInFirstRoundWhenMaxIterationsIsTwo() {
+        StubChatModel model = new StubChatModel()
+                .enqueue(responseWithToolCall("tc1", "echo", "{}"))
+                .enqueue(responseWithText("final"));
+        when(toolExecutor.execute("echo", "{}")).thenReturn(ToolExecutionResult.success("echo", "ok"));
+        AgentLoopInput input = new AgentLoopInput(model, "sys", "user", toolExecutor, callbacks("echo"),
+                2, "run-1-1", 1L, 10L, 1, 3L, eventRecorder);
+
+        AgentLoopResult result = loop.run(input);
+
+        verify(toolExecutor).execute("echo", "{}");
+        assertThat(result.success()).isTrue();
+        assertThat(result.text()).isEqualTo("final");
+    }
+
+    @Test
+    @DisplayName("★ HRD-4 最后两轮（max=3 的第 2/3 轮）禁工具：模型仍返回工具名 ⇒ 不执行")
+    void shouldRejectToolInFinalRoundsWhenToolCallbacksCleared() {
+        StubChatModel model = new StubChatModel()
+                .enqueue(responseWithToolCall("tc1", "echo", "{}"))
+                .enqueue(responseWithToolCall("tc2", "echo", "{}"))
+                .enqueue(responseWithToolCall("tc3", "echo", "{}"));
+        when(toolExecutor.execute("echo", "{}")).thenReturn(ToolExecutionResult.success("echo", "ok"));
+        AgentLoopInput input = new AgentLoopInput(model, "sys", "user", toolExecutor, callbacks("echo"),
+                3, "run-1-1", 1L, 10L, 1, 3L, eventRecorder);
+
+        AgentLoopResult result = loop.run(input);
+
+        // max=3：第 1 轮工具可见；第 2/3 轮 options 工具清空 ⇒ 即便模型返回 echo 也拒绝（tool_not_allowed）
+        assertThat(result.finishReason()).isEqualTo("MAX_ITERATIONS");
+        verify(toolExecutor, org.mockito.Mockito.times(1)).execute(anyString(), anyString());
+        assertThat(model.lastMessages().stream()
+                .filter(org.springframework.ai.chat.messages.ToolResponseMessage.class::isInstance)
+                .flatMap(m -> ((org.springframework.ai.chat.messages.ToolResponseMessage) m).getResponses().stream())
+                .filter(r -> r.responseData() != null && r.responseData().contains("tool_not_allowed"))
+                .count()).isGreaterThanOrEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("★ HRD-4 allowlist 按轮还原：工具轮后不把限制泄漏给后续调用")
+    void shouldRestoreAllowlistAfterEachRound() {
+        StubChatModel model = new StubChatModel()
+                .enqueue(responseWithToolCall("tc1", "echo", "{}"))
+                .enqueue(responseWithText("done"));
+        when(toolExecutor.execute("echo", "{}")).thenReturn(ToolExecutionResult.success("echo", "o"));
+
+        loop.run(input(model));
+
+        assertThat(com.helloai.core.agent.tool.ToolInvocationContext.allowedTools()).isNull();
     }
 
     @Test
@@ -414,19 +488,90 @@ class ChatModelToolLoopTest {
 
         AgentLoopResult result = loopWithHook.run(input(model));
 
-        verify(extraHook).beforeRequest(anyList(), any(), any(), eq(0));
+        verify(extraHook).beforeRequest(anyList(), any(), any(), eq(0), anyInt(), anyInt());
         verify(extraHook).beforeTerminate(any(AgentLoopTermination.class));
         assertThat(result.success()).isTrue();
         assertThat(result.text()).isEqualTo("done");
     }
 
+    // ────────────── HRD-7：初始 prompt 超预算策略 ──────────────
+
+    @Test
+    @DisplayName("★ HRD-7 初始 prompt 超预算：明确失败、不调用模型（不再反复无效压缩）")
+    void initialPromptOverBudgetFailsFastWithoutCallingModel() {
+        AgentExecutionProperties props = new AgentExecutionProperties();
+        props.setContextCompactionEnabled(true);
+        props.setContextWindowTokens(100);
+        props.setContextCompactionSafetyMarginTokens(0);
+        props.setContextCompactionOutputReserveRatioPercent(0);
+        ChatModelToolLoop tinyLoop = new ChatModelToolLoop(new ContextCompactor(props));
+        StubChatModel model = new StubChatModel().enqueue(responseWithText("never"));
+        AgentLoopInput base = input(model);
+
+        AgentLoopResult result = tinyLoop.run(new AgentLoopInput(base.chatModel(), "system prompt for this test " + "alpha beta gamma ".repeat(400),
+                "user prompt for this test", base.toolExecutor(), base.enabledToolCallbacks(), base.maxIterations(),
+                base.runId(), base.taskId(), base.subTaskId(), base.turn(), base.agentId(), base.eventRecorder(),
+                base.loopCheckpointListener(), base.accessType(), base.cancellation(), base.scene(), base.media()));
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.finishReason()).isEqualTo("ERROR");
+        assertThat(result.errorMessage()).contains("initial prompt exceeds context budget");
+        assertThat(result.iterations()).isZero();
+        assertThat(model.lastMessages()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("★ HRD-7 初始 prompt 超预算在路由窗口重载下同样触发（小窗口）")
+    void initialPromptGuardUsesRoutedWindow() {
+        AgentExecutionProperties props = new AgentExecutionProperties();
+        props.setContextCompactionEnabled(true);
+        props.setContextWindowTokens(1000000);
+        props.setContextCompactionSafetyMarginTokens(0);
+        props.setContextCompactionOutputReserveRatioPercent(0);
+        ChatModelToolLoop loop = new ChatModelToolLoop(new ContextCompactor(props));
+        StubChatModel model = new StubChatModel().enqueue(responseWithText("never"));
+        AgentLoopInput base = input(model);
+        AgentLoopInput tiny = new AgentLoopInput(base.chatModel(), "system prompt for this test " + "alpha beta gamma ".repeat(400),
+                "user prompt for this test", base.toolExecutor(), base.enabledToolCallbacks(), base.maxIterations(),
+                base.runId(), base.taskId(), base.subTaskId(), base.turn(), base.agentId(), base.eventRecorder(),
+                base.loopCheckpointListener(), base.accessType(), base.cancellation(), base.scene(), base.media(),
+                100, 0);
+
+        AgentLoopResult result = loop.run(tiny);
+
+        assertThat(result.errorMessage()).contains("initial prompt exceeds context budget");
+        assertThat(result.errorMessage()).contains("modelWindowTokens=100");
+        assertThat(result.iterations()).isZero();
+        assertThat(model.lastMessages()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("HRD-7 窗口足够大时不触发初始守卫，正常调用模型")
+    void largeWindowDoesNotBlockInitialPrompt() {
+        AgentExecutionProperties props = new AgentExecutionProperties();
+        props.setContextCompactionEnabled(true);
+        props.setContextWindowTokens(1000000);
+        ChatModelToolLoop loop = new ChatModelToolLoop(new ContextCompactor(props));
+        StubChatModel model = new StubChatModel().enqueue(responseWithText("done"));
+        AgentLoopInput base = input(model);
+        AgentLoopInput ok = new AgentLoopInput(base.chatModel(), "system prompt for this test " + "alpha beta gamma ".repeat(400),
+                "user prompt for this test", base.toolExecutor(), base.enabledToolCallbacks(), base.maxIterations(),
+                base.runId(), base.taskId(), base.subTaskId(), base.turn(), base.agentId(), base.eventRecorder(),
+                base.loopCheckpointListener(), base.accessType(), base.cancellation(), base.scene(), base.media(),
+                1048576, 393216);
+
+        AgentLoopResult result = loop.run(ok);
+
+        assertThat(result.success()).isTrue();
+        assertThat(result.text()).isEqualTo("done");
+    }
     private AgentLoopInput input(StubChatModel model) {
-        return new AgentLoopInput(model, "sys", "user", toolExecutor, List.of(),
+        return new AgentLoopInput(model, "sys", "user", toolExecutor, callbacks("echo", "calc", "internal_get_sub_task_detail", "t"),
                 AgentLoopInput.DEFAULT_MAX_ITERATIONS, "run-1-1", 1L, 10L, 1, 3L, eventRecorder);
     }
 
     private AgentLoopInput input(StubChatModel model, LoopCheckpointListener listener) {
-        return new AgentLoopInput(model, "sys", "user", toolExecutor, List.of(),
+        return new AgentLoopInput(model, "sys", "user", toolExecutor, callbacks("echo", "calc", "internal_get_sub_task_detail", "t"),
                 AgentLoopInput.DEFAULT_MAX_ITERATIONS, "run-1-1", 1L, 10L, 1, 3L, eventRecorder, listener);
     }
 
@@ -449,6 +594,21 @@ class ChatModelToolLoopTest {
                 .toolCalls(List.of(new AssistantMessage.ToolCall(id, "function", name, args)))
                 .build();
         return new ChatResponse(List.of(new Generation(message)), null);
+    }
+
+    /** 测试用可见工具目录：本轮模型看到的工具名（与 allowlist 同源）。 */
+    private static List<ToolCallback> callbacks(String... names) {
+        return java.util.Arrays.stream(names).map(name -> (ToolCallback) new ToolCallback() {
+            @Override
+            public ToolDefinition getToolDefinition() {
+                return ToolDefinition.builder().name(name).description(name).inputSchema("{}").build();
+            }
+
+            @Override
+            public String call(String toolInput) {
+                return "direct";
+            }
+        }).toList();
     }
 
     /**

@@ -57,7 +57,7 @@ public class WorkbenchEventHub {
         emitter.onError(e -> remove.run());
         if (!send(emitter, "connected", "ok")) {
             emitters.remove(registration);
-            emitter.complete();
+            completeQuietly(emitter);
         }
         return emitter;
     }
@@ -86,7 +86,6 @@ public class WorkbenchEventHub {
         for (Emitter registration : emitters) {
             if (!send(registration.emitter(), "ping", "1")) {
                 emitters.remove(registration);
-                registration.emitter().complete();
             }
         }
     }
@@ -115,7 +114,6 @@ public class WorkbenchEventHub {
             }
             if (!send(registration.emitter(), "task", data)) {
                 emitters.remove(registration);
-                registration.emitter().complete();
             }
         }
     }
@@ -127,6 +125,19 @@ public class WorkbenchEventHub {
         } catch (IOException | IllegalStateException e) {
             log.debug("工作台推送连接已失效: event={}, err={}", event, e.getMessage());
             return false;
+        }
+    }
+
+    /**
+     * 仅用于请求线程内的建连收尾。心跳 / 事件推送线程发现连接已失效时<b>只从注册表摘除</b>，
+     * 不再调用 {@code complete()}：客户端断开后容器线程已完成 error dispatch，非容器线程再 complete
+     * 会触发 Tomcat「A non-container thread attempted to use AsyncContext」异常。收尾交给容器。
+     */
+    private static void completeQuietly(SseEmitter emitter) {
+        try {
+            emitter.complete();
+        } catch (IllegalStateException e) {
+            log.debug("工作台推送连接收尾跳过: {}", e.getMessage());
         }
     }
 }

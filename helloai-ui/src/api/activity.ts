@@ -11,6 +11,6 @@ import type { ActivityLogItem, LongId } from '@/types'
  */
 export const activityApi = {
   list(params?: { agentId?: LongId; subTaskId?: LongId; page?: number }) {
-    return request.get<any, ActivityLogItem[]>(paths.activity.list, { params: { page: 0, ...params } })
+    return request.get<unknown, ActivityLogItem[]>(paths.activity.list, { params: { page: 0, ...params } })
   }
 }

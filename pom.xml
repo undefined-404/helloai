@@ -65,8 +65,9 @@
              scripts/ci/check-arch-freeze.sh 的「组 5」零容忍规则拦截，不进基线计数体系。 -->
         <jgit.version>7.8.1.202611041320-r</jgit.version>
 
-        <!-- 打包时默认跳过测试执行，需要跑测试时加 -DskipTests=false -->
-        <skipTests>true</skipTests>
+        <!-- 测试默认执行（HRD-3：本地 mvn test / package 不再静默跑 0 个用例）。
+             需要跳过时由打包链路显式传 -DskipTests（Dockerfile 已显式传）。 -->
+        <skipTests>false</skipTests>
     </properties>
 
     <modules>

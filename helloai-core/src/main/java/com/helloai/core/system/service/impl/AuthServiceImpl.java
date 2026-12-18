@@ -65,7 +65,8 @@ public class AuthServiceImpl implements AuthService {
 
         StpUtil.login(user.getId());
         String token = StpUtil.getTokenValue();
-        AdminSession session = new AdminSession(token, user.getId(), user.getUsername(), user.getNickname());
+        AdminSession session = new AdminSession(token, user.getId(), user.getUsername(), user.getNickname(),
+                mustChangePassword(user));
 
         log.info("管理员登录成功: username={}, id={}", username, user.getId());
         return session;
@@ -93,7 +94,8 @@ public class AuthServiceImpl implements AuthService {
         if (user == null || !SysUserStatus.ACTIVE.name().equals(user.getStatus())) {
             throw new BizException(401, "管理员登录已过期，请重新登录");
         }
-        return new AdminSession(token, user.getId(), user.getUsername(), user.getNickname());
+        return new AdminSession(token, user.getId(), user.getUsername(), user.getNickname(),
+                mustChangePassword(user));
     }
 
     /**
@@ -120,7 +122,13 @@ public class AuthServiceImpl implements AuthService {
         if (user == null || !SysUserStatus.ACTIVE.name().equals(user.getStatus())) {
             throw new BizException(401, "管理员登录已过期，请重新登录");
         }
-        return new AdminSession(token, user.getId(), user.getUsername(), user.getNickname());
+        return new AdminSession(token, user.getId(), user.getUsername(), user.getNickname(),
+                mustChangePassword(user));
+    }
+
+    /** HRD-2：must_change_password = 1 的账号登录后必须先改密。 */
+    private static boolean mustChangePassword(SysUser user) {
+        return user != null && Integer.valueOf(1).equals(user.getMustChangePassword());
     }
 
     /**

@@ -59,7 +59,7 @@ export interface SchemaHistoryRow {
 export const announcementApi = {
   /** 当前置顶公告 + 我的已读位（登录可读）。开关 OFF / 无已发布 → null。 */
   published(): Promise<PublishedAnnouncement | null> {
-    return request.get<any, PublishedAnnouncement | null>(paths.announcement.published)
+    return request.get<unknown, PublishedAnnouncement | null>(paths.announcement.published)
   },
   /** 上报已读版本（登录，幂等单调递增）。 */
   markSeen(id: string | number, version: number) {
@@ -67,11 +67,11 @@ export const announcementApi = {
   },
   /** 公告未读数（登录可读，并入铃铛角标）。开关 OFF → 0。 */
   unreadCount(): Promise<number> {
-    return request.get<any, number>(paths.announcement.unreadCount)
+    return request.get<unknown, number>(paths.announcement.unreadCount)
   },
   /** 管理侧：当前工作副本（notice:view）。无草稿 → null。 */
   manage(): Promise<AnnouncementDraft | null> {
-    return request.get<any, AnnouncementDraft | null>(paths.announcement.manage)
+    return request.get<unknown, AnnouncementDraft | null>(paths.announcement.manage)
   },
   /** 管理侧：保存草稿（notice:edit）。 */
   saveDraft(data: { title: string; body: string }) {
@@ -79,7 +79,7 @@ export const announcementApi = {
   },
   /** 管理侧：发布（notice:edit，version+1 + 写 revision）。 */
   publish(): Promise<AnnouncementDraft> {
-    return request.post<any, AnnouncementDraft>(paths.announcement.publish)
+    return request.post<unknown, AnnouncementDraft>(paths.announcement.publish)
   },
   /** 管理侧：归档（notice:edit）。 */
   archive() {
@@ -87,10 +87,10 @@ export const announcementApi = {
   },
   /** 管理侧：发布历史快照（notice:view，按版本倒序）。 */
   history(): Promise<AnnouncementRevision[]> {
-    return request.get<any, AnnouncementRevision[]>(paths.announcement.history)
+    return request.get<unknown, AnnouncementRevision[]>(paths.announcement.history)
   },
   /** 管理侧：迁移历史只读辅助视图（notice:view）。 */
   schemaHistory(): Promise<SchemaHistoryRow[]> {
-    return request.get<any, SchemaHistoryRow[]>(paths.announcement.schemaHistory)
+    return request.get<unknown, SchemaHistoryRow[]>(paths.announcement.schemaHistory)
   }
 }

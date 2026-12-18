@@ -162,7 +162,8 @@ class AgentRuntimeContextAssemblerTest {
                 agentSessionService, conversationService, attachmentPort,
                 new AttachmentMediaAssembler(attachmentPort, chatAttachmentMediaPort),
                 conversationMediaRefPort, imageInputCapabilityPolicy, subTaskQueryPort,
-                agentEventRecorder, agentEventQueryService, sensitiveScanRecorder, executionProgressRecorder);
+                agentEventRecorder, agentEventQueryService, sensitiveScanRecorder, executionProgressRecorder,
+                null);
         // 默认「模型支持看图」：让既有媒体装载用例不受能力闸干扰（能力闸另由专门用例覆盖）。
         // 必须 lenient —— 状态守卫 / fail-close 等用例根本不走到媒体装载，严格桩会报
         // UnnecessaryStubbing 而整类红。

@@ -38,10 +38,18 @@ public class AgentSessionServiceImpl implements AgentSessionService {
         try {
             AgentSession existing = agentSessionMapper.selectLatestActiveBySubTaskId(subTaskId);
             if (existing != null && existing.getTurn() != null && existing.getTurn() == turn) {
-                // 同 turn 重入：刷新快照与 step，不重复建行
-                existing.setStep(step);
-                existing.setSnapshot(snapshot != null ? snapshot : Map.of());
-                agentSessionMapper.updateById(existing);
+                // 同 turn 重入：刷新快照与 step，不重复建行。
+                // HRD-8：条件写（仅仍 ACTIVE + turn 匹配），被并发回收则旧写入被拒，不复活旧会话。
+                // 同 turn 重入的 snapshot 是本次装配事实（原实现覆写，不保留上次诊断字段）；
+                // 同时沿用原键集合，避免「snapshot 为空 Map」与 Jackson 序列化差异引入行为变化。
+                Map<String, Object> merged = snapshot != null
+                        ? new LinkedHashMap<>(snapshot) : new LinkedHashMap<>();
+                int updated = agentSessionMapper.updateActiveSnapshot(
+                        existing.getId(), subTaskId, turn, step, merged);
+                if (updated == 0) {
+                    log.info("AgentSession.start 条件写未命中（会话已被回收 / turn 已变化），旧写入丢弃: "
+                            + "subTaskId={}, turn={}", subTaskId, turn);
+                }
                 return;
             }
             AgentSession session = new AgentSession();
@@ -91,8 +99,13 @@ public class AgentSessionServiceImpl implements AgentSessionService {
             Map<String, Object> snapshot = active.getSnapshot() != null
                     ? new LinkedHashMap<>(active.getSnapshot()) : new LinkedHashMap<>();
             snapshot.put("loop", loopStateMap(checkpoint));
-            active.setSnapshot(snapshot);
-            agentSessionMapper.updateById(active);
+            // HRD-8：条件写（仅仍 ACTIVE + turn 匹配）；0 行表示已被回收，旧检查点不得写回
+            int updated = agentSessionMapper.updateActiveLoopCheckpoint(
+                    active.getId(), subTaskId, turn, snapshot);
+            if (updated == 0) {
+                log.info("AgentSession.saveLoopCheckpoint 条件写未命中（会话已被回收 / turn 已变化），"
+                        + "旧检查点丢弃: subTaskId={}, turn={}", subTaskId, turn);
+            }
         } catch (Exception e) {
             log.warn("AgentSession.saveLoopCheckpoint 写入失败（best-effort 不阻断执行链）: subTaskId={}, turn={}, err={}",
                     subTaskId, turn, e.getMessage());

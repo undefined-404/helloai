@@ -69,18 +69,26 @@ function shouldLetCallerHandleError(url: string | undefined, method?: string): b
  * 仅识别有 list 数组 + total 字段的对象结构（即 PageResult 形状），原地转 Number，
  * 避免每个调用方各自打补丁。
  */
-function normalizePageResult(data: any): any {
+type PageResultLike = {
+  list: unknown[]
+  total?: unknown
+  pages?: unknown
+  current?: unknown
+}
+
+function normalizePageResult(data: unknown): unknown {
   if (
     data
     && typeof data === 'object'
     && !Array.isArray(data)
-    && Array.isArray((data as any).list)
-    && 'total' in (data as any)
+    && Array.isArray((data as PageResultLike).list)
+    && 'total' in data
   ) {
+    const page = data as PageResultLike
     // 字段清单与后端 PageResult（list / total / pages / current）保持一致
-    if ((data as any).total != null) (data as any).total = Number((data as any).total) || 0
-    if ((data as any).pages != null) (data as any).pages = Number((data as any).pages) || 1
-    if ((data as any).current != null) (data as any).current = Number((data as any).current) || 1
+    if (page.total != null) page.total = Number(page.total) || 0
+    if (page.pages != null) page.pages = Number(page.pages) || 1
+    if (page.current != null) page.current = Number(page.current) || 1
   }
   return data
 }
@@ -123,6 +131,7 @@ instance.interceptors.request.use((config: InternalAxiosRequestConfig) => {
 })
 
 instance.interceptors.response.use(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- axios 拦截器的泛型无法用 unknown 收窄（返回 R<T> 而非 AxiosResponse）
   (response: AxiosResponse<R<any>>) => {
     // 非 JSON 通道（blob / text / arraybuffer / document / stream 等）原样放行，
     // 不做 R 包裹体解析；调用方直接读 response.data / response.headers。
@@ -130,6 +139,7 @@ instance.interceptors.response.use(
     // 默认 responseType 缺失时按 'json' 走常规 R 解析路径。
     const rt = response.config.responseType
     if (rt && rt !== 'json') {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- blob/text 透传分支必须返回 AxiosResponse，与 R<T> 的调用方类型不同
       return response as any
     }
     const res = response.data

@@ -81,7 +81,7 @@ public class ExecutionResultHandler {
     private final ExecutionOutputParser executionOutputParser;
     private final ExecutorDoneIssuesBackfiller executorDoneIssuesBackfiller;
     /**
-     * 事件记录器（AGENT_COMPLETED 埋点）。
+     * 事件记录器（AGENT_RESULT_SUBMITTED 结果回写埋点；HRD-8 起不与 turn 终态 AGENT_COMPLETED 重复）。
      *
      * <p><b>★事务语义</b>：{@code record} 与<b>本类事务合并</b>
      * （{@code @Transactional(REQUIRED)}），任一遍写失败会把共享事务标记 rollback-only
@@ -476,7 +476,8 @@ public class ExecutionResultHandler {
                             "executor", report.getExecutorName(),
                             "tokens", report.getTokenUsage(),
                             "idempotencyKey", report.getIdempotencyKey()));
-            // AGENT_COMPLETED（Turn 端点事件 step=0；失败路径不发，ADR §5.3）
+            // AGENT_RESULT_SUBMITTED（结果回写事实；HRD-8 起不再重复写 AGENT_COMPLETED——
+            // 后者是 RuntimeTurnExecutor 的 turn 终态完成语义，唯一写点在那里）。
             // ★HIGH-3：不捕获。record 与本事务合并（REQUIRED），insert 失败即标记 rollback-only，
             //   try-catch 挡不住回滚——若包成「write-only 降级不阻断」，catch 后仍会 publish/推进子任务
             //   状态（全是注定回滚的空转），最终在 commit 处抛 UnexpectedRollbackException，离根因
@@ -485,7 +486,7 @@ public class ExecutionResultHandler {
                     AgentEventContextResolver.resolveRunId(subTask.taskId()),
                     subTask.taskId(), report.getSubTaskId(),
                     AgentEventContextResolver.resolveTurn(subTask.reworkCount(), subTask.attemptTotal()), 0,
-                    AgentEventType.AGENT_COMPLETED, report.getAgentId(),
+                    AgentEventType.AGENT_RESULT_SUBMITTED, report.getAgentId(),
                     safeMap("success", report.isSuccess(),
                             "source", report.getSource(),
                             "executor", report.getExecutorName(),

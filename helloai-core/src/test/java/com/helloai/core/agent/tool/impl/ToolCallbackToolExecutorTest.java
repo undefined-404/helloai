@@ -162,6 +162,44 @@ class ToolCallbackToolExecutorTest {
         when(toolCallbackProvider.getToolCallbacks()).thenReturn(new ToolCallback[]{echo});
     }
 
+    @Test
+    @DisplayName("★ HRD-4 执行层强校验：工具不在本轮 allowlist 内 ⇒ tool_not_allowed，回调不被调用")
+    void shouldRejectToolOutsideCurrentAllowlist() {
+        stubCatalog();
+        try {
+            ToolInvocationContext.bind(11L, 22L);
+            ToolInvocationContext.restrictTools(java.util.Set.of("other_tool"));
+
+            ToolExecutionResult result = new ToolCallbackToolExecutor(toolCallbackProvider)
+                    .execute("echo", "{}");
+
+            assertThat(result.success()).isFalse();
+            assertThat(result.errorMessage()).startsWith("tool_not_allowed");
+            verify(echo, never()).call(org.mockito.ArgumentMatchers.anyString());
+        } finally {
+            ToolInvocationContext.unbind();
+        }
+    }
+
+    @Test
+    @DisplayName("工具在本轮 allowlist 内 ⇒ 正常执行")
+    void shouldExecuteToolInsideCurrentAllowlist() {
+        stubCatalog();
+        when(echo.call("{}")).thenReturn("ok");
+        try {
+            ToolInvocationContext.bind(11L, 22L);
+            ToolInvocationContext.restrictTools(java.util.Set.of("echo"));
+
+            ToolExecutionResult result = new ToolCallbackToolExecutor(toolCallbackProvider)
+                    .execute("echo", "{}");
+
+            assertThat(result.success()).isTrue();
+            assertThat(result.output()).isEqualTo("ok");
+        } finally {
+            ToolInvocationContext.unbind();
+        }
+    }
+
     private static org.springframework.ai.tool.definition.ToolDefinition definition(String name) {
         org.springframework.ai.tool.definition.ToolDefinition d =
                 mock(org.springframework.ai.tool.definition.ToolDefinition.class);

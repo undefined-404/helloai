@@ -74,11 +74,12 @@ class AgentSessionServiceImplTest {
 
         agentSessionService.start(33L, 22L, 11L, 1, 2, Map.of("depCount", 2));
 
-        ArgumentCaptor<AgentSession> cap = ArgumentCaptor.forClass(AgentSession.class);
-        verify(agentSessionMapper).updateById(cap.capture());
-        assertThat(cap.getValue().getId()).isEqualTo(9L);
-        assertThat(cap.getValue().getStep()).isEqualTo(2);
-        assertThat(cap.getValue().getSnapshot()).containsEntry("depCount", 2);
+        ArgumentCaptor<Map<String, Object>> cap = ArgumentCaptor.forClass(Map.class);
+        verify(agentSessionMapper).updateActiveSnapshot(org.mockito.ArgumentMatchers.eq(9L),
+                org.mockito.ArgumentMatchers.eq(22L), org.mockito.ArgumentMatchers.eq(1),
+                org.mockito.ArgumentMatchers.eq(2), cap.capture());
+        assertThat(cap.getValue()).containsEntry("depCount", 2);
+        verify(agentSessionMapper, never()).updateById(any(AgentSession.class));
         verify(agentSessionMapper, never()).insert(any(AgentSession.class));
     }
 
@@ -146,10 +147,10 @@ class AgentSessionServiceImplTest {
         agentSessionService.saveLoopCheckpoint(22L, 1,
                 new LoopCheckpoint(2, 3, 6, List.of("pullTasks", "submitResult")));
 
-        ArgumentCaptor<AgentSession> cap = ArgumentCaptor.forClass(AgentSession.class);
-        verify(agentSessionMapper).updateById(cap.capture());
-        assertThat(cap.getValue().getId()).isEqualTo(9L);
-        Map<String, Object> snapshot = cap.getValue().getSnapshot();
+        ArgumentCaptor<Map<String, Object>> cap = ArgumentCaptor.forClass(Map.class);
+        verify(agentSessionMapper).updateActiveLoopCheckpoint(org.mockito.ArgumentMatchers.eq(9L),
+                org.mockito.ArgumentMatchers.eq(22L), org.mockito.ArgumentMatchers.eq(1), cap.capture());
+        Map<String, Object> snapshot = cap.getValue();
         assertThat(snapshot).containsEntry("skills", List.of("eng"));
         @SuppressWarnings("unchecked")
         Map<String, Object> loop = (Map<String, Object>) snapshot.get("loop");
@@ -201,7 +202,9 @@ class AgentSessionServiceImplTest {
         active.setStatus(SessionStatus.ACTIVE.name());
         active.setSnapshot(Map.of());
         when(agentSessionMapper.selectLatestActiveBySubTaskId(22L)).thenReturn(active);
-        doThrow(new RuntimeException("db down")).when(agentSessionMapper).updateById(any(AgentSession.class));
+        doThrow(new RuntimeException("db down")).when(agentSessionMapper).updateActiveLoopCheckpoint(
+                org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyLong(),
+                org.mockito.ArgumentMatchers.anyInt(), any());
 
         agentSessionService.saveLoopCheckpoint(22L, 1, new LoopCheckpoint(1, 1, 4, List.of("echo")));
         // 不抛异常即通过（best-effort）
@@ -315,5 +318,54 @@ class AgentSessionServiceImplTest {
         when(agentSessionMapper.selectLatestBySubTaskId(22L)).thenThrow(new RuntimeException("db down"));
 
         assertThat(agentSessionService.findLatestInterrupted(22L)).isNull();
+    }
+
+    // ────────────── HRD-8：条件写（旧循环租约回收后被拒） ──────────────
+
+    @Test
+    @DisplayName("★ HRD-8 start 条件写未命中（已被回收 / 状态不再 ACTIVE）⇒ 旧写入被拒，不复活会话")
+    void shouldRejectStaleStartWriteWhenConditionMisses() {
+        AgentSession existing = new AgentSession();
+        existing.setId(9L);
+        existing.setSubTaskId(22L);
+        existing.setTurn(1);
+        existing.setStatus(SessionStatus.ACTIVE.name());
+        existing.setSnapshot(Map.of("skills", List.of("eng")));
+        when(agentSessionMapper.selectLatestActiveBySubTaskId(22L)).thenReturn(existing);
+        // SQL 的 WHERE status='ACTIVE' 在并发回收后命中 0 行
+        when(agentSessionMapper.updateActiveSnapshot(
+                org.mockito.ArgumentMatchers.eq(9L), org.mockito.ArgumentMatchers.eq(22L),
+                org.mockito.ArgumentMatchers.eq(1), org.mockito.ArgumentMatchers.eq(2), any()))
+                .thenReturn(0);
+
+        agentSessionService.start(33L, 22L, 11L, 1, 2, Map.of("depCount", 2));
+
+        // 旧实现无条件 updateById（会把已回收的行写回 / 覆盖），现在只允许带状态条件的点更新
+        verify(agentSessionMapper, never()).updateById(any(AgentSession.class));
+        verify(agentSessionMapper).updateActiveSnapshot(
+                org.mockito.ArgumentMatchers.eq(9L), org.mockito.ArgumentMatchers.eq(22L),
+                org.mockito.ArgumentMatchers.eq(1), org.mockito.ArgumentMatchers.eq(2), any());
+    }
+
+    @Test
+    @DisplayName("★ HRD-8 saveLoopCheckpoint 条件写未命中（0 行）⇒ 流水不报错、不覆盖已回收会话")
+    void shouldIgnoreStaleLoopCheckpointWrite() {
+        AgentSession active = new AgentSession();
+        active.setId(9L);
+        active.setTurn(1);
+        active.setStatus(SessionStatus.ACTIVE.name());
+        active.setSnapshot(Map.of("skills", List.of("eng")));
+        when(agentSessionMapper.selectLatestActiveBySubTaskId(22L)).thenReturn(active);
+        when(agentSessionMapper.updateActiveLoopCheckpoint(
+                org.mockito.ArgumentMatchers.eq(9L), org.mockito.ArgumentMatchers.eq(22L),
+                org.mockito.ArgumentMatchers.eq(1), any()))
+                .thenReturn(0);
+
+        agentSessionService.saveLoopCheckpoint(22L, 1, new LoopCheckpoint(2, 3, 6, List.of("echo")));
+
+        verify(agentSessionMapper, never()).updateById(any(AgentSession.class));
+        verify(agentSessionMapper).updateActiveLoopCheckpoint(
+                org.mockito.ArgumentMatchers.eq(9L), org.mockito.ArgumentMatchers.eq(22L),
+                org.mockito.ArgumentMatchers.eq(1), any());
     }
 }

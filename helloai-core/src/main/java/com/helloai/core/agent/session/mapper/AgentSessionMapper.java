@@ -2,9 +2,13 @@ package com.helloai.core.agent.session.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.helloai.core.agent.session.entity.AgentSession;
+import com.helloai.core.shared.handler.PgJsonbTypeHandler;
 import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Result;
+import org.apache.ibatis.annotations.ResultMap;
+import org.apache.ibatis.annotations.Results;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
@@ -40,6 +44,9 @@ public interface AgentSessionMapper extends BaseMapper<AgentSession> {
     @Select("SELECT * FROM agent_session "
             + "WHERE sub_task_id = #{subTaskId} AND status = 'ACTIVE' AND deleted = 0 "
             + "ORDER BY create_time DESC, id DESC LIMIT 1")
+    @Results(id = "agentSessionResult", value = {
+            @Result(column = "snapshot", property = "snapshot", typeHandler = PgJsonbTypeHandler.class)
+    })
     AgentSession selectLatestActiveBySubTaskId(@Param("subTaskId") Long subTaskId);
 
     /**
@@ -53,6 +60,7 @@ public interface AgentSessionMapper extends BaseMapper<AgentSession> {
     @Select("SELECT * FROM agent_session "
             + "WHERE sub_task_id = #{subTaskId} AND deleted = 0 "
             + "ORDER BY create_time DESC, id DESC LIMIT 1")
+    @ResultMap("agentSessionResult")
     AgentSession selectLatestBySubTaskId(@Param("subTaskId") Long subTaskId);
 
     /**
@@ -95,4 +103,36 @@ public interface AgentSessionMapper extends BaseMapper<AgentSession> {
             + "WHERE sub_task_id = #{subTaskId} AND turn = #{turn} AND status = 'ACTIVE' AND deleted = 0")
     int failBySubTaskAndTurn(@Param("subTaskId") Long subTaskId, @Param("turn") int turn,
                              @Param("error") String error);
+
+    /**
+     * HRD-8：同 turn 重入时刷新 step/snapshot，<b>条件写</b>（仅当该行仍是 ACTIVE 且 turn 匹配）。
+     *
+     * <p>旧实现读-改-写后无条件 {@code updateById}：租约回收把会话置 ABORTED 后，
+     * 旧循环仍可能把它写回 ACTIVE / 覆盖快照。此处把状态守卫下沉到 SQL 原子判定，
+     * 返回 0 表示已被并发回收，调用方不得回写。</p>
+     *
+     * @return 实际更新行数（0 = 状态 / turn 已变化，旧写入被拒）
+     */
+    @Update("UPDATE agent_session SET step = #{step}, snapshot = #{snapshot,"
+            + "typeHandler=com.helloai.core.shared.handler.PgJsonbTypeHandler}, "
+            + "update_time = CURRENT_TIMESTAMP "
+            + "WHERE id = #{id} AND sub_task_id = #{subTaskId} AND turn = #{turn} "
+            + "AND status = 'ACTIVE' AND deleted = 0")
+    int updateActiveSnapshot(@Param("id") Long id, @Param("subTaskId") Long subTaskId,
+                             @Param("turn") int turn, @Param("step") int step,
+                             @Param("snapshot") java.util.Map<String, Object> snapshot);
+
+    /**
+     * HRD-8：循环检查点写入 snapshot，<b>条件写</b>（仅 ACTIVE + turn 匹配的行）。
+     *
+     * @return 实际更新行数（0 = 已被回收 / turn 已变化，旧检查点被丢弃）
+     */
+    @Update("UPDATE agent_session SET snapshot = #{snapshot,"
+            + "typeHandler=com.helloai.core.shared.handler.PgJsonbTypeHandler}, "
+            + "update_time = CURRENT_TIMESTAMP "
+            + "WHERE id = #{id} AND sub_task_id = #{subTaskId} AND turn = #{turn} "
+            + "AND status = 'ACTIVE' AND deleted = 0")
+    int updateActiveLoopCheckpoint(@Param("id") Long id, @Param("subTaskId") Long subTaskId,
+                                   @Param("turn") int turn,
+                                   @Param("snapshot") java.util.Map<String, Object> snapshot);
 }

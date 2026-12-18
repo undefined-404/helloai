@@ -99,6 +99,16 @@ SANDBOX_KEY="${OPEN_SANDBOX_API_KEY:-$(gen_hex)}"
 # alphabet as the others -- no ':' / '$' / space, which compose would mangle
 # when expanding the value into the redis `command:` array.
 REDIS_PW="${REDIS_PASSWORD:-$(gen_hex)}"
+# 2026-12-18 HRD-2: database + MinIO credentials are mandatory (no fixed weak
+# defaults in deploy/app/docker-compose.yml). Generated values are appended only
+# when missing. WARNING: for an EXISTING database initialized with the old
+# postgres/postgres password, generating a fresh POSTGRES_PASSWORD here does not
+# change the database role password; rotate the role in the same window or set
+# POSTGRES_PASSWORD to the current value. For an existing MinIO data volume the
+# root credentials only apply on first boot; rotate them via the MinIO console.
+DB_PW="${POSTGRES_PASSWORD:-$(gen_hex)}"
+MINIO_PW="${MINIO_ROOT_PASSWORD:-$(gen_hex)}"
+MINIO_USER="${MINIO_ROOT_USER:-helloai}"
 
 # --- Output -------------------------------------------------------------------
 if [ "$PRINT_ONLY" -eq 1 ]; then
@@ -111,6 +121,9 @@ if [ "$PRINT_ONLY" -eq 1 ]; then
   echo "HELLOAI_AGENT_REGISTRATION_TOKEN=${AGENT_TOKEN}"
   echo "OPEN_SANDBOX_API_KEY=${SANDBOX_KEY}"
   echo "REDIS_PASSWORD=${REDIS_PW}"
+  echo "POSTGRES_PASSWORD=${DB_PW}"
+  echo "MINIO_ROOT_USER=${MINIO_USER}"
+  echo "MINIO_ROOT_PASSWORD=${MINIO_PW}"
   echo
   echo "# NOTE: values already present in ${ENV_FILE} were kept (idempotent)."
   exit 0
@@ -139,6 +152,9 @@ append_if_missing HELLOAI_CREDENTIAL_AES_KEY_BASE64 "$AES_KEY"
 append_if_missing HELLOAI_AGENT_REGISTRATION_TOKEN "$AGENT_TOKEN"
 append_if_missing OPEN_SANDBOX_API_KEY "$SANDBOX_KEY"
 append_if_missing REDIS_PASSWORD "$REDIS_PW"
+append_if_missing POSTGRES_PASSWORD "$DB_PW"
+append_if_missing MINIO_ROOT_USER "$MINIO_USER"
+append_if_missing MINIO_ROOT_PASSWORD "$MINIO_PW"
 
 echo
 echo "DONE. ${ENV_FILE} now contains:"

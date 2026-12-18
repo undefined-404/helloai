@@ -40,7 +40,7 @@ export interface ChatSkillOption {
 
 export const skillApi = {
   /** 技能包目录（含 corrupt 项）。调用方须自行处理失败（见 stores/skillCatalog）。 */
-  catalog: () => request.get<any, SkillPackageView[]>(paths.skills.catalog),
+  catalog: () => request.get<unknown, SkillPackageView[]>(paths.skills.catalog),
   /** 对话技能菜单选项（权限面 conversation:add；失败时调用方静默降级）。 */
-  chatOptions: () => request.get<any, ChatSkillOption[]>(paths.skills.chatOptions)
+  chatOptions: () => request.get<unknown, ChatSkillOption[]>(paths.skills.chatOptions)
 }

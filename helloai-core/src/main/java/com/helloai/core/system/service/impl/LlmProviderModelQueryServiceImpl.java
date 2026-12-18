@@ -2,6 +2,7 @@ package com.helloai.core.system.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.helloai.core.system.entity.LlmProviderModel;
+import com.helloai.core.system.port.LlmProviderModelLimits;
 import com.helloai.core.system.port.LlmProviderModelProfile;
 import com.helloai.core.system.port.LlmProviderModelRef;
 import com.helloai.core.system.port.ModelCapabilities;
@@ -160,6 +161,15 @@ public class LlmProviderModelQueryServiceImpl implements LlmProviderModelQuerySe
         // ModelCapabilities#fromRaw（M-9：V52 两列退役，能力判据切到 capabilities 谓词）。
         return model == null ? null
                 : new LlmProviderModelProfile(ModelCapabilities.fromRaw(model.getCapabilities()));
+    }
+
+    @Override
+    public LlmProviderModelLimits findTokenLimitsByModelType(String modelType) {
+        LlmProviderModel model = findCapabilityByModelType(modelType);
+        if (model == null) {
+            return null;
+        }
+        return new LlmProviderModelLimits(model.getContextWindowTokens(), model.getMaxOutputTokens());
     }
 
     @Override

@@ -41,18 +41,18 @@ services:
       SPRING_PROFILES_ACTIVE: local
       SPRING_DATASOURCE_URL: "jdbc:postgresql://host.docker.internal:15432/helloai?currentSchema=public&reWriteBatchedInserts=true"
       SPRING_DATASOURCE_USERNAME: "${DATASOURCE_USERNAME:-postgres}"
-      SPRING_DATASOURCE_PASSWORD: "${DATASOURCE_PASSWORD:-postgres}"
+      SPRING_DATASOURCE_PASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in the deploy .env}"
       SPRING_DATA_REDIS_HOST: host.docker.internal
       SPRING_DATA_REDIS_PORT: "26379"
-      SPRING_DATA_REDIS_PASSWORD: "${REDIS_PASSWORD:-}"
+      SPRING_DATA_REDIS_PASSWORD: "${REDIS_PASSWORD:?set REDIS_PASSWORD in the deploy .env}"
       RABBITMQ_HOST: host.docker.internal
       RABBITMQ_PORT: "25672"
-      RABBITMQ_USERNAME: "${RABBITMQ_USERNAME:-guest}"
-      RABBITMQ_PASSWORD: "${RABBITMQ_PASSWORD:-guest}"
+      RABBITMQ_USERNAME: "${RABBITMQ_USERNAME:?set RABBITMQ_USERNAME in the deploy .env}"
+      RABBITMQ_PASSWORD: "${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in the deploy .env}"
       RABBITMQ_VHOST: "${RABBITMQ_VHOST:-/}"
       MINIO_ENDPOINT: "http://host.docker.internal:29000"
-      MINIO_ACCESS_KEY: "${MINIO_ACCESS_KEY:-minioadmin}"
-      MINIO_SECRET_KEY: "${MINIO_SECRET_KEY:-minioadmin123}"
+      MINIO_ACCESS_KEY: "${MINIO_ROOT_USER:?set MINIO_ROOT_USER in the deploy .env}"
+      MINIO_SECRET_KEY: "${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in the deploy .env}"
       MINIO_BUCKET: "${MINIO_BUCKET:-helloai-artifacts}"
       SANDBOX_URL: "http://host.docker.internal:8090"
       # GT-10 subject under test: container sees the same host path as sandboxes.

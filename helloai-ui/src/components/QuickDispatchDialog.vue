@@ -188,6 +188,7 @@
 </template>
 
 <script setup lang="ts">
+import { errorMessage } from '@/utils/errors'
 import { ref, reactive, computed } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { taskApi } from '@/api/task'
@@ -284,8 +285,8 @@ async function createTaskInline() {
       newTaskTitle.value = ''
       ElMessage.success('任务已新建')
     }
-  } catch (e: any) {
-    ElMessage.error('新建任务失败：' + (e?.message || '未知错误'))
+  } catch (e: unknown) {
+    ElMessage.error('新建任务失败：' + errorMessage(e, '未知错误'))
   } finally {
     creatingTask.value = false
   }
@@ -302,8 +303,8 @@ async function createModuleInline() {
       newModuleName.value = ''
       ElMessage.success('模块已新建')
     }
-  } catch (e: any) {
-    ElMessage.error('新建模块失败：' + (e?.message || '未知错误'))
+  } catch (e: unknown) {
+    ElMessage.error('新建模块失败：' + errorMessage(e, '未知错误'))
   } finally {
     creatingModule.value = false
   }
@@ -348,8 +349,8 @@ async function onSubmit() {
       emit('done')
       emit('update:modelValue', false)
     }
-  } catch (e: any) {
-    ElMessage.error('派发失败：' + (e?.message || '未知错误'))
+  } catch (e: unknown) {
+    ElMessage.error('派发失败：' + errorMessage(e, '未知错误'))
   } finally {
     submitting.value = false
   }

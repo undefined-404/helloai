@@ -393,6 +393,7 @@
 </template>
 
 <script setup lang="ts">
+import { errorMessage } from '@/utils/errors'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -563,8 +564,8 @@ async function onPublish(row: Team) {
     await teamApi.publish(row.id)
     ElMessage.success('已发布')
     await load()
-  } catch (e: any) {
-    ElMessage.error(e?.message || '发布失败')
+  } catch (e: unknown) {
+    ElMessage.error(errorMessage(e, '发布失败'))
   }
 }
 

@@ -288,6 +288,7 @@
 </template>
 
 <script setup lang="ts">
+import { errorMessage } from '@/utils/errors'
 import { ref, computed, onMounted, reactive, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -334,7 +335,7 @@ const loading = ref(false)
 async function load(page = 1) {
   loading.value = true
   try {
-    const params: any = { page, pageSize }
+    const params: { page: number; pageSize: number; role?: string; keyword?: string } = { page, pageSize }
     if (filterRole.value !== 'all') params.role = filterRole.value
     if (keyword.value) params.keyword = keyword.value
     const res = await agentApi.adminList(params)
@@ -396,9 +397,9 @@ async function loadAvailableModels() {
   modelsLoading.value = true
   try {
     availableModels.value = await agentApi.listAvailableModels()
-  } catch (e: any) {
+  } catch (e: unknown) {
     // 目录拉取失败不阻断注册（留空走默认），仅提示
-    ElMessage.warning('模型目录加载失败：' + (e?.message || '未知错误'))
+    ElMessage.warning('模型目录加载失败：' + errorMessage(e, '未知错误'))
     availableModels.value = []
   } finally {
     modelsLoading.value = false
@@ -491,7 +492,7 @@ async function handleRegister() {
   registering.value = true
   try {
     const isLlm = form.accessType === 'API_KEY_LLM'
-    const res: any = await agentApi.register({
+    const res = await agentApi.register({
       name: form.name,
       role: form.role,
       description: form.description,

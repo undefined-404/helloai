@@ -4,6 +4,6 @@ import type { DashboardStats } from '@/types'
 
 export const dashboardApi = {
   stats() {
-    return request.get<any, DashboardStats>(paths.dashboard.stats)
+    return request.get<unknown, DashboardStats>(paths.dashboard.stats)
   }
 }

@@ -38,6 +38,17 @@
         :rules="keyRules"
         label-width="110px"
       >
+        <el-form-item label="接入方式">
+          <el-tag
+            type="primary"
+            effect="plain"
+          >
+            API Key（按量付费）
+          </el-tag>
+          <div class="form-hint">
+            平台仅支持 API Key（按量付费），使用对应供应商的 API Key 查询并按量计费。
+          </div>
+        </el-form-item>
         <el-form-item
           label="API 密钥"
           prop="apiKey"
@@ -122,6 +133,15 @@
             正在拉取该供应商可供选择的模型列表…
           </template>
         </el-alert>
+        <el-button
+          v-else-if="discoveryAttempted && !discoveryOk"
+          type="primary"
+          plain
+          :loading="submitting"
+          @click="loadModels"
+        >
+          重新加载模型列表
+        </el-button>
         <el-alert
           v-else-if="!canAutoDiscover && discoveryAttempted"
           type="info"
@@ -166,7 +186,7 @@
                   v-model="selectedDefault"
                   :label="row.name"
                   name="model-default"
-                ></el-radio>
+                />
               </template>
             </el-table-column>
             <el-table-column
@@ -193,8 +213,48 @@
         <!-- 手工兜底：非发现供应商 / 发现失败 -->
         <template v-else-if="discoveryAttempted && !discovering">
           <div class="import-title">
-            该供应商不支持自动发现模型，请手工输入模型名（可多次添加）
+            {{ discoveryFailed ? '模型列表加载失败，可查阅厂商 API 文档后手工录入模型名' : '该供应商不支持自动发现模型，请查阅厂商 API 文档后手工录入模型名' }}
           </div>
+          <el-alert
+            v-if="discoveryFailed"
+            type="warning"
+            :closable="false"
+            show-icon
+            class="step-alert"
+          >
+            <template #title>
+              {{ discoveryError }}
+            </template>
+            <a
+              v-if="modelDocsUrl"
+              :href="modelDocsUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="provider-doc-link"
+            >
+              {{ docsLinkLabel }}
+            </a>
+          </el-alert>
+          <el-alert
+            v-else-if="!canAutoDiscover"
+            type="info"
+            :closable="false"
+            show-icon
+            class="step-alert"
+          >
+            <template #title>
+              该协议暂不支持自动获取模型列表，请按厂商文档填写模型 ID
+            </template>
+            <a
+              v-if="modelDocsUrl"
+              :href="modelDocsUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="provider-doc-link"
+            >
+              {{ docsLinkLabel }}
+            </a>
+          </el-alert>
           <div class="manual-add">
             <el-input
               v-model="manualModelName"
@@ -300,6 +360,7 @@
 </template>
 
 <script setup lang="ts">
+import { errorDetail, errorMessage } from '@/utils/errors'
 import { ref, reactive, computed, watch } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import {
@@ -313,8 +374,6 @@ import {
 } from '@/api/settings'
 import { findCatalogProvider, CUSTOM_PROVIDER_CODE, type CatalogProvider } from './providerCatalog'
 import type { LongId } from '@/types'
-
-const ANTHROPIC_PROTOCOL = 'ANTHROPIC_COMPATIBLE' as ProtocolType
 
 const props = defineProps<{
   modelValue: boolean
@@ -338,6 +397,7 @@ const importing = ref(false)
 // ---- API 密钥字段 ----
 const draft = reactive({
   providerCode: '',
+  billingType: 'API_KEY' as const,
   apiKey: '',
   customName: '',
   customCode: '',
@@ -349,23 +409,22 @@ const isCustom = computed(() => draft.providerCode === CUSTOM_PROVIDER_CODE)
 const selectedEntry = computed(() =>
   findCatalogProvider(draft.providerCode) || (props.initial && props.initial.providerCode === draft.providerCode ? props.initial : null)
 )
-const entryProtocol = computed<ProtocolType>(
-  () => selectedEntry.value?.protocolType || 'OPENAI_COMPATIBLE'
-)
 /**
- * 是否允许「发现模型」（拉取 /v1/models）。Anthropic 兼容恒否；厂商预设卡片按
- * `discoverable` 判定（deepseek=true，2026-12-12 复核）；自定义模型按协议判定。
- * 为否时前端不发起发现请求，落手工录入兜底。
+ * 所有受支持的协议都允许尝试拉取模型列表（OpenAI 兼容 Bearer / Anthropic 兼容 x-api-key）。
+ * 即使预设标注 discoverable=false 或自定义端点也允许尝试，失败再按厂商文档手工录入。
  */
-const canAutoDiscover = computed(() => {
-  if (entryProtocol.value === ANTHROPIC_PROTOCOL) return false
-  if (isCustom.value) return true
-  const entry = selectedEntry.value
-  return entry ? entry.discoverable !== false : true
-})
+const canAutoDiscover = computed(() => true)
 const existingProvider = computed(() =>
   props.providers.find(p => p.providerCode === draft.providerCode) || null
 )
+/** 加载失败时展示厂商对应的模型 / API 文档；自定义供应商无预设目录时不提供。 */
+const modelDocsUrl = computed(() => {
+  if (isCustom.value) return ''
+  return selectedEntry.value?.modelDocsUrl || ''
+})
+const docsLinkLabel = computed(() => `${selectedEntry.value?.providerName || '该厂商'} 模型 / API 文档`)
+const discoveryFailed = ref(false)
+const discoveryError = ref('')
 
 const keyRules = computed<FormRules>(() => {
   const base: FormRules = {
@@ -417,6 +476,8 @@ watch(visible, (v) => {
   verifying.value = false
   importing.value = false
   discoveryAttempted.value = false
+  discoveryFailed.value = false
+  discoveryError.value = ''
   discovering.value = false
   discoveryOk.value = false
   candidates.value = []
@@ -454,8 +515,8 @@ async function loadModels() {
     savedProviderId.value = providerId
     emit('added', providerId)
     await startDiscovery(providerId)
-  } catch (e: any) {
-    ElMessage.error(e?.message || '保存失败')
+  } catch (e: unknown) {
+    ElMessage.error(errorMessage(e, '保存失败'))
   } finally {
     submitting.value = false
   }
@@ -473,19 +534,19 @@ async function ensureProviderAndSaveKey(): Promise<LongId> {
       protocolType: draft.customProtocol,
       baseUrl: draft.customBaseUrl.trim(),
       defaultModel: draft.customDefaultModel.trim() || undefined,
-      billingType: 'API_KEY',
+      billingType: draft.billingType,
       enabled: 1
     })
     providerId = created.id
-  } else {
-    const entry = selectedEntry.value!
+    } else {
+      const entry = selectedEntry.value!
     const created = await settingsApi.createLlmProvider({
       providerCode: entry.providerCode,
       providerName: entry.providerName,
       protocolType: entry.protocolType,
       baseUrl: entry.baseUrl,
       defaultModel: entry.defaultModel,
-      billingType: 'API_KEY',
+      billingType: draft.billingType,
       enabled: 1
     })
     providerId = created.id
@@ -500,6 +561,7 @@ async function startDiscovery(providerId: LongId) {
   try {
     if (!canAutoDiscover.value) {
       discoveryOk.value = false
+      discoveryFailed.value = false
       return
     }
     const list = (await settingsApi.discoverProviderModels(providerId)) || []
@@ -508,15 +570,23 @@ async function startDiscovery(providerId: LongId) {
       checkedModels.value = list.map(m => m.name)
       selectedDefault.value = (list.find(m => m.name === draft.customDefaultModel.trim()) || list[0]).name
       discoveryOk.value = true
+      discoveryFailed.value = false
+      discoveryError.value = ''
     } else {
       discoveryOk.value = false
+      discoveryFailed.value = true
+      discoveryError.value = '该供应商没有返回可拉取的模型，可查阅下方厂商文档手工填写模型名'
       ElMessage.info('该供应商未返回可发现模型，请手工录入模型名')
     }
-  } catch (e: any) {
+  } catch (e: unknown) {
     // 发现失败：不把上游报错原文（如 HTTP 401 的 JSON）上屏，统一落「手工录入」兜底。
     // 按错误类型给定向文案：401/403 ⇒ Key 无效（最常见）；其余 ⇒ 通用失败（LOG-20261212）。
     discoveryOk.value = false
-    const msg = String(e?.message || '')
+    discoveryFailed.value = true
+    const msg = errorDetail(e)
+    discoveryError.value = /401|403|鉴权|Authentication|api ?key.*invalid/i.test(msg)
+      ? '模型列表加载失败：供应商鉴权失败，请核对 API Key 后重试，或按下方文档手工填写模型名'
+      : '模型列表加载失败：供应商暂不支持自动发现、接口不可用或返回格式不同，可按下方文档手工填写模型名'
     if (/401|403|鉴权|Authentication|api ?key.*invalid/i.test(msg)) {
       ElMessage.warning('供应商返回鉴权失败——通常是 Key 填错、已删除或欠费，核对后重试；急着用可先手工录入模型名')
     } else {
@@ -566,8 +636,8 @@ async function handleImport() {
     }
     await runAutoVerify(savedProviderId.value)
     completed.value = true
-  } catch (e: any) {
-    ElMessage.error(e?.message || '导入失败')
+  } catch (e: unknown) {
+    ElMessage.error(errorMessage(e, '导入失败'))
   } finally {
     importing.value = false
   }
@@ -624,9 +694,6 @@ async function runAutoVerify(providerId: LongId) {
   }
 }
 
-function retryVerify() {
-  if (savedProviderId.value) runAutoVerify(savedProviderId.value)
-}
 </script>
 
 <style scoped>
@@ -635,6 +702,18 @@ function retryVerify() {
   flex-direction: column;
   gap: 14px;
   padding: 4px 0;
+}
+.provider-doc-link {
+  display: inline-block;
+  margin-top: 6px;
+  color: var(--ha-primary);
+  text-decoration: underline;
+}
+.form-hint {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ha-ink-secondary);
 }
 .step-alert {
   margin-bottom: 0;

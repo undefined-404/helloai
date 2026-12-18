@@ -12,6 +12,9 @@ import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.model.tool.DefaultToolCallingChatOptions;
+import org.springframework.ai.tool.ToolCallback;
+import org.springframework.ai.tool.definition.ToolDefinition;
 import org.springframework.ai.tokenizer.JTokkitTokenCountEstimator;
 import org.springframework.ai.tokenizer.TokenCountEstimator;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -73,6 +76,16 @@ public class ContextCompactor {
     private final boolean enabled;
     private final TokenCountEstimator tokenEstimator = new JTokkitTokenCountEstimator();
 
+    /**
+     * HRD-7：估算口径补齐（原实现只算正文 / 工具响应文本，明显低估）。
+     * 以下为保守近似值（非 provider 精确计费 token）：
+     * 每条消息固定开销；每个工具响应固定开销；每张图片按固定 token 计；
+     * assistant tool_calls 计入 name / arguments / id；工具 schema 计入 name/description/inputSchema。
+     */
+    private static final int MESSAGE_OVERHEAD_TOKENS = 4;
+    private static final int TOOL_RESPONSE_OVERHEAD_TOKENS = 4;
+    private static final int IMAGE_TOKENS = 1000;
+
     @Autowired
     public ContextCompactor(AgentExecutionProperties properties) {
         this.properties = properties;
@@ -96,7 +109,7 @@ public class ContextCompactor {
      * @return 压缩结果；未触发或未发生改动返回 {@code null}
      */
     public CompactionOutcome compactIfNeeded(List<Message> messages, ChatModel chatModel, ChatOptions options) {
-        return compact(messages, chatModel, options, "pressure", false, Integer.MAX_VALUE);
+        return compact(messages, chatModel, options, "pressure", false, Integer.MAX_VALUE, 0, 0);
     }
 
     /**
@@ -106,7 +119,25 @@ public class ContextCompactor {
      */
     public CompactionOutcome compactIfNeeded(List<Message> messages, ChatModel chatModel, ChatOptions options,
                                              int summarizationBudget) {
-        return compact(messages, chatModel, options, "pressure", false, summarizationBudget);
+        return compact(messages, chatModel, options, "pressure", false, summarizationBudget, 0, 0);
+    }
+
+    /**
+     * HRD-7：按本轮路由模型窗口与输出预留计算压力预算（{@code min(W×阈值, W−输出预留−余量)}）。
+     *
+     * @param modelContextWindowTokens 路由模型窗口；&lt;=0 ⇒ 回落全局配置
+     * @param modelMaxOutputTokens     路由模型输出预留；&lt;=0 ⇒ 按窗口比例估算
+     */
+    public CompactionOutcome compactIfNeeded(List<Message> messages, ChatModel chatModel, ChatOptions options,
+                                             int summarizationBudget, int modelContextWindowTokens,
+                                             int modelMaxOutputTokens) {
+        return compact(messages, chatModel, options, "pressure", false, summarizationBudget,
+                modelContextWindowTokens, modelMaxOutputTokens);
+    }
+
+    /** HRD-7：是否启用了压缩（no-op 实例 / 关闭时为 false）。 */
+    public boolean enabled() {
+        return enabled;
     }
 
     /**
@@ -115,23 +146,33 @@ public class ContextCompactor {
      * @return 压缩结果；不可压缩（无中段可压 / 关闭）返回 {@code null}——调用方据此决定是否重试本轮
      */
     public CompactionOutcome compactOnOverflow(List<Message> messages, ChatModel chatModel, ChatOptions options) {
-        return compact(messages, chatModel, options, "overflow", true, Integer.MAX_VALUE);
+        return compact(messages, chatModel, options, "overflow", true, Integer.MAX_VALUE, 0, 0);
     }
 
     /** 溢出恢复（带摘要额度）。 */
     public CompactionOutcome compactOnOverflow(List<Message> messages, ChatModel chatModel, ChatOptions options,
                                                int summarizationBudget) {
-        return compact(messages, chatModel, options, "overflow", true, summarizationBudget);
+        return compact(messages, chatModel, options, "overflow", true, summarizationBudget, 0, 0);
+    }
+
+    /** HRD-7：溢出恢复同样使用本轮路由模型窗口（否则小窗口模型会使用过大的全局预算）。 */
+    public CompactionOutcome compactOnOverflow(List<Message> messages, ChatModel chatModel, ChatOptions options,
+                                               int summarizationBudget, int modelContextWindowTokens,
+                                               int modelMaxOutputTokens) {
+        return compact(messages, chatModel, options, "overflow", true, summarizationBudget,
+                modelContextWindowTokens, modelMaxOutputTokens);
     }
 
     private CompactionOutcome compact(List<Message> messages, ChatModel chatModel, ChatOptions options,
-                                      String trigger, boolean force, int summarizationBudget) {
+                                      String trigger, boolean force, int summarizationBudget,
+                                      int modelWindowTokens, int modelMaxOutputTokens) {
         if (!enabled || messages == null || messages.isEmpty()) {
             return null;
         }
         try {
-            int budget = compactionBudgetTokens();
-            int before = estimateTokens(messages);
+            int window = resolveWindow(modelWindowTokens);
+            int budget = compactionBudgetTokens(window, modelMaxOutputTokens <= 0 ? null : modelMaxOutputTokens);
+            int before = estimateTokens(messages, options);
             if (!force && before < budget) {
                 return null;
             }
@@ -140,15 +181,15 @@ public class ContextCompactor {
                     properties.getToolResultPruneThresholdChars(),
                     properties.getToolResultPruneHeadChars(),
                     properties.getToolResultPruneTailChars());
-            int afterPrune = estimateTokens(messages);
+            int afterPrune = estimateTokens(messages, options);
             if (!force && pruned > 0 && afterPrune < budget) {
                 // 微调：剪枝已回到预算内 ⇒ 不再花一次 LLM 调用（见类 javadoc）
                 return new CompactionOutcome(trigger, pruned, 0, before, afterPrune, false);
             }
             // 第二道：LLM 摘要（替换而非追加；逐字保留最近 retainRatio 尾部）
             // 额度耗尽时不开摘要（防「每轮都试一次」的抖动）
-            int shadowed = summarizationBudget > 0 ? summarize(messages, chatModel, options) : 0;
-            int afterSummary = estimateTokens(messages);
+            int shadowed = summarizationBudget > 0 ? summarize(messages, chatModel, options, window) : 0;
+            int afterSummary = estimateTokens(messages, options);
             if (pruned == 0 && shadowed == 0) {
                 return null;
             }
@@ -170,14 +211,52 @@ public class ContextCompactor {
         return properties == null ? 0 : Math.max(0, properties.getContextCompactionMaxOverflowRetries());
     }
 
-    /** 压力预算：窗口 × thresholdRatio（DSH `thresholdRatio` 默认 0.8）。 */
-    private int compactionBudgetTokens() {
-        return (int) Math.floor(properties.getContextWindowTokens() * properties.getContextCompactionThresholdRatio());
+    /** HRD-7 有效窗口：路由模型窗口优先；元数据缺失 / 非法 ⇒ 回落全局 {@code contextWindowTokens}。 */
+    private int resolveWindow(Integer modelWindowTokens) {
+        if (modelWindowTokens != null && modelWindowTokens > 0) {
+            return modelWindowTokens;
+        }
+        return Math.max(1, properties.getContextWindowTokens());
     }
 
-    /** 尾部逐字保留预算（DSH `retainRatio` 默认 0.16）。 */
-    private int retainTokens() {
-        return (int) Math.floor(properties.getContextWindowTokens() * properties.getContextCompactionRetainRatio());
+    /**
+     * HRD-7 压力预算：{@code min(W × thresholdRatio, W − 输出预留 − 安全余量)}。
+     *
+     * <p>输出预留优先用路由模型 {@code max_output_tokens}；缺失时按窗口的
+     * {@code contextCompactionOutputReserveRatioPercent}（默认 8%）估算。安全余量取
+     * {@code contextCompactionSafetyMarginTokens} 与窗口 10% 的较小值（极小窗口下不吞掉全部预算）。
+     * 结果至少 1，避免极小窗口返回负预算。</p>
+     */
+    public int compactionBudgetTokens(int modelWindowTokens, Integer modelMaxOutputTokens) {
+        int w = resolveWindow(modelWindowTokens);
+        int threshold = (int) Math.floor(w * properties.getContextCompactionThresholdRatio());
+        int reserve = modelMaxOutputTokens != null && modelMaxOutputTokens > 0
+                ? modelMaxOutputTokens
+                : (int) Math.floor(w * Math.max(0, properties.getContextCompactionOutputReserveRatioPercent()) / 100.0);
+        int safety = Math.min(Math.max(0, properties.getContextCompactionSafetyMarginTokens()),
+                (int) Math.floor(w * 0.10));
+        int hard = w - reserve - safety;
+        int budget = Math.min(threshold, hard);
+        if (budget < 1) {
+            // 输出预留 >= 窗口：模型无法容纳任何输入；退回阈值预算，让初始守卫 / 溢出恢复报错
+            budget = Math.max(1, threshold);
+        }
+        return budget;
+    }
+
+    /** 供循环的初始 prompt 超预算守卫使用：按同一口径计算请求预算。 */
+    public int requestBudgetTokens(int modelWindowTokens, Integer modelMaxOutputTokens) {
+        return properties == null ? 0 : compactionBudgetTokens(modelWindowTokens, modelMaxOutputTokens);
+    }
+
+    /** 供循环估算当前请求 token（含工具 schema / 媒体 / tool_calls / 固定开销）。 */
+    public int estimateRequestTokens(List<Message> messages, ChatOptions options) {
+        return estimateTokens(messages, options);
+    }
+
+    /** 尾部逐字保留预算（DSH `retainRatio` 默认 0.16）：按本轮有效窗口计算。 */
+    private int retainTokens(int window) {
+        return (int) Math.floor(window * properties.getContextCompactionRetainRatio());
     }
 
     /**
@@ -187,7 +266,7 @@ public class ContextCompactor {
      * （system 消息 + 首条 user 任务上下文）、**尾部按 retainTokens 逐字保留**、
      * 只压中间；且以「单元」为单位——{@code assistant(tool_calls) + tool_result} 绝不拆开。</p>
      */
-    private int summarize(List<Message> messages, ChatModel chatModel, ChatOptions options) {
+    private int summarize(List<Message> messages, ChatModel chatModel, ChatOptions options, int window) {
         if (chatModel == null) {
             return 0;
         }
@@ -196,7 +275,7 @@ public class ContextCompactor {
         if (units.size() < 2) {
             return 0;
         }
-        int retain = retainTokens();
+        int retain = retainTokens(window);
         int tailStartUnit = units.size();
         int tailTokens = 0;
         while (tailStartUnit > 0 && tailTokens < retain) {
@@ -287,23 +366,91 @@ public class ContextCompactor {
 
     /** 消息列表 token 估算（DSH 用 `ctx.tokenMeter`；我们以 jtokkit 估算，spring-ai 自带依赖）。 */
     int estimateTokens(List<Message> messages) {
+        return estimateTokens(messages, null);
+    }
+
+    /**
+     * HRD-7：消息列表 + 本轮工具 schema 的 token 估算。
+     *
+     * <p>原实现只统计 {@code message.getText()} 与工具响应文本；此处补齐每条消息固定开销、
+     * assistant {@code tool_calls} 参数、图片 / 媒体、以及 {@code options} 中工具定义
+     * （name + description + inputSchema）。预算仍是全局 {@code contextWindowTokens}——
+     * 按 (provider, model) 读路由窗口 / 输出预留属于后续项（见差距表 / 计划剩余动作）。</p>
+     */
+    int estimateTokens(List<Message> messages, ChatOptions options) {
         int total = 0;
         for (Message message : messages) {
             total += estimateMessageTokens(message);
         }
+        total += estimateToolSchemaTokens(options);
         return total;
     }
 
+    /** 工具 schema 估算：仅当 options 是 DefaultToolCallingChatOptions（主循环使用的形态）时可读。 */
+    private int estimateToolSchemaTokens(ChatOptions options) {
+        if (!(options instanceof DefaultToolCallingChatOptions toolOptions)) {
+            return 0;
+        }
+        List<ToolCallback> callbacks = toolOptions.getToolCallbacks();
+        if (callbacks == null || callbacks.isEmpty()) {
+            return 0;
+        }
+        int total = 0;
+        for (ToolCallback callback : callbacks) {
+            if (callback == null) {
+                continue;
+            }
+            ToolDefinition def = callback.getToolDefinition();
+            if (def == null) {
+                continue;
+            }
+            total += tokenEstimator.estimate(nullToEmpty(def.name()))
+                    + tokenEstimator.estimate(nullToEmpty(def.description()))
+                    + tokenEstimator.estimate(nullToEmpty(def.inputSchema()));
+            total += MESSAGE_OVERHEAD_TOKENS;
+        }
+        return total;
+    }
+
+    private static String nullToEmpty(String value) {
+        return value == null ? "" : value;
+    }
+
     private int estimateMessageTokens(Message message) {
+        int overhead = MESSAGE_OVERHEAD_TOKENS;
         if (message instanceof ToolResponseMessage toolMessage) {
             int sum = 0;
             for (ToolResponseMessage.ToolResponse response : toolMessage.getResponses()) {
                 sum += tokenEstimator.estimate(response.responseData() == null ? "" : response.responseData());
+                sum += tokenEstimator.estimate(nullToEmpty(response.name()));
+                sum += TOOL_RESPONSE_OVERHEAD_TOKENS;
             }
-            return sum;
+            return sum + overhead;
         }
         String text = message.getText();
-        return text == null ? 0 : tokenEstimator.estimate(text);
+        int sum = text == null ? 0 : tokenEstimator.estimate(text);
+        if (message instanceof AssistantMessage assistant) {
+            // HRD-7：工具调用参数（原实现完全忽略；一次大文件写入的 arguments 可能比正文长）
+            List<AssistantMessage.ToolCall> toolCalls = assistant.getToolCalls();
+            if (toolCalls != null) {
+                for (AssistantMessage.ToolCall call : toolCalls) {
+                    if (call == null) {
+                        continue;
+                    }
+                    sum += tokenEstimator.estimate(nullToEmpty(call.name()))
+                            + tokenEstimator.estimate(nullToEmpty(call.arguments()))
+                            + tokenEstimator.estimate(nullToEmpty(call.id()))
+                            + tokenEstimator.estimate(nullToEmpty(call.type()))
+                            + TOOL_RESPONSE_OVERHEAD_TOKENS;
+                }
+            }
+        }
+        if (message instanceof UserMessage userMessage) {
+            // HRD-7：图片 / 媒体（无法读媒体字节内容，按张固定近似值计）
+            int mediaCount = userMessage.getMedia() == null ? 0 : userMessage.getMedia().size();
+            sum += mediaCount * IMAGE_TOKENS;
+        }
+        return sum + overhead;
     }
 
     /** 摘要落地形态：标签包裹的用户消息（对齐 DSH `frameSummary` 的 tag 包裹；原文可按需用工具重读）。 */

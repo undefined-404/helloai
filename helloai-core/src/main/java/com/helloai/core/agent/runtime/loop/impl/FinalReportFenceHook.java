@@ -6,6 +6,13 @@ import com.helloai.common.constant.AgentRole;
 import com.helloai.common.constant.TimelineEventCode;
 import com.helloai.core.agent.chat.ChatResponseContentExtractor;
 import com.helloai.core.agent.port.TaskTimelinePort;
+import com.helloai.core.agent.runtime.cancel.AgentCancelledException;
+import com.helloai.core.agent.runtime.cancel.CancellableToolExecutor;
+import com.helloai.core.agent.runtime.cancel.CancellationToken;
+import com.helloai.core.agent.runtime.loop.AgentUsage;
+import com.helloai.core.agent.tool.ToolExecutionResult;
+import com.helloai.core.agent.tool.ToolExecutor;
+import com.helloai.core.agent.tool.impl.ToolCallbackToolExecutor;
 import com.helloai.core.agent.runtime.loop.AgentLoopResult;
 import com.helloai.core.agent.tool.ToolInvocationContext;
 import com.helloai.core.agent.runtime.sandbox.SandboxCallLedger;
@@ -34,6 +41,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.Locale;
+import java.util.HashSet;
 
 /**
  * 内部 LLM 提交前自我审计的收尾轮（REF-8.4 ②，{@link LoopHook} 的 {@code beforeTerminate} 首条实现）。
@@ -441,7 +450,8 @@ public class FinalReportFenceHook implements LoopHook {
         }
         return AgentLoopResult.stop(round.effectiveText(), round.thinking(),
                 Math.min(draft.iterations() + 1 + retried, termination.maxIterations()),
-                draft.toolCallCount(), round.tokenUsage());
+                draft.toolCallCount(), round.tokenUsage())
+                .withUsage(round.usage());
     }
 
     /**
@@ -451,9 +461,10 @@ public class FinalReportFenceHook implements LoopHook {
      * @param thinking      思考过程（收尾轮无思考时沿用草稿）
      * @param tokenUsage    截至本轮的累计 token（含此前所有收尾轮）
      * @param gate          本轮自审闸门结论
+     * @param usage         截至本轮的互斥分量用量账本（HRD-9：收尾轮在主循环用量上累加）
      */
     private record FinalizeRound(String effectiveText, String thinking, Integer tokenUsage,
-                                 SelfReviewGate.Result gate) {
+                                 SelfReviewGate.Result gate, AgentUsage usage) {
     }
 
     /**
@@ -528,12 +539,20 @@ public class FinalReportFenceHook implements LoopHook {
                 } else {
                     // `SR-1`：只放开 internal_run_in_sandbox，且每次尝试使用独立的计数装饰器
                     //（重试是一次新的模型调用，不应消耗上一次尝试的预算）
-                    options.setToolCallbacks(budgetedSandboxCallbacks(finalizeTools));
+                    options.setToolCallbacks(budgetedSandboxCallbacks(
+                            guardedFinalizeCallbacks(finalizeTools, termination)));
                     options.setInternalToolExecutionEnabled(true);
                 }
                 response = chatModel.call(new Prompt(lean, options));
+            } catch (AgentCancelledException e) {
+                // HRD-9：取消是独立终态，收尾轮的重试与兜底都不得吞掉
+                throw e;
             } catch (RuntimeException e) {
                 lastEx = e;
+                if (!isTransientFinalizeError(e)) {
+                    // 401 / 403 / 400 等确定性错误不重试（与主循环 HRD-5 同口径）
+                    break;
+                }
             }
         }
         if (response == null) {
@@ -599,9 +618,118 @@ public class FinalReportFenceHook implements LoopHook {
         // ③a：收尾那一轮的 token 计入累计（复用 delta 累加逻辑；重跑轮在上一轮累计上继续累加）
         Integer tokens = ChatModelToolLoop.accumulateUsage(response,
                 previous == null ? draft.tokenUsage() : previous.tokenUsage());
+        // HRD-9：收尾轮用量并入互斥分量账本（input / output / cache），与主循环一致
+        AgentUsage baseUsage = previous != null ? previous.usage()
+                : (termination.usage() != null ? termination.usage() : AgentUsage.empty());
+        AgentUsage accumulatedUsage = ChatModelToolLoop.accumulateUsage(response, baseUsage);
         // `SR-2` / `SR-3`：解析证据 → 与台账对账 → 判闸门 → 记观测事件（纯观测失败不阻断）
         SelfReviewGate.Result gate = observeAndGate(termination, text, taskText);
-        return new FinalizeRound(effectiveText, thinking, tokens, gate);
+        return new FinalizeRound(effectiveText, thinking, tokens, gate, accumulatedUsage);
+    }
+
+    /**
+     * 收尾轮的错误分类（HRD-9，与主循环 HRD-5 同口径）：只有瞬态错误才有限重试；
+     * 取消（{@link AgentCancelledException}）由调用方直接重抛；其余确定性错误（401 / 403 / 400）
+     * 不重试，收尾轮本轮不采信。
+     */
+    static boolean isTransientFinalizeError(Throwable error) {
+        if (error == null) {
+            return false;
+        }
+        String[] signs = {"timeout", "timed out", "429", "rate limit", "too many requests",
+                "temporarily unavailable", "connection reset", "connection refused", "connection closed",
+                "502", "503", "504", "overloaded", "service unavailable"};
+        Throwable current = error;
+        int depth = 0;
+        while (current != null && depth++ < 8) {
+            String message = current.getMessage();
+            if (message != null) {
+                String lower = message.toLowerCase(Locale.ROOT);
+                for (String sign : signs) {
+                    if (lower.contains(sign)) {
+                        return true;
+                    }
+                }
+            }
+            if (current.getCause() == current) {
+                break;
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    /**
+     * HRD-9：收尾轮的沙箱工具回调统一走主链路同一执行器（{@link ToolCallbackToolExecutor} +
+     * {@link CancellableToolExecutor}）与同一 allowlist（{@link ToolInvocationContext}）。
+     *
+     * <p>此前收尾轮直接调用裸 {@link ToolCallback}，绕过了单工具超时、取消与 allowlist。
+     * 现在只将白名单回调包装成「经由执行器调用」的适配器：执行前把允许集合限定为本轮注入的工具，
+     * 执行后还原；取消由 {@link CancellableToolExecutor} 透传，超时作为工具失败回给模型。</p>
+     */
+    private static List<ToolCallback> guardedFinalizeCallbacks(List<ToolCallback> tools,
+                                                                AgentLoopTermination termination) {
+        if (tools.isEmpty()) {
+            return List.of();
+        }
+        ToolCallbackToolExecutor inner = new ToolCallbackToolExecutor(() -> tools.toArray(new ToolCallback[0]));
+        ToolExecutor guarded = new CancellableToolExecutor(inner,
+                termination.cancellationToken() == null ? CancellationToken.NONE : termination.cancellationToken(),
+                termination.toolTimeoutMillis());
+        Set<String> allowed = new HashSet<>();
+        for (ToolCallback tool : tools) {
+            if (tool != null && tool.getToolDefinition() != null) {
+                allowed.add(tool.getToolDefinition().name());
+            }
+        }
+        List<ToolCallback> wrapped = new ArrayList<>(tools.size());
+        for (ToolCallback tool : tools) {
+            wrapped.add(new GuardedFinalizeCallback(tool, guarded, allowed));
+        }
+        return wrapped;
+    }
+
+    /** 收尾轮工具回调适配器：allowlist → 主链路执行器（超时 / 取消）→ 字符串 result。 */
+    static final class GuardedFinalizeCallback implements ToolCallback {
+        private final ToolCallback definitionSource;
+        private final ToolExecutor executor;
+        private final Set<String> allowed;
+
+        GuardedFinalizeCallback(ToolCallback definitionSource, ToolExecutor executor, Set<String> allowed) {
+            this.definitionSource = definitionSource;
+            this.executor = executor;
+            this.allowed = allowed;
+        }
+
+        @Override
+        public ToolDefinition getToolDefinition() {
+            return definitionSource.getToolDefinition();
+        }
+
+        @Override
+        public String call(String toolInput) {
+            return execute(toolInput);
+        }
+
+        @Override
+        public String call(String toolInput, ToolContext toolContext) {
+            return execute(toolInput);
+        }
+
+        private String execute(String toolInput) {
+            String name = getToolDefinition().name();
+            Set<String> previous = ToolInvocationContext.allowedTools();
+            ToolInvocationContext.restrictTools(allowed);
+            try {
+                if (!ToolInvocationContext.isToolAllowed(name)) {
+                    return "ERROR: tool_not_allowed: " + name;
+                }
+                ToolExecutionResult result = executor.execute(name, toolInput);
+                return result.success() ? result.output() : "ERROR: " + result.errorMessage();
+            } finally {
+                ToolInvocationContext.restrictTools(previous);
+            }
+        }
     }
 
     /**
@@ -799,7 +927,7 @@ public class FinalReportFenceHook implements LoopHook {
             if (used <= maxCalls) {
                 return null;
             }
-            return "{\"error\":\"" + REJECTION_CODE + "\",\"limit\":" + maxCalls
+        return "{\"error\":\"" + REJECTION_CODE + "\",\"limit\":" + maxCalls
                     + ",\"attempt\":" + used + ",\"message\":\"收尾轮沙箱调用已达上限，请停止验证并直接完成交付物\"}";
         }
     }

@@ -189,9 +189,11 @@ public class RuntimeTurnExecutor implements AgentRuntime {
                     ctx.getEventRecorder(),
                     ctx.getLoopCheckpointListener(),
                     ctx.getAccessType(),
-                    resolveCancellation(ctx),
-                    null,
-                    ctx.getMedia()));
+   resolveCancellation(ctx),
+   null,
+   ctx.getMedia(),
+   ctx.getModelContextWindowTokens(),
+   ctx.getModelMaxOutputTokens()));
         } catch (AgentCancelledException e) {
             // REF-8.6：取消是独立终态（不是「模型/工具出错」）——明确落 finishReason=CANCELLED，
             // 让消费侧能按取消来源决定后续动作（而非当成普通失败退避重派）。
@@ -206,21 +208,10 @@ public class RuntimeTurnExecutor implements AgentRuntime {
             ToolInvocationContext.unbind();
         }
 
-        // 8. AGENT_COMPLETED（step=0，Turn 端点）；失败终态以结果表达，不发失败事件（ADR §5.3）
-        // REF-8.8：用量以互斥分量 + 耗时落同一事件（provider 未给的分量为 null——降级不报错，
-        // `tokens` 保留为总数，既有消费方零改动）。
+        // 8. 成功终态才写 AGENT_COMPLETED（HRD-8：原实现无论成功/失败/空产出/缺围栏都先写，
+        // 导致恢复投影把失败轮当作「已闭合完成」。失败终态以结果表达、不发失败事件（ADR §5.3）；
+        // 该事件保留原 payload 形态，供既有消费方零改动读取）。
         AgentUsage usage = loopResult.usage();
-        record(ctx, 0, AgentEventType.AGENT_COMPLETED,
-                safeMap("iterations", loopResult.iterations(),
-                        "toolCalls", loopResult.toolCallCount(),
-                        "tokens", loopResult.tokenUsage(),
-                        "finishReason", loopResult.finishReason(),
-                        "inputTokens", usage != null ? usage.inputTokens() : null,
-                        "outputTokens", usage != null ? usage.outputTokens() : null,
-                        "cacheReadTokens", usage != null ? usage.cacheReadTokens() : null,
-                        "cacheWriteTokens", usage != null ? usage.cacheWriteTokens() : null,
-                        "reasoningTokens", usage != null ? usage.reasoningTokens() : null,
-                        "latencyMs", usage != null ? usage.latencyMillis() : null));
         if (loopResult.success() || loopResult.isPartialDelivery()) {
             // A（空产出护栏）：成功终态下若「最终正文为空白（StringUtils.isBlank 口径：
             // null / "" / 纯空白字符均算空）」且「工具调用数 == 0」，判为**可重试失败**而非 SUCCESS。
@@ -278,6 +269,18 @@ public class RuntimeTurnExecutor implements AgentRuntime {
                         ctx.getAgentId(), ctx.getSubTaskId(), loopResult.iterations(),
                         loopResult.toolCallCount(), loopResult.text().length());
             }
+            // HRD-8：真正走到 SUCCESS 出口才写 turn 终态完成（唯一写点）。
+            record(ctx, 0, AgentEventType.AGENT_COMPLETED,
+                    safeMap("iterations", loopResult.iterations(),
+                            "toolCalls", loopResult.toolCallCount(),
+                            "tokens", loopResult.tokenUsage(),
+                            "finishReason", loopResult.finishReason(),
+                            "inputTokens", usage != null ? usage.inputTokens() : null,
+                            "outputTokens", usage != null ? usage.outputTokens() : null,
+                            "cacheReadTokens", usage != null ? usage.cacheReadTokens() : null,
+                            "cacheWriteTokens", usage != null ? usage.cacheWriteTokens() : null,
+                            "reasoningTokens", usage != null ? usage.reasoningTokens() : null,
+                            "latencyMs" , usage != null ? usage.latencyMillis() : null));
             return AgentExecutionResult.builder()
                     .status(ExecutionStatus.SUCCESS)
                     .output(loopResult.text())
@@ -288,7 +291,10 @@ public class RuntimeTurnExecutor implements AgentRuntime {
         }
         return AgentExecutionResult.builder()
                 .status(ExecutionStatus.FAILED)
-                .output(loopResult.errorMessage() != null ? loopResult.errorMessage() : loopResult.text())
+                // 截断（MAX_TOKENS）等失败终态：errorMessage 只是说明，已产出的部分正文必须保留，
+                // 不能因为「有 errorMessage」就把部分正文整段丢掉。优先输出正文，其次才用错误说明。
+                .output(isBlank(loopResult.text()) && loopResult.errorMessage() != null
+                        ? loopResult.errorMessage() : loopResult.text())
                 .finishReason(loopResult.finishReason())
                 .tokenUsage(loopResult.tokenUsage())
                 .build();
@@ -323,10 +329,10 @@ public class RuntimeTurnExecutor implements AgentRuntime {
     /**
      * 轮次预算的**结构性下限**（`MA-10` 改动 2）。
      *
-     * <p><b>为什么不可配置化</b>：{@code ChatModelToolLoop} 用
-     * {@code forceFinalizeFromIteration = max(1, maxIterations - 1)} 决定从第几轮起禁用工具、
-     * 强制出正文。{@code maxIterations <= 1} 时该护栏<b>从第 1 轮就生效</b>——模型连一次工具
-     * 都调不了，「尽力交付」退化成「凭空作文」。故 2 是循环体的结构性约束，不是运维偏好。</p>
+     * <p><b>为什么不可配置化</b>：{@code ChatModelToolLoop} 的轮次护栏在
+     * {@code maxIterations >= 2} 时至少保留第 1 轮可调工具（HRD-10 订正：
+     * {@code forceFinalizeFromIteration = maxIterations <= 1 ? 1 : max(2, maxIterations - 1)}），
+     * 不再出现 {@code maxIterations=2} 首轮即禁工具。故 2 是循环体的结构性约束，不是运维偏好。</p>
      */
     private static final int MIN_MAX_ITERATIONS = 2;
 
@@ -341,8 +347,9 @@ public class RuntimeTurnExecutor implements AgentRuntime {
      * （外部 Agent / null）回落到外部档（默认 5，与 {@code AgentLoopInput.DEFAULT_MAX_ITERATIONS} 一致）。
      * 配置 Bean 缺失或档位 <=0 时回落硬默认，保证任何环境行为确定。</p>
      *
-     * <p><b>off-by-one（改数值时必须同步检查）</b>：{@code forceFinalizeFromIteration = maxIterations - 1}
-     * ⇒ <b>实际可用工具轮次 = {@code maxIterations - 1}</b>，最后 2 轮被禁用工具强制收尾。
+     * <p><b>off-by-one（改数值时必须同步检查）</b>：{@code maxIterations >= 3} 时
+     * {@code forceFinalizeFromIteration = maxIterations - 1}（max=2 时首轮仍可调工具，第 2 轮禁用）。
+     * ⇒ max>=3 时<b>实际可用工具轮次 = {@code maxIterations - 1}</b>，最后 2 轮被禁用工具强制收尾。
      * 所以「hint 给 20」的实际含义是「18 轮可调工具 + 2 轮收尾」，调钳制边界时要按这个口径算，
      * 否则会出现「加了预算但实际没变」（蓝图 §4 `MA-10` 改动 2 的显式提醒）。</p>
      */

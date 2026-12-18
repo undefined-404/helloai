@@ -47,9 +47,12 @@ export interface CatalogProvider {
   catalogId: string
   /** 官方 API Key 获取页（表单「获取 API 密钥」链接）⇐ magpie `KeysURL`；本地 / 免 Key 供应商可缺省。 */
   apiKeyUrl?: string
+  /** 该厂商模型列表 / API 文档（自动发现失败时供管理员手工填写模型）。 */
+  modelDocsUrl?: string
   /**
    * 是否支持「发现模型」（拉取 `{baseUrl}/v1/models`）。镜像 `provider-preset.json` 的
-   * `discoverable`：仅 OPENAI_COMPATIBLE 为 true。后端 preset 单源下发，本目录「存在即比」。
+   * `discoverable`：预设是否声明可自动发现模型（当前 OpenAI 兼容为 true）。
+ * UI 对所有受支持协议都允许尝试加载，失败按 `modelDocsUrl` 手工录入兜底。
    */
   discoverable?: boolean
 }
@@ -68,6 +71,7 @@ export const PROVIDER_CATALOG: CatalogProvider[] = [
     defaultModel: 'deepseek-flash',
     catalogId: 'deepseek',
     apiKeyUrl: 'https://platform.deepseek.com/api_keys',
+    modelDocsUrl: 'https://api-docs.deepseek.com/zh-cn/api/list-models',
     // 支持 /v1/models 发现（2026-12-12 实测该端点返回 401 为 Key 无效鉴权，非路径缺失）：
     // 与 preset `discoverable=true` 一致。
     discoverable: true
@@ -84,7 +88,8 @@ export const PROVIDER_CATALOG: CatalogProvider[] = [
     // moonshot-v1 全系列 2026-08-31 已下线（404，V61 订正）：切目录默认位 kimi-k3
     defaultModel: 'kimi-k3',
     catalogId: 'moonshotai',
-    apiKeyUrl: 'https://platform.moonshot.cn/console/api-keys'
+    apiKeyUrl: 'https://platform.moonshot.cn/console/api-keys',
+    modelDocsUrl: 'https://platform.kimi.com/docs/api/list-models'
   },
   {
     providerCode: 'minimax',
@@ -98,7 +103,8 @@ export const PROVIDER_CATALOG: CatalogProvider[] = [
     // M2.5 / M2.7 全系列即将下线（V108 订正）：切现役 MiniMax-M3（参考 magpie workbuddy.go:91 / factory.go:625）
     defaultModel: 'MiniMax-M3',
     catalogId: 'minimax',
-    apiKeyUrl: 'https://platform.minimaxi.com/user-center/basic-information/interface-key'
+    apiKeyUrl: 'https://platform.minimaxi.com/user-center/basic-information/interface-key',
+    modelDocsUrl: 'https://platform.minimaxi.com/docs/faq/models'
   },
   {
     providerCode: 'dashscope',
@@ -112,7 +118,8 @@ export const PROVIDER_CATALOG: CatalogProvider[] = [
     // 目录默认位（V101 订正）：旧值 'qwen-turbo' 已不在目录内
     defaultModel: 'qwen3.7-plus',
     catalogId: 'alibaba',
-    apiKeyUrl: 'https://bailian.console.aliyun.com/?apiKey=1#/api-key'
+    apiKeyUrl: 'https://bailian.console.aliyun.com/?apiKey=1#/api-key',
+    modelDocsUrl: 'https://help.aliyun.com/zh/model-studio/list-models'
   },
   {
     providerCode: 'openai',
@@ -124,7 +131,8 @@ export const PROVIDER_CATALOG: CatalogProvider[] = [
     baseUrl: 'https://api.openai.com',
     defaultModel: 'gpt-4o',
     catalogId: 'openai',
-    apiKeyUrl: 'https://platform.openai.com/api-keys'
+    apiKeyUrl: 'https://platform.openai.com/api-keys',
+    modelDocsUrl: 'https://platform.openai.com/docs/api-reference/models/list'
   },
   {
     providerCode: 'anthropic',
@@ -136,7 +144,8 @@ export const PROVIDER_CATALOG: CatalogProvider[] = [
     baseUrl: 'https://api.anthropic.com',
     defaultModel: 'claude-sonnet-4-5',
     catalogId: 'anthropic',
-    apiKeyUrl: 'https://console.anthropic.com/settings/keys'
+    apiKeyUrl: 'https://console.anthropic.com/settings/keys',
+    modelDocsUrl: 'https://platform.claude.com/docs/en/api/models/list'
   },
   {
     providerCode: 'xai',
@@ -148,7 +157,8 @@ export const PROVIDER_CATALOG: CatalogProvider[] = [
     baseUrl: 'https://api.x.ai',
     defaultModel: 'grok-4.7',
     catalogId: 'xai',
-    apiKeyUrl: 'https://console.x.ai'
+    apiKeyUrl: 'https://console.x.ai',
+    modelDocsUrl: 'https://docs.x.ai/developers/rest-api-reference/inference/models'
   },
   {
     providerCode: 'mistral',
@@ -160,7 +170,8 @@ export const PROVIDER_CATALOG: CatalogProvider[] = [
     baseUrl: 'https://api.mistral.ai',
     defaultModel: 'mistral-large-latest',
     catalogId: 'mistral',
-    apiKeyUrl: 'https://console.mistral.ai/api-keys'
+    apiKeyUrl: 'https://console.mistral.ai/api-keys',
+    modelDocsUrl: 'https://docs.mistral.ai/api/endpoint/models'
   },
   {
     providerCode: 'groq',
@@ -172,7 +183,8 @@ export const PROVIDER_CATALOG: CatalogProvider[] = [
     baseUrl: 'https://api.groq.com/openai',
     defaultModel: 'llama-3.3-70b-versatile',
     catalogId: 'groq',
-    apiKeyUrl: 'https://console.groq.com/keys'
+    apiKeyUrl: 'https://console.groq.com/keys',
+    modelDocsUrl: 'https://console.groq.com/docs/models'
   }
 ]
 

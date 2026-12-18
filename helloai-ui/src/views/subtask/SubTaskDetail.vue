@@ -1246,7 +1246,7 @@ function eventDescription(ev: TaskTimelineItem): string {
       || ev.eventType === 'sub_task_unclaimed_timeout_reassign'
       || ev.eventType === 'sub_task_execution_timeout_reassign') {
     const prev = p.previousAgentId ?? ev.agentId
-    if (prev) return base + '（原负责人：' + resolveAgentName(prev) + '）'
+    if (prev) return base + '（原负责人：' + resolveAgentName(String(prev)) + '）'
   }
   // 自动派单：标注派往的 Agent（事件列 agent_id 即目标）
   if (ev.eventType === 'sub_task_auto_execute_dispatch' && ev.agentId) {
@@ -1289,14 +1289,14 @@ function eventDescription(ev: TaskTimelineItem): string {
       + '，本轮判定按 RV-2 落 INCONCLUSIVE 转人工（不消耗返工预算）'
   }
   const extras: string[] = []
-  if (p.trigger) extras.push('触发方式：' + (TRIGGER_LABEL[p.trigger] || p.trigger))
+  if (p.trigger) extras.push('触发方式：' + (TRIGGER_LABEL[String(p.trigger)] || p.trigger))
   // 准备分发：具体到 Agent 名字——有原负责人先标原负责人，否则标首选目标（如自动分配）
   const prevAgent = p.previousAgentId
   const targetAgent = p.preferredAgentId
   if (prevAgent !== undefined && prevAgent !== null && prevAgent !== '') {
-    extras.push('原负责人：' + resolveAgentName(prevAgent))
+    extras.push('原负责人：' + resolveAgentName(String(prevAgent)))
   } else if (targetAgent !== undefined && targetAgent !== null && targetAgent !== '') {
-    extras.push('目标 Agent：' + resolveAgentName(targetAgent))
+    extras.push('目标 Agent：' + resolveAgentName(String(targetAgent)))
   }
   if (p.reason) extras.push('原因：' + reasonText(p.reason))
   // 派单失败的真实原因在 payload.message（如「子任务已有进行中的执行记录」），

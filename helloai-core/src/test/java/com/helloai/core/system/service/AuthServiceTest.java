@@ -95,6 +95,38 @@ class AuthServiceTest {
         }
 
         @Test
+        @DisplayName("HRD-2: must_change_password=1 时登录会话带强制改密标记")
+        void adminLogin_shouldCarryMustChangePasswordFlag() {
+            SysUser user = newActiveUser("pass123");
+            user.setMustChangePassword(1);
+            when(sysUserMapper.selectOne(any())).thenReturn(user);
+
+            try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
+                stp.when(() -> StpUtil.login(any())).thenAnswer(inv -> null);
+                stp.when(StpUtil::getTokenValue).thenReturn("tok-1");
+
+                AuthService.AdminSession session = authService.adminLogin("admin", "pass123");
+
+                assertThat(session.mustChangePassword()).isTrue();
+            }
+        }
+
+        @Test
+        @DisplayName("HRD-2: 正常账号（must_change_password=null/0）不强制改密")
+        void adminLogin_shouldNotForceChangeForNormalUser() {
+            when(sysUserMapper.selectOne(any())).thenReturn(newActiveUser("pass123"));
+
+            try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
+                stp.when(() -> StpUtil.login(any())).thenAnswer(inv -> null);
+                stp.when(StpUtil::getTokenValue).thenReturn("tok-1");
+
+                AuthService.AdminSession session = authService.adminLogin("admin", "pass123");
+
+                assertThat(session.mustChangePassword()).isFalse();
+            }
+        }
+
+        @Test
         @DisplayName("密码错误应抛 BizException 且不建会话")
         void adminLogin_wrongPassword_shouldThrowAndSkipLogin() {
             when(sysUserMapper.selectOne(any())).thenReturn(newActiveUser("pass123"));

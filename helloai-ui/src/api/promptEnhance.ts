@@ -7,7 +7,7 @@ import type { PromptEnhanceRequest, PromptEnhanceResult } from '@/types'
 export const promptEnhanceApi = {
   enhance(prompt: string) {
     const body: PromptEnhanceRequest = { prompt }
-    return request.post<any, PromptEnhanceResult>(
+    return request.post<unknown, PromptEnhanceResult>(
       paths.planner.promptEnhance, body, { timeout: 120_000 })
   }
 }

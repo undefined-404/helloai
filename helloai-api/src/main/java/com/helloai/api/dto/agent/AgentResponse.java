@@ -18,7 +18,8 @@ public class AgentResponse {
     private Long id;
     private String name;
     private AgentRole role;
-    private String apiKey;
+    /** 读接口只返回不可逆指纹，不回传明文 API Key（明文仅注册 / 重置时一次性返回）。 */
+    private String apiKeyFingerprint;
     private String modelType;
     private Map<String, Object> modelConfig;
     private AgentStatus status;

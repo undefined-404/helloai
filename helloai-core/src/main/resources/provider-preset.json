@@ -11,7 +11,8 @@
     "catalogId": "deepseek",
     "apiKeyUrl": "https://platform.deepseek.com/api_keys",
     "seeded": true,
-    "discoverable": true
+    "discoverable": true,
+    "modelDocsUrl": "https://api-docs.deepseek.com/zh-cn/api/list-models"
   },
   {
     "providerCode": "moonshot",
@@ -25,7 +26,8 @@
     "catalogId": "moonshotai",
     "apiKeyUrl": "https://platform.moonshot.cn/console/api-keys",
     "seeded": true,
-    "discoverable": true
+    "discoverable": true,
+    "modelDocsUrl": "https://platform.kimi.com/docs/api/list-models"
   },
   {
     "providerCode": "minimax",
@@ -39,7 +41,8 @@
     "catalogId": "minimax",
     "apiKeyUrl": "https://platform.minimaxi.com/user-center/basic-information/interface-key",
     "seeded": true,
-    "discoverable": false
+    "discoverable": false,
+    "modelDocsUrl": "https://platform.minimaxi.com/docs/faq/models"
   },
   {
     "providerCode": "dashscope",
@@ -53,7 +56,8 @@
     "catalogId": "alibaba",
     "apiKeyUrl": "https://bailian.console.aliyun.com/?apiKey=1#/api-key",
     "seeded": true,
-    "discoverable": true
+    "discoverable": true,
+    "modelDocsUrl": "https://help.aliyun.com/zh/model-studio/list-models"
   },
   {
     "providerCode": "openai",
@@ -67,7 +71,8 @@
     "catalogId": "openai",
     "apiKeyUrl": "https://platform.openai.com/api-keys",
     "seeded": true,
-    "discoverable": true
+    "discoverable": true,
+    "modelDocsUrl": "https://platform.openai.com/docs/api-reference/models/list"
   },
   {
     "providerCode": "anthropic",
@@ -81,7 +86,8 @@
     "catalogId": "anthropic",
     "apiKeyUrl": "https://console.anthropic.com/settings/keys",
     "seeded": true,
-    "discoverable": false
+    "discoverable": false,
+    "modelDocsUrl": "https://platform.claude.com/docs/en/api/models/list"
   },
   {
     "providerCode": "xai",
@@ -95,7 +101,8 @@
     "catalogId": "xai",
     "apiKeyUrl": "https://console.x.ai",
     "seeded": true,
-    "discoverable": true
+    "discoverable": true,
+    "modelDocsUrl": "https://docs.x.ai/developers/rest-api-reference/inference/models"
   },
   {
     "providerCode": "mistral",
@@ -109,7 +116,8 @@
     "catalogId": "mistral",
     "apiKeyUrl": "https://console.mistral.ai/api-keys",
     "seeded": true,
-    "discoverable": true
+    "discoverable": true,
+    "modelDocsUrl": "https://docs.mistral.ai/api/endpoint/models"
   },
   {
     "providerCode": "groq",
@@ -123,7 +131,8 @@
     "catalogId": "groq",
     "apiKeyUrl": "https://console.groq.com/keys",
     "seeded": true,
-    "discoverable": true
+    "discoverable": true,
+    "modelDocsUrl": "https://console.groq.com/docs/models"
   },
   {
     "providerCode": "xiaomi",
@@ -137,6 +146,7 @@
     "catalogId": "xiaomi",
     "apiKeyUrl": "https://platform.xiaomimimo.com",
     "seeded": false,
-    "discoverable": true
+    "discoverable": true,
+    "modelDocsUrl": "https://mimo.mi.com/docs/zh-CN/api/model/list-models-get"
   }
 ]

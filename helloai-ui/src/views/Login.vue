@@ -81,6 +81,7 @@
             v-else-if="entryMode === 'login'"
             @back="resetEntryMode"
             @success="handleLoginSuccess"
+            @must-change-password="handleMustChangePassword"
             @focus="onFocus"
             @blur="onBlur"
             @input="onInput"
@@ -268,6 +269,11 @@ async function loadSetupStatus() {
 function handleLoginSuccess() {
   // 根路径由守卫按「菜单默认首页」解析，不再写死 /dashboard
   router.push('/')
+}
+
+function handleMustChangePassword() {
+  // HRD-2：进入独立的强制改密页（不能取消/绕过；后端同时 403 守门）
+  router.push('/change-password-required')
 }
 
 onMounted(() => {

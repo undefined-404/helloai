@@ -137,14 +137,14 @@
     </el-aside>
 
     <el-main class="app-content">
-      <router-view v-slot="{ Component }">
+      <router-view v-slot="{ Component: RouterViewComponent }">
         <transition
           name="page-fade"
           mode="out-in"
         >
           <!-- keep-alive：仅缓存 meta.keepAlive 的页面（BASE-3.1，默认不缓存） -->
           <keep-alive :include="cachedViews">
-            <component :is="Component" />
+            <component :is="RouterViewComponent" />
           </keep-alive>
         </transition>
       </router-view>
@@ -167,11 +167,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch, type Component } from 'vue'
+import { computed, nextTick, onMounted, ref, watch, type Component as VueComponent } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import * as ElementPlusIconsVue from '@element-plus/icons-vue'
 import {
-  ArrowDown, Expand, Fold, Lock, Menu, Moon, Sunny, SwitchButton, Tools, UserFilled
+  ArrowDown, Expand, Fold, Lock, Menu, Moon, Sunny, SwitchButton, Tools
 } from '@element-plus/icons-vue'
 import { authApi } from '@/api/auth'
 import { rbacApi } from '@/api/rbac'
@@ -184,9 +184,9 @@ import AnnouncementBar from '@/components/AnnouncementBar.vue'
 import type { SysPermission } from '@/types'
 
 /** DB 菜单图标列存 @element-plus/icons-vue 组件名，动态映射；未知图标回退 Menu */
-function iconOf(name?: string | null): Component {
+function iconOf(name?: string | null): VueComponent {
   if (name) {
-    const icons = ElementPlusIconsVue as Record<string, Component>
+    const icons = ElementPlusIconsVue as Record<string, VueComponent>
     if (icons[name]) return icons[name]
   }
   return Menu
@@ -199,7 +199,7 @@ const themeStore = useThemeStore()
 const collapsed = ref(false)
 const passwordDialogVisible = ref(false)
 /** el-menu 实例：用于按当前路由主动展开所属分组（el-menu 无受控 openKeys） */
-const menuRef = ref<any>(null)
+const menuRef = ref<{ open?: (key: string) => void } | null>(null)
 
 // 单一来源：store 已是 sessionStorage 的唯一镜像
 const isAdmin = auth.isAdmin

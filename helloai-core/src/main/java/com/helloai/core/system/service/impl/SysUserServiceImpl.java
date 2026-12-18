@@ -129,6 +129,8 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
             throw new BizException("用户不存在: " + userId);
         }
         user.setPassword(authService.encodePassword(newPassword));
+        // HRD-2：管理员重置他人密码后，下一次登录必须先改密（临时密码不得长期使用）
+        user.setMustChangePassword(1);
         updateById(user);
         log.info("管理员密码重置: id={}", userId);
     }
@@ -150,6 +152,8 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
             throw new BizException("新密码不能与当前密码相同");
         }
         user.setPassword(authService.encodePassword(newPassword));
+        // HRD-2：本人改密成功 → 解除强制改密标记
+        user.setMustChangePassword(0);
         updateById(user);
         log.info("管理员修改密码: id={}", userId);
     }

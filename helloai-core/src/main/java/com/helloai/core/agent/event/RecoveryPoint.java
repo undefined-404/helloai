@@ -5,6 +5,7 @@ import lombok.Value;
 
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 执行恢复点投影（Recovery 消费面，只读）。
@@ -29,8 +30,9 @@ import java.util.List;
  *       ⇒ 「无 {@code AGENT_COMPLETED}」是唯一可用的未终结信号。</li>
  *   <li>{@code danglingTool}：未闭合轮次内「有 {@code TOOL_CALL_STARTED}、无配对
  *       {@code TOOL_CALL_COMPLETED}」的工具名（payload {@code tool}）——即中断点本身。</li>
- *   <li>{@code completedTools}：未闭合轮次内已拿到 {@code TOOL_CALL_COMPLETED} 的工具名，
- *       按事件序保序去重（接续者据此避免重复副作用）。</li>
+ *   <li>{@code completedTools}：未闭合轮次内已拿到 {@code TOOL_CALL_COMPLETED} 且成功（success != false）的工具名，
+ *       按事件序保序去重（接续者据此避免重复副作用）；{@code failedTools} 另列失败的调用（HRD-8）。
+ *       配对按 {@code callId}（缺 callId 的历史事件退化为按事件自身独立键，不按工具名跨调用错配）。</li>
  * </ul>
  *
  * @see AgentEventQueryService#projectRecoveryPoint(Long)
@@ -49,8 +51,14 @@ public class RecoveryPoint {
     /** 中断点工具名（已开始未完成）；无悬挂调用时为 {@code null}。 */
     String danglingTool;
 
-    /** 未闭合轮次内已完成的工具名（按事件序保序去重）；永不为 {@code null}。 */
+    /** 未闭合轮次内已完成的工具名（按事件序保序去重；仅成功调用）；永不为 {@code null}。 */
     List<String> completedTools;
+
+    /** 未闭合轮次内已失败（success=false）的工具名（按事件序保序去重）；永不为 {@code null}。 */
+    List<String> failedTools;
+
+    /** 失败工具的 errorMessage（key = callId）；无则空表。 */
+    Map<String, String> toolErrors;
 
     /** 事件流最后一条事件的类型；轨迹为空时为 {@code null}。 */
     String lastEventType;
@@ -61,14 +69,14 @@ public class RecoveryPoint {
     /** 事件流最后一条事件的写入时刻；轨迹为空时为 {@code null}。 */
     OffsetDateTime lastEventAt;
 
-    /** 事件流是否已出现终态事件（{@code AGENT_COMPLETED} / {@code RUN_COMPLETED}）。 */
+    /** 事件流是否已出现终态事件（{@code AGENT_COMPLETED} / {@code AGENT_RESULT_SUBMITTED} / {@code RUN_COMPLETED}）。 */
     boolean terminalEventSeen;
 
     /** 事件流无任何事件时的空投影（{@code unfinished=false}，各字段为 null / 空表）。 */
     public static RecoveryPoint none() {
         return RecoveryPoint.builder()
                 .unfinished(false)
-                .completedTools(List.of())
+                .completedTools(List.of()).failedTools(List.of()).toolErrors(Map.of())
                 .terminalEventSeen(false)
                 .build();
     }

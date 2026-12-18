@@ -652,6 +652,152 @@ class FinalReportFenceHookTest {
         assertThat(sandboxCalls.get()).isEqualTo(3);
     }
 
+    // ==============================================================
+    // HRD-9：收尾轮取消直通 / 超时 / allowlist / usage 分量
+    // ==============================================================
+
+    @Test
+    @DisplayName("★ HRD-9 收尾轮模型调用抛出取消异常 ⇒ 直接透传（不被重试 / 兜底吞掉）")
+    void hrd9_finalizeCancellationPropagates() {
+        StubChatModel model = new StubChatModel()
+                .enqueue(text("无围栏草稿"));
+        model.throwOnCall(2, new com.helloai.core.agent.runtime.cancel.AgentCancelledException("cancelled"));
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> loopWith(sandboxEnabled()).run(input(model, AgentAccessType.API_KEY_LLM)))
+                .isInstanceOf(com.helloai.core.agent.runtime.cancel.AgentCancelledException.class)
+                .hasMessageContaining("cancelled");
+    }
+
+    @Test
+    @DisplayName("★ HRD-9 收尾轮 401/403 确定性错误不重试（只调用一次）")
+    void hrd9_finalizeDeterministicErrorNotRetried() {
+        StubChatModel model = new StubChatModel()
+                .enqueue(text("无围栏草稿"));
+        model.throwOnCall(2, new RuntimeException("401 Unauthorized"));
+
+        AgentLoopResult result = loopWith(sandboxEnabled()).run(input(model, AgentAccessType.API_KEY_LLM));
+
+        assertThat(result.text()).isEqualTo("无围栏草稿");
+        // 主循环 1 次 + 收尾轮 1 次（旧行为会重试第二次收尾 → 3 次）
+        assertThat(model.callCount()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("★ HRD-9 收尾轮工具经统一执行器：已取消 token ⇒ 抛取消异常")
+    void hrd9_finalizeToolCancellationPropagates() {
+        AtomicInteger calls = new AtomicInteger();
+        StubChatModel model = new StubChatModel()
+                .enqueue(text("无围栏草稿"))
+                .enqueue(text(withFence("done")));
+        com.helloai.core.agent.runtime.cancel.CancellationToken.Mutable token =
+                com.helloai.core.agent.runtime.cancel.CancellationToken.mutable();
+        FinalReportFenceHook hook = new FinalReportFenceHook(new SandboxCallLedger(),
+                (taskId, subTaskId, eventType, role, agentId, payload) -> { },
+                sandboxEnabled(), selfReview(true, 0));
+        AgentLoopResult draft = AgentLoopResult.stop("无围栏草稿", null, 1, 0);
+        AgentLoopTermination termination = new AgentLoopTermination(model, List.of(
+                new org.springframework.ai.chat.messages.SystemMessage(SENTINEL_SYSTEM),
+                new org.springframework.ai.chat.messages.UserMessage(SENTINEL_TASK)),
+                true, draft, 5, null, List.of(sandboxTool(calls)), 1L, 10L,
+                token, 5000L, com.helloai.core.agent.runtime.loop.AgentUsage.empty());
+        token.cancel("user cancelled");
+
+        final AgentLoopResult[] holder = new AgentLoopResult[1];
+        // beforeTerminate 需要模型返回；先让草稿无围栏触发收尾（模型返回带围栏），再由取出的回调验证取消
+        holder[0] = hook.beforeTerminate(termination);
+        ToolCallback callback = model.lastOptions().getToolCallbacks().get(0);
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> callback.call("{}"))
+                .isInstanceOf(com.helloai.core.agent.runtime.cancel.AgentCancelledException.class);
+        assertThat(calls.get()).isZero();
+    }
+
+    @Test
+    @DisplayName("★ HRD-9 收尾轮单工具超时生效：返回 tool_timeout，不无限等待")
+    void hrd9_finalizeToolTimeout() {
+        AtomicInteger calls = new AtomicInteger();
+        ToolCallback slowListCalls = new ToolCallback() {
+            private final ToolDefinition definition = new DefaultToolDefinition(
+                    FinalReportFenceHook.LIST_CALLS_TOOL_NAME, "list calls", "{}");
+
+            @Override
+            public ToolDefinition getToolDefinition() {
+                return definition;
+            }
+
+            @Override
+            public String call(String toolInput) {
+                calls.incrementAndGet();
+                try {
+                    Thread.sleep(2000L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return "late";
+            }
+        };
+        StubChatModel model = new StubChatModel()
+                .enqueue(text("无围栏草稿"))
+                .enqueue(text(withFence("done")));
+        FinalReportFenceHook hook = new FinalReportFenceHook(new SandboxCallLedger(),
+                (taskId, subTaskId, eventType, role, agentId, payload) -> { },
+                sandboxEnabled(), selfReview(true, 0));
+        AgentLoopTermination termination = new AgentLoopTermination(model, List.of(
+                new org.springframework.ai.chat.messages.SystemMessage(SENTINEL_SYSTEM),
+                new org.springframework.ai.chat.messages.UserMessage(SENTINEL_TASK)),
+                true, AgentLoopResult.stop("无围栏草稿", null, 1, 0), 5, null,
+                List.of(slowListCalls), 1L, 10L,
+                com.helloai.core.agent.runtime.cancel.CancellationToken.NONE, 50L,
+                com.helloai.core.agent.runtime.loop.AgentUsage.empty());
+
+        hook.beforeTerminate(termination);
+
+        ToolCallback callback = model.lastOptions().getToolCallbacks().get(0);
+        String result = callback.call("{}");
+        assertThat(result).contains("tool_timeout");
+        assertThat(calls.get()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("★ HRD-9 收尾轮工具 allowlist：不在允许集合内的工具被拒，不触达执行器")
+    void hrd9_finalizeGuardedCallbackRejectsNotAllowed() {
+        AtomicInteger calls = new AtomicInteger();
+        ToolCallback secret = countingTool("secret_tool", calls);
+        ToolExecutor executor = (name, args) -> ToolExecutionResult.success(name, "should not run");
+        FinalReportFenceHook.GuardedFinalizeCallback guarded = new FinalReportFenceHook.GuardedFinalizeCallback(
+                secret, executor, java.util.Set.of(FinalReportFenceHook.SANDBOX_TOOL_NAME));
+
+        String result = guarded.call("{}");
+
+        assertThat(result).contains("tool_not_allowed");
+        assertThat(calls.get()).isZero();
+    }
+
+    @Test
+    @DisplayName("★ HRD-9 收尾轮 usage 分量并入互斥账本（input/output/total 合计一致）")
+    void hrd9_finalizeUsageComponentsAccumulated() {
+        StubChatModel model = new StubChatModel()
+                .enqueue(usageText("无围栏草稿", 10, 2, 12))
+                .enqueue(usageText(withFence("done"), 5, 3, 8));
+
+        AgentLoopResult result = loop.run(input(model, AgentAccessType.API_KEY_LLM));
+
+        assertThat(result.usage()).isNotNull();
+        assertThat(result.usage().inputTokens()).isEqualTo(15);
+        assertThat(result.usage().outputTokens()).isEqualTo(5);
+        assertThat(result.usage().totalTokens()).isEqualTo(20);
+        assertThat(result.tokenUsage()).isEqualTo(20);
+    }
+
+    private static ChatResponse usageText(String content, int prompt, int completion, int total) {
+        return new ChatResponse(List.of(new Generation(
+                AssistantMessage.builder().content(content).build())),
+                org.springframework.ai.chat.metadata.ChatResponseMetadata.builder()
+                        .usage(new org.springframework.ai.chat.metadata.DefaultUsage(prompt, completion, total))
+                        .build());
+    }
+
     @Test
     @DisplayName("SL-5 沙箱启用 ⇒ 收尾轮同时注入沙箱执行与台账查询；只有执行工具受 N=3 预算")
     void sl5_finalizeInjectsListToolWithoutBudget() {
@@ -680,7 +826,7 @@ class FinalReportFenceHookTest {
     }
 
     @Test
-    @DisplayName("SL-5 引用式证据 ⇒ payload 回填 evidenceCallIds / evidenceOrigins，非作者来源进 evidenceNotes")
+    @DisplayName("★ HRD-10 引用 reviewer 成功条目 ⇒ 不再放行（追加收尾轮），观测 payload 仍回填来源与 note")
     void sl5_referenceEvidenceRecordedInPayload() {
         SandboxCallLedger ledger = new SandboxCallLedger();
         SandboxCallLedger.Entry recorded = ledger.record(10L, "pwd",
@@ -696,7 +842,9 @@ class FinalReportFenceHookTest {
 
         loopWithLedger.run(documentTaskInput(model));
 
-        assertThat(model.callCount()).isEqualTo(1);      // 引用命中成功条目 ⇒ 不追加收尾轮
+        // HRD-10：非作者（reviewer）证据不得为作者交付物背书 ⇒ 闸门不通过 ⇒ 追加收尾轮；
+        // 首轮观测 payload 仍照常记录来源与 note（只观测，不改写来源事实）。
+        assertThat(model.callCount()).isGreaterThan(1);
         Map<String, Object> payload = payloads.get(0);
         assertThat(payload).containsEntry("selfReview", "verified");
         assertThat(payload.get("evidenceCallIds")).isEqualTo(List.of(recorded.callId()));
@@ -1174,7 +1322,8 @@ class FinalReportFenceHookTest {
     }
 
     private AgentLoopInput input(StubChatModel model, AgentAccessType accessType, int maxIterations) {
-        return new AgentLoopInput(model, SENTINEL_SYSTEM, SENTINEL_TASK, toolExecutor, List.of(),
+        // 默认可见目录含测试工具名 t：allowlist 要求模型请求的工具在本轮回调集合内
+        return new AgentLoopInput(model, SENTINEL_SYSTEM, SENTINEL_TASK, toolExecutor, List.of(namedTool("t")),
                 maxIterations, "run-1-1", 1L, 10L, 1, 3L, null, null, accessType);
     }
 
@@ -1193,7 +1342,7 @@ class FinalReportFenceHookTest {
 
     /** 携带业务面 scene 的输入（TD-9 事故修复回归用；走全量 16 参构造）。 */
     private AgentLoopInput inputWithScene(StubChatModel model, AgentAccessType accessType, String scene) {
-        return new AgentLoopInput(model, "", SENTINEL_TASK, toolExecutor, List.of(),
+        return new AgentLoopInput(model, "", SENTINEL_TASK, toolExecutor, List.of(namedTool("t")),
                 AgentLoopInput.DEFAULT_MAX_ITERATIONS, "run-1-1", 1L, null, 1, 3L,
                 null, null, accessType, LoopCancellation.none(), scene);
     }

@@ -375,10 +375,10 @@ More screenshots in [`doc/images/`](doc/images/).
 | What you want to do | Where to go |
 |---|---|
 | **Understand the architecture** | [Documentation map](doc/README.md) → project baseline / target architecture / design docs |
-| **Connect an external AI agent** | [Executor onboarding guide](.executor-onboarding.md) — SKILL generation, MCP connection, check-in |
+| **Connect an external AI agent** | [Executor duty manual](doc/manual/executor-duty/manual-assembled.md) — SKILL generation, MCP connection, check-in / submit / heartbeat / troubleshooting |
 | **Read the executor duty manual** | [Duty manual](doc/manual/executor-duty/manual-assembled.md) — on duty / pull task / submit / heartbeat / troubleshooting |
 | **Inspect the subtask state machine** | [Subtask state machine (11 states)](doc/diagrams/subtask-state-machine.svg) |
-| **Understand the boundaries** | [Honest capability boundaries](doc/HelloAI_项目介绍.md) §2.6 (Chinese) |
+| **Understand the boundaries** | [Explicit boundaries](doc/HelloAI%20项目基线文档.md) §14 (Chinese) · [Gap table](doc/HelloAI%20实现差距表.md) |
 | **Contribute code** | [Code style](doc/HelloAI_CODE_STYLE.md) · [Project baseline](doc/HelloAI%20项目基线文档.md) |
 | **Browse iteration history** | [doc/log/](doc/log/) — grouped by feature line, archived monthly |
 | **中文版** | [README.md](README.md) |

@@ -33,9 +33,37 @@ final class CompactionHook implements LoopHook {
     }
 
     @Override
+    public CompactionOutcome beforeRequest(List<Message> messages, ChatModel chatModel,
+                                           ChatOptions options, int summarizationBudget,
+                                           int modelContextWindowTokens, int modelMaxOutputTokens) {
+        if (compactor == null) {
+            return null;
+        }
+        if (modelContextWindowTokens > 0 || modelMaxOutputTokens > 0) {
+            return compactor.compactIfNeeded(messages, chatModel, options, summarizationBudget,
+                    modelContextWindowTokens, modelMaxOutputTokens);
+        }
+        return compactor.compactIfNeeded(messages, chatModel, options, summarizationBudget);
+    }
+
+    @Override
     public CompactionOutcome onRequestError(List<Message> messages, ChatModel chatModel,
                                             ChatOptions options, int summarizationBudget) {
         return compactor == null ? null
                 : compactor.compactOnOverflow(messages, chatModel, options, summarizationBudget);
+    }
+
+    @Override
+    public CompactionOutcome onRequestError(List<Message> messages, ChatModel chatModel,
+                                            ChatOptions options, int summarizationBudget,
+                                            int modelContextWindowTokens, int modelMaxOutputTokens) {
+        if (compactor == null) {
+            return null;
+        }
+        if (modelContextWindowTokens > 0 || modelMaxOutputTokens > 0) {
+            return compactor.compactOnOverflow(messages, chatModel, options, summarizationBudget,
+                    modelContextWindowTokens, modelMaxOutputTokens);
+        }
+        return compactor.compactOnOverflow(messages, chatModel, options, summarizationBudget);
     }
 }

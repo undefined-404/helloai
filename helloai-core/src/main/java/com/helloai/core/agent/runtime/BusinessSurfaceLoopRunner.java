@@ -20,6 +20,7 @@ import com.helloai.core.agent.service.AgentMcpServerService;
 import com.helloai.core.agent.skill.AgentSkillSpecService;
 import com.helloai.core.agent.support.AttachmentMediaAssembler;
 import com.helloai.core.agent.support.ImageInputCapabilityPolicy;
+import com.helloai.core.agent.support.AgentModelWindowResolver;
 import com.helloai.core.agent.tool.EnabledToolNames;
 import com.helloai.core.agent.tool.InternalToolCallbacks;
 import com.helloai.core.agent.tool.ToolContext;
@@ -28,6 +29,7 @@ import com.helloai.core.agent.tool.ToolExecutor;
 import com.helloai.core.agent.tool.ToolInvocationContext;
 import com.helloai.core.agent.tool.ToolRegistry;
 import com.helloai.core.agent.tool.impl.VisibleToolCallbacks;
+import com.helloai.core.system.port.LlmProviderModelLimits;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.content.Media;
@@ -117,6 +119,10 @@ public class BusinessSurfaceLoopRunner {
     @Autowired(required = false)
     private InternalToolCallbacks internalToolCallbacks;
 
+    /** HRD-7：按 (provider, model) 解析上下文窗口 / 输出预留（非构造注入，单测可缺省）。 */
+    @Autowired(required = false)
+    private AgentModelWindowResolver agentModelWindowResolver;
+
     /**
      * 本面是否应走工具循环：接入类型为内部 LLM + 循环开关打开 + {@code scene} 命中白名单。
      *
@@ -193,6 +199,7 @@ public class BusinessSurfaceLoopRunner {
             // 亦无 agent_session（会话属子任务执行链），见类 javadoc「不写事件流」。
             // reviewer 标志（`SL-10`）按 scene 声明：核验/终报告审查面 → 只读挂载 + REVIEWER origin
             ToolInvocationContext.bind(agent.getId(), taskId, subTaskId, 0, isReviewerScene(scene));
+            LlmProviderModelLimits modelLimits = resolveModelLimits(agent);
             try {
                 loopResult = agentLoop.run(new AgentLoopInput(
                         agentChatClientService.buildChatModel(agent, provider, apiKey),
@@ -205,11 +212,13 @@ public class BusinessSurfaceLoopRunner {
                         null, null, agent.getAccessType(),
                         LoopCancellation.of(executionProperties.getTurnDeadlineSeconds(),
                                 executionProperties.getToolCallTimeoutMillis()),
-                        scene,
-                        // `VU-2`：核验面（reviewer 看图）的媒体通路。判能力 → 装载：
+   scene,
+   // `VU-2`：核验面（reviewer 看图）的媒体通路。判能力 → 装载：
                         // 与执行链同一条「先判后读」路径，判据在 ImageInputCapabilityPolicy /
                         // AttachmentMediaAssembler 两处单源，本类不做第三份判定。
-                        media));
+   media,
+   modelLimits.contextWindowTokens(),
+   modelLimits.maxOutputTokens()));
             } finally {
                 ToolInvocationContext.unbind();
             }
@@ -230,6 +239,13 @@ public class BusinessSurfaceLoopRunner {
         if (!loopResult.success() && "ERROR".equals(loopResult.finishReason())) {
             log.warn("业务面循环异常终态，回退单次链路: scene={}, agentId={}, taskId={}, err={}, costMs={}",
                     scene, agent.getId(), taskId, loopResult.errorMessage(), costMs);
+            return null;
+        }
+        // MAX_TOKENS 是截断终态（不是「尽力交付」）：业务面的产出多为 JSON 结构化结果，
+        // 半截 JSON 不能当成功解析结果，回退单次链路。MAX_ITERATIONS 的「尽力交付」取舍不变。
+        if (!loopResult.success() && "MAX_TOKENS".equals(loopResult.finishReason())) {
+            log.warn("业务面循环输出被 token 上限截断，回退单次链路: scene={}, agentId={}, taskId={}, costMs={}",
+                    scene, agent.getId(), taskId, costMs);
             return null;
         }
         log.info("业务面循环完成: scene={}, agentId={}, taskId={}, subTaskId={}, iterations={}, "
@@ -271,6 +287,23 @@ public class BusinessSurfaceLoopRunner {
      * @param scene 业务面标识（仅用于日志定位）
      * @return 媒体列表（绝不返回 {@code null}；无图 / 不支持 / 装载异常均为空表）
      */
+    /**
+     * HRD-7：本轮路由模型窗口 / 输出预留。解析器未装配（单测）或元数据缺失均返回全 null，
+     * 由 {@code ContextCompactor} 回落全局配置，行为与改造前一致。
+     */
+    private LlmProviderModelLimits resolveModelLimits(Agent agent) {
+        try {
+            LlmProviderModelLimits limits = agentModelWindowResolver == null
+                    ? null : agentModelWindowResolver.resolve(agent);
+            return limits != null ? limits
+                    : new LlmProviderModelLimits(null, null);
+        } catch (Exception e) {
+            log.warn("HRD-7: 业务面模型窗口解析失败，回落全局配置: agentId={}, err={}",
+                    agent == null ? null : agent.getId(), e.getMessage());
+            return new LlmProviderModelLimits(null, null);
+        }
+    }
+
     private List<Media> resolveMedia(AgentTask task, Agent agent, String scene) {
         List<MediaRef> refs = task.getMediaRefs();
         if (refs == null || refs.isEmpty()) {

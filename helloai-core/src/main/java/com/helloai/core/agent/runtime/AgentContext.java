@@ -120,4 +120,13 @@ public class AgentContext {
      * null 仅用于旧测试/非执行命令场景；真实内部命令由装配器从 ExecutionCommand 注入。
      */
     Long executionRecordId;
+
+    /**
+     * HRD-7：当前路由模型的上下文窗口（token）；null = 未解析到 / 回落全局配置。
+     * 由装配层按 (provider, model) 从 {@code llm_provider_model} 读取后注入（执行器不查业务数据）。
+     */
+    Integer modelContextWindowTokens;
+
+    /** HRD-7：当前路由模型的单次输出预留（token）；null = 按窗口比例估算。 */
+    Integer modelMaxOutputTokens;
 }

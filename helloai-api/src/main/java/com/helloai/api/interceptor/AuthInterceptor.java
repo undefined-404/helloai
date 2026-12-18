@@ -38,6 +38,10 @@ public class AuthInterceptor implements HandlerInterceptor {
             request.setAttribute(AUTH_TYPE_KEY, "admin");
             request.setAttribute(AUTH_ID_KEY, session.id());
             request.setAttribute(AUTH_NAME_KEY, session.displayName());
+            // HRD-2：首次登录强制改密期间只允许改密 / 登出 / me（其余接口 403 fail-close）。
+            if (session.mustChangePassword() && !isPasswordChangeAllowedPath(request)) {
+                throw new BizException(403, "首次登录必须修改密码后才能继续使用");
+            }
             return true;
         }
 
@@ -57,5 +61,20 @@ public class AuthInterceptor implements HandlerInterceptor {
 
         // ③ 无认证信息
         throw new BizException(401, "未登录或凭证已过期");
+    }
+
+    /** 强制改密期间允许访问的路径（前缀精确）：改密、登出、读取当前用户。 */
+    private static boolean isPasswordChangeAllowedPath(HttpServletRequest request) {
+        String path = request.getRequestURI();
+        if (path == null) {
+            return false;
+        }
+        String context = request.getContextPath();
+        if (context != null && !context.isEmpty() && path.startsWith(context)) {
+            path = path.substring(context.length());
+        }
+        return "/api/auth/changePassword".equals(path)
+                || "/api/auth/logout".equals(path)
+                || "/api/auth/me".equals(path);
     }
 }

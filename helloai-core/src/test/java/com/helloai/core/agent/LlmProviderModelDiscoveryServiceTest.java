@@ -32,7 +32,7 @@ import static org.mockito.Mockito.when;
 /**
  * LlmProviderModelDiscoveryService 单测（G-061 / LP-1）。
  *
- * <p>覆盖三类路径：① 本地前置守卫（Provider 不存在 / 协议非 OPENAI / Base URL 缺 / API Key 缺）——
+ * <p>覆盖三类路径：① 本地前置守卫（Provider 不存在 / 未知协议 / Base URL 缺 / API Key 缺）——
  * 不发请求即抛业务错误；② 纯函数（buildEndpoint、requests 形态、parse 去重与 token 兜底）；
  * ③ 真实 HTTP（JDK 内嵌 HttpServer）：2xx 解析、非 2xx 报错、body 超限报错。</p>
  */
@@ -72,14 +72,16 @@ class LlmProviderModelDiscoveryServiceTest {
     }
 
     @Test
-    @DisplayName("discoverModels：非 OPENAI_COMPATIBLE 协议抛业务错误")
+    @DisplayName("discoverModels：Anthropic 兼容协议允许拉模型列表")
     void protocolNotSupported() {
         when(providerService.getProfileById(PROVIDER_ID))
                 .thenReturn(new LlmProviderProfile(PROVIDER_CODE, null, null, "m", "ANTHROPIC_COMPATIBLE", 1, null));
 
+        when(platformProviderConfigService.getBaseUrl(PROVIDER_CODE)).thenReturn("https://api.anthropic.com");
+
         assertThatThrownBy(() -> service.discoverModels(PROVIDER_ID))
                 .isInstanceOf(BizException.class)
-                .hasMessageContaining("暂不支持模型发现");
+                .hasMessageContaining("API Key");
     }
 
     @Test
@@ -135,6 +137,21 @@ class LlmProviderModelDiscoveryServiceTest {
         assertThat(req.uri().toString()).isEqualTo("https://api.example.com/v1/models");
         assertThat(req.headers().firstValue("Authorization")).hasValue("Bearer sk-token");
         assertThat(req.headers().firstValue("Accept")).hasValue("application/json");
+        assertThat(req.headers().firstValue("x-api-key")).isEmpty();
+        assertThat(req.headers().firstValue("anthropic-version")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("buildAnthropicModelsRequest：GET + x-api-key + anthropic-version + Accept json")
+    void buildAnthropicModelsRequest_shape() {
+        HttpRequest req = service.buildAnthropicModelsRequest("https://api.anthropic.com", "sk-ant");
+
+        assertThat(req.method()).isEqualTo("GET");
+        assertThat(req.uri().toString()).isEqualTo("https://api.anthropic.com/v1/models");
+        assertThat(req.headers().firstValue("x-api-key")).hasValue("sk-ant");
+        assertThat(req.headers().firstValue("anthropic-version")).hasValue("2023-06-01");
+        assertThat(req.headers().firstValue("Accept")).hasValue("application/json");
+        assertThat(req.headers().firstValue("Authorization")).isEmpty();
     }
 
     @Test

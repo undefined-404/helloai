@@ -877,7 +877,7 @@ function loadPage(page: number) { load(page) }
 function scoreTooltip(row: SubTask): string {
   const parts: string[] = []
   if (row.compositeScore != null) parts.push('综合 ' + row.compositeScore + ' 分')
-  const f = (row as any).scoreFactors as Record<string, number> | undefined
+  const f = row.scoreFactors as Record<string, number> | null
   if (f) {
     const dims = [
       ['时间', f.timeScore], ['质量', f.qualityScore], ['协作', f.coopScore],

@@ -4,8 +4,8 @@
   <div
     class="md-view"
     :class="{ 'is-compact': compact }"
-    v-html="html"
     @click="onViewClick"
+    v-html="html"
   />
   <el-dialog
     v-model="citeOpen"
@@ -14,7 +14,10 @@
     append-to-body
   >
     <!-- 分片原文按 Markdown 渲染：与回答正文同一条管线，避免 `**` / `|---|` 这类标记裸露 -->
-    <div class="md-view kb-cite-content" v-html="citeHtml" />
+    <div
+      class="md-view kb-cite-content"
+      v-html="citeHtml"
+    />
   </el-dialog>
 </template>
 

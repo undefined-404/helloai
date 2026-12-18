@@ -10,6 +10,5 @@ public class AgentDetailVO extends AgentListItemVO {
     private int rewardCount;
     private int penaltyCount;
     private int totalRewardRecords;
-    private String apiKey;
     private String modelType;
 }

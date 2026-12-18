@@ -76,17 +76,18 @@
           模型在 Agent 注册时选定；内部 LLM Agent 统一走平台供应商配置。
         </div>
       </el-form-item>
-      <el-form-item label="API Key">
-        <el-input
-          :model-value="form.apiKey"
-          readonly
-        >
-          <template #append>
-            <el-button @click="copyApiKey">
-              复制
-            </el-button>
-          </template>
-        </el-input>
+      <el-form-item
+        v-if="isInternalLlm"
+        label="模型参数"
+      >
+        <!-- HRD-10：字段有接口存取但内部 loop 尚未消费，必须在编辑面明示，避免「配置了不生效」 -->
+        <el-alert
+          type="info"
+          :closable="false"
+          show-icon
+          title="modelConfig（temperature / max_tokens）暂不参与内部执行"
+          description="当前内部 loop 不读取 Agent.modelConfig；实际采样与输出上限由平台模型接入配置决定。该字段仅做存取与接口透传，编辑本弹窗不会修改它；后续版本才会接入。"
+        />
       </el-form-item>
       <el-form-item label="技能">
         <!-- V52 三段式：模型能力锁定 tag（不可取消，自动并入）；M-9：capabilitySkills 为空时不渲染该段 -->
@@ -179,7 +180,7 @@ const formRef = ref()
 // V47/A2: skills 为能力声明列表（多选下拉 + 自定义，回显后整体替换提交；删光 = 清空）
 // §6.74: 模型类型/专业化已移除——外部 AI Agent 用自身模型、内部 LLM 统一走系统配置默认模型
 // V52: 内部 LLM Agent 编辑时可切换模型（modelType 回显），技能区按模型能力三段式渲染
-const form = reactive({ name: '', role: 'EXECUTOR', remark: '', apiKey: '', modelType: '', accessType: '', skills: [] as string[] })
+const form = reactive({ name: '', role: 'EXECUTOR', remark: '', modelType: '', accessType: '', skills: [] as string[] })
 const rules = { name: [{ required: true, message: '请输入名称', trigger: 'blur' }] }
 
 /** 内部 LLM Agent 才展示模型字段（外部 CLI Agent 无法管理，不展示）。 */
@@ -190,7 +191,6 @@ watch(() => props.agent, (a) => {
     form.name = a.name
     form.role = a.role
     form.remark = a.description || ''
-    form.apiKey = a.apiKey || ''
     form.modelType = a.modelType || ''
     form.accessType = a.accessType || 'CLI_CLIENT'
     form.skills = Array.isArray(a.skills) ? [...a.skills] : []
@@ -250,11 +250,6 @@ const skillSelectOptions = computed(() => {
     .filter(o => !skillCap.value.includes(o.value))
     .map(o => ({ ...o, disabled: !skillAvailable.value.includes(o.value) }))
 })
-
-function copyApiKey() {
-  navigator.clipboard.writeText(form.apiKey)
-  ElMessage.success('API Key 已复制到剪贴板')
-}
 
 async function handleSave() {
   const valid = await formRef.value?.validate().catch(() => false)

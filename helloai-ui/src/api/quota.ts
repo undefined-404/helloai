@@ -3,13 +3,14 @@ import { paths } from './paths'
 
 /**
  * 供应商余额快照（G-026，对应后端 BalanceSnapshot record）。
- * 金额型（deepseek/moonshot/bocha）读 amount；额度型（MiniMax）读 quotaPercent 且 amount 为 null。
+ * 金额型（deepseek/moonshot/bocha，以及 MiniMax 的 API Key 按量付费）读 amount；
+ * quotaPercent 仅为历史数据兼容保留，当前仅支持 API Key 按量付费。
  * source 三态：LIVE=本次实时抓到 / CACHED=命中缓存 / FAILED=抓取失败（数值字段为 null，前端显示「—」）。
  */
 export interface QuotaSnapshot {
   providerKey: string
   available: boolean
-  /** 金额型供应商的余额（CNY）；额度型为 null */
+  /** 金额型供应商的余额（CNY）；未返回金额时为 null */
   amount: string | number | null
   currency?: string | null
   /** 额度型供应商的单位描述（如「百分比」） */
@@ -40,35 +41,21 @@ export interface QuotaWidgetConfig {
   refreshIntervalSeconds: number
 }
 
-/** MiniMax Admin API Key 配置状态（只回显脱敏值）。 */
-export interface MinimaxAdminKeyState {
-  configured: boolean
-  masked: string
-}
-
 export const quotaApi = {
   /** 聚合所有已配置生效 Key 的供应商余额快照（读后端缓存，缓存未命中才实时抓）。 */
   overview() {
-    return request.get<any, QuotaSnapshot[]>(paths.admin.quotaOverview)
+    return request.get<unknown, QuotaSnapshot[]>(paths.admin.quotaOverview)
   },
   /** 只读最近一次落库快照，不触网（「仅手动刷新」模式打开面板时用）。 */
   overviewCached() {
-    return request.get<any, QuotaSnapshot[]>(paths.admin.quotaOverview, { params: { fresh: false } })
+    return request.get<unknown, QuotaSnapshot[]>(paths.admin.quotaOverview, { params: { fresh: false } })
   },
   /** 手动实时刷新单家（跳过缓存）。 */
   refresh(key: string) {
-    return request.post<any, QuotaSnapshot>(paths.admin.quotaRefresh(key))
+    return request.post<unknown, QuotaSnapshot>(paths.admin.quotaRefresh(key))
   },
   /** 浮球开关 + 自动刷新间隔（quota:view 保护）。 */
   widgetConfig() {
-    return request.get<any, QuotaWidgetConfig>(paths.admin.quotaWidgetConfig)
-  },
-  /** MiniMax Admin API Key 状态（按量付费余额查询专用）。 */
-  minimaxAdminKeyState() {
-    return request.get<any, MinimaxAdminKeyState>(paths.admin.quotaMinimaxAdminKey)
-  },
-  /** 保存 / 清除 MiniMax Admin API Key（空串 = 清除）。 */
-  saveMinimaxAdminKey(value: string) {
-    return request.put(paths.admin.quotaMinimaxAdminKey, { value })
+    return request.get<unknown, QuotaWidgetConfig>(paths.admin.quotaWidgetConfig)
   }
 }

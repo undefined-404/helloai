@@ -206,7 +206,9 @@ export const useNotificationStore = defineStore('notification', () => {
           if (drawerOpen.value) void loadList()
         }, 300)
       },
-      onClosed: () => scheduleReconnect()
+      onClosed: () => scheduleReconnect(),
+      // HRD-11：401 已由 streamNotifications 触发登出；这里停止调度重连
+      onUnauthorized: () => stop()
     }, abort.signal)
   }
 

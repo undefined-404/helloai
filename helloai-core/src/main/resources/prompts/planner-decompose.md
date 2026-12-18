@@ -193,8 +193,8 @@
       否则「命令成功但一个用例都没跑」与「真跑过且都过」在退出码上无法区分。
     - **禁止改动受控文件**：不许 `git commit` / `git checkout` / 改 `pom.xml` / `package.json`；
       验收是**只读判定**，改了文件会让后续合并把验收动作混进产出。
-    - **`mvn` 跑测试必须带 `-DskipTests=false`**：根 POM 默认 `<skipTests>true</skipTests>`，
-      漏掉会打印 "Tests are skipped" 且退出 0（**假通过**，比失败更危险）。
+    - **`mvn` 跑测试带 `-DskipTests=false`**：2026-12-18 起根 POM 默认不再跳过测试（HRD-3），
+      但显式写上仍更稳妥；漏掉时至少确认输出不是 "Tests are skipped"（退出 0 不等于跑过用例）。
     - **禁止 git 命令**：验收层按 no-git 契约禁止任何 git 调用（`git ls-files` / `git status` /
       `git branch -r` 会被判「环境不可用」）；不依赖镜像是否带 git。「已提交 / 已跟踪 / 已推送」
       由平台按执行者分支校验，不要写进命令。

@@ -62,5 +62,12 @@ public interface AuthService {
      * {@code sys_user.role} 单字段已退场），角色/权限码由登录响应单独下发
      * （{@code permissions} / {@code roles}），不随会话快照走。</p>
      */
-    record AdminSession(String token, Long id, String username, String displayName) {}
+    record AdminSession(String token, Long id, String username, String displayName,
+                        boolean mustChangePassword) {
+
+        /** 兼容旧构造器（无强制改密标记时视为 false）。 */
+        public AdminSession(String token, Long id, String username, String displayName) {
+            this(token, id, username, displayName, false);
+        }
+    }
 }

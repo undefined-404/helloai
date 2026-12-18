@@ -129,6 +129,8 @@ public class AgentEventController {
         it.setUnfinishedTurn(p.getUnfinishedTurn());
         it.setDanglingTool(p.getDanglingTool());
         it.setCompletedTools(p.getCompletedTools());
+        it.setFailedTools(p.getFailedTools());
+        it.setToolErrors(p.getToolErrors());
         it.setLastEventType(p.getLastEventType());
         it.setLastEventSequence(p.getLastEventSequence());
         it.setLastEventAt(p.getLastEventAt());

@@ -764,7 +764,10 @@
                   v-if="packageSummary?.selectedApproach || packageSummary?.antiGoals?.length"
                   class="final-package"
                 >
-                  <div v-if="packageSummary?.selectedApproach" class="final-package-row">
+                  <div
+                    v-if="packageSummary?.selectedApproach"
+                    class="final-package-row"
+                  >
                     <span class="final-package-label">方案</span>
                     <span>{{ selectedApproachText }}</span>
                     <el-tag
@@ -774,7 +777,10 @@
                       {{ approachSourceLabel }}
                     </el-tag>
                   </div>
-                  <div v-if="packageSummary?.antiGoals?.length" class="final-package-row">
+                  <div
+                    v-if="packageSummary?.antiGoals?.length"
+                    class="final-package-row"
+                  >
                     <span class="final-package-label">反目标</span>
                     <span>{{ packageSummary.antiGoals.join('；') }}</span>
                   </div>
@@ -791,7 +797,10 @@
                     >
                       创建任务并自动拆解
                     </el-button>
-                    <span v-if="gitGateBlocked" class="final-tip">{{ gitGateTip }}</span>
+                    <span
+                      v-if="gitGateBlocked"
+                      class="final-tip"
+                    >{{ gitGateTip }}</span>
                     <el-button
                       v-auth="'conversation:finalize'"
                       :loading="pageIntentAssessing"
@@ -818,34 +827,76 @@
                     >
                       <div class="intent-body">
                         <div>{{ pageIntentResult.why }}</div>
-                        <div v-if="pageIntentResult.repoCandidates.length" class="intent-repo">
+                        <div
+                          v-if="pageIntentResult.repoCandidates.length"
+                          class="intent-repo"
+                        >
                           候选仓库：{{ pageIntentResult.repoCandidates.map((r) => r.url).join('、') }}
                         </div>
-                        <div v-if="pageIntentResult.intent === 'MODIFY_REPO' && pageIntentResult.suggestedCommand" class="intent-command">
+                        <div
+                          v-if="pageIntentResult.intent === 'MODIFY_REPO' && pageIntentResult.suggestedCommand"
+                          class="intent-command"
+                        >
                           建议改用：{{ pageIntentResult.suggestedCommand }}（绑定仓库并做凭证预检后再转任务）
                         </div>
-                        <div v-if="pageIntentResult.degraded" class="intent-degraded">（意图分析服务降级，可继续转任务）</div>
+                        <div
+                          v-if="pageIntentResult.degraded"
+                          class="intent-degraded"
+                        >
+                          （意图分析服务降级，可继续转任务）
+                        </div>
                         <div
                           v-if="intentNeedsConfirm"
                           class="intent-ask"
                         >
                           <span>这是「修改仓库代码」的任务吗？</span>
-                          <el-button size="small" type="primary" :loading="preflightLoading" :disabled="!candidateRepoUrl" @click="chooseModifyRepoYes">
+                          <el-button
+                            size="small"
+                            type="primary"
+                            :loading="preflightLoading"
+                            :disabled="!candidateRepoUrl"
+                            @click="chooseModifyRepoYes"
+                          >
                             是，是修改仓库代码
                           </el-button>
-                          <el-button size="small" @click="chooseModifyRepoNo">否，不是</el-button>
+                          <el-button
+                            size="small"
+                            @click="chooseModifyRepoNo"
+                          >
+                            否，不是
+                          </el-button>
                         </div>
-                        <div v-if="intentDecision === 'yes' && preflightResult" class="intent-preflight" :class="{ ok: preflightResult.success }">
+                        <div
+                          v-if="intentDecision === 'yes' && preflightResult"
+                          class="intent-preflight"
+                          :class="{ ok: preflightResult.success }"
+                        >
                           <template v-if="preflightResult.success">
                             仓库凭证校验通过（{{ preflightResult.branchCount ?? 0 }} 个分支，{{ preflightResult.elapsedMs ?? 0 }}ms）
                           </template>
                           <template v-else>
                             预检失败〔{{ preflightResult.errorKind || 'UNKNOWN' }}〕：{{ preflightResult.message }}
-                            <el-button size="small" text @click="runRepoPreflight(candidateRepoUrl)">重试</el-button>
-                            <el-button size="small" text type="primary" @click="openCredentialDialog">绑定仓库凭证</el-button>
+                            <el-button
+                              size="small"
+                              text
+                              @click="runRepoPreflight(candidateRepoUrl)"
+                            >
+                              重试
+                            </el-button>
+                            <el-button
+                              size="small"
+                              text
+                              type="primary"
+                              @click="openCredentialDialog"
+                            >
+                              绑定仓库凭证
+                            </el-button>
                           </template>
                         </div>
-                        <div v-else-if="intentDecision === 'no'" class="intent-preflight skip">
+                        <div
+                          v-else-if="intentDecision === 'no'"
+                          class="intent-preflight skip"
+                        >
                           已跳过仓库凭证预检；仍可随时使用 /git-change 绑定仓库。
                         </div>
                       </div>
@@ -1541,21 +1592,42 @@
     >
       <el-form label-width="88px">
         <el-form-item label="仓库地址">
-          <el-input v-model="credRepoUrl" readonly />
+          <el-input
+            v-model="credRepoUrl"
+            readonly
+          />
         </el-form-item>
         <el-form-item label="用户名">
-          <el-input v-model="credUsername" placeholder="Gitee 需填真实登录名；GitHub 可留空" />
+          <el-input
+            v-model="credUsername"
+            placeholder="Gitee 需填真实登录名；GitHub 可留空"
+          />
         </el-form-item>
         <el-form-item label="Token">
-          <el-input v-model="credToken" type="password" show-password placeholder="粘贴访问令牌（仅本次提交，不回显）" />
+          <el-input
+            v-model="credToken"
+            type="password"
+            show-password
+            placeholder="粘贴访问令牌（仅本次提交，不回显）"
+          />
         </el-form-item>
         <el-form-item>
-          <el-checkbox v-model="credSaveDefault">同时保存为我的默认凭据（按仓库复用）</el-checkbox>
+          <el-checkbox v-model="credSaveDefault">
+            同时保存为我的默认凭据（按仓库复用）
+          </el-checkbox>
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="credDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="credSaving" @click="submitCredentialBind">绑定并预检</el-button>
+        <el-button @click="credDialogVisible = false">
+          取消
+        </el-button>
+        <el-button
+          type="primary"
+          :loading="credSaving"
+          @click="submitCredentialBind"
+        >
+          绑定并预检
+        </el-button>
       </template>
     </el-dialog>
   </div>
@@ -2091,7 +2163,7 @@ watch(plusMenuVisible, (visible) => {
 // 新增产出型技能（`pkg:<技能包名>`），发送时翻译成 `[skill:<name>] ` 前缀，
 // 后端据此把技能写进任务 required_skills（子任务里真跑技能 CLI 并导出可下载产物）。
 const activeSkill = ref<string | null>(null)
-const composerRef = ref<any>(null)
+const composerRef = ref<{ focus?: () => void } | null>(null)
 
 /**
  * 菜单里可选的「产出型技能」：服务端只下发「能独立出产物」的健康技能包
@@ -3987,16 +4059,16 @@ async function copyMsgContent(content: string) {
   }
 }
 
-function likeMsg(id: LongId) {
+function likeMsg(_id: LongId) {
   ElMessage.info('反馈已记录（前端占位，待后端埋点）')
 }
-function dislikeMsg(id: LongId) {
+function dislikeMsg(_id: LongId) {
   ElMessage.info('反馈已记录（前端占位，待后端埋点）')
 }
-function regenerateMsg(id: LongId) {
+function regenerateMsg(_id: LongId) {
   ElMessage.info('重新生成（前端占位，待接后端）')
 }
-function moreMsg(id: LongId) {
+function moreMsg(_id: LongId) {
   ElMessage.info('更多操作（前端占位，待接后端）')
 }
 
@@ -4090,6 +4162,12 @@ onMounted(() => {
 // SKX-13：组件卸载时停掉技能轮询（定时器泄漏会让切页后还在打后端）
 onBeforeUnmount(() => {
   stopSkillPolling()
+  // HRD-11：附件解析轮询同样要在卸载时清理（原实现只有技能轮询清理，
+  // 附件仍在 PENDING/PARSING 时切页后还会每 2s 打后端直到 15 次用尽）
+  if (parsePollTimer != null) {
+    window.clearInterval(parsePollTimer)
+    parsePollTimer = null
+  }
 })
 </script>
 

@@ -18,7 +18,8 @@ public class AgentListItemVO {
 
     /** 内部 LLM Agent 绑定的 provider:model（编辑弹窗技能区三段式渲染数据源），外部 Agent 为 null */
     private String modelType;
-    private String apiKey;
+    /** 读接口只返回不可逆指纹，不回传明文 API Key。 */
+    private String apiKeyFingerprint;
     private String description;
     private AgentStatus status;
     private Integer totalScore;

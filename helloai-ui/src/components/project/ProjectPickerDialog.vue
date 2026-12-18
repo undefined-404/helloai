@@ -35,7 +35,9 @@
             :disabled="p.workspaceId == null"
             @click="onSelect(p)"
           >
-            <el-icon class="ppd-row-icon"><FolderOpened /></el-icon>
+            <el-icon class="ppd-row-icon">
+              <FolderOpened />
+            </el-icon>
             <span class="ppd-row-main">
               <span class="ppd-row-name">{{ p.name }}</span>
               <span class="ppd-row-sub">{{ p.repoUrl }} · {{ p.defaultBranch || 'main' }}</span>
@@ -47,7 +49,9 @@
             <el-icon
               v-else-if="isCurrent(p)"
               class="ppd-row-check"
-            ><Check /></el-icon>
+            >
+              <Check />
+            </el-icon>
           </button>
         </template>
         <div

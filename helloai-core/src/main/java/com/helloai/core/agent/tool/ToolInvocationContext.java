@@ -91,6 +91,13 @@ public final class ToolInvocationContext {
      */
     private static final ThreadLocal<Map<String, String>> TOOL_CACHE = new ThreadLocal<>();
 
+    /**
+     * 本轮允许执行的工具名集合（模型可见集合同源，随每一轮 LLM 调用更新）。
+     * {@code null} = 未绑定本轮（直调 / 诊断路径）/ 不限制，保持既有行为；非 null（含空集）
+     * = 执行层强校验，不在集合内的工具名一律拒绝（{@code tool_not_allowed}）。
+     */
+    private static final ThreadLocal<Set<String>> ALLOWED_TOOLS = new ThreadLocal<>();
+
     private ToolInvocationContext() {
     }
 
@@ -165,6 +172,32 @@ public final class ToolInvocationContext {
         CURRENT.remove();
         CALLED.remove();
         TOOL_CACHE.remove();
+        ALLOWED_TOOLS.remove();
+    }
+
+    /**
+     * 设置本轮允许执行的工具名集合（由循环在每轮请求前以「本轮交给模型的工具回调名」更新）。
+     * 传 {@code null} 表示解除限制；空集合表示本轮一个工具也不许执行。
+     */
+    public static void restrictTools(Set<String> allowedToolNames) {
+        if (allowedToolNames == null) {
+            ALLOWED_TOOLS.remove();
+        } else {
+            ALLOWED_TOOLS.set(Set.copyOf(allowedToolNames));
+        }
+    }
+
+    /**
+     * 当前线程是否允许执行该工具：未设置限制（{@code null}）⇒ true；否则必须在集合内。
+     */
+    public static boolean isToolAllowed(String toolName) {
+        Set<String> allowed = ALLOWED_TOOLS.get();
+        return allowed == null || (toolName != null && allowed.contains(toolName));
+    }
+
+    /** 当前线程的工具限制集合（未限制返回 {@code null}）；供循环在每轮结束后还原。 */
+    public static Set<String> allowedTools() {
+        return ALLOWED_TOOLS.get();
     }
 
     /**
@@ -181,7 +214,7 @@ public final class ToolInvocationContext {
         }
         Set<String> called = CALLED.get();
         if (called == null) {
-            called = new HashSet<>();
+            called = java.util.concurrent.ConcurrentHashMap.newKeySet();
             CALLED.set(called);
         }
         called.add(toolName);
@@ -212,7 +245,7 @@ public final class ToolInvocationContext {
         }
         Map<String, String> cache = TOOL_CACHE.get();
         if (cache == null) {
-            cache = new HashMap<>();
+            cache = new java.util.concurrent.ConcurrentHashMap<>();
             TOOL_CACHE.set(cache);
         }
         cache.put(name, description);
@@ -247,11 +280,14 @@ public final class ToolInvocationContext {
      * {@link #markCalled(String)} 写入的记录，必须对父线程可见——否则
      * 「internal_report_blocked 要求先读子任务详情」的判据会永远为 false。</p>
      *
-     * @param ids       执行者标识
-     * @param called    已调用内部工具集（同一实例引用）
-     * @param toolCache 已按需加载的工具描述缓存（同一实例引用，{@link #TOOL_CACHE}）
+ * @param ids       执行者标识
+ * @param called    已调用内部工具集（同一实例引用；并发安全容器，允许超时后仍运行的
+ *                  子线程与父线程并发读写，HRD-10）
+ * @param toolCache 已按需加载的工具描述缓存（同一实例引用，{@link #TOOL_CACHE}；
+ *                  并发安全容器）
+ * @param allowedTools 本轮允许执行的工具名集合（{@code null} = 不限制；HRD-4）
      */
-    public record Scope(Ids ids, Set<String> called, Map<String, String> toolCache) {
+    public record Scope(Ids ids, Set<String> called, Map<String, String> toolCache, Set<String> allowedTools) {
     }
 
     /**
@@ -267,17 +303,17 @@ public final class ToolInvocationContext {
         if (called == null) {
             // ★必须写回当前线程：否则子线程 markCalled 写的是「父线程拿不到的临时 Set」，
             // hasCalled() 在父线程永远为 false（「先读详情才许报阻塞」的判据会失效）
-            called = new HashSet<>();
+            called = java.util.concurrent.ConcurrentHashMap.newKeySet();
             CALLED.set(called);
         }
         Map<String, String> toolCache = TOOL_CACHE.get();
         if (toolCache == null) {
             // 同 called：必须写回当前线程，否则子线程 cacheTool 写进「父线程拿不到」的临时 Map，
             // 父线程的 cachedTool 命中率恒为 0（internal_load_tool 的 turn 内缓存会失效）
-            toolCache = new HashMap<>();
+            toolCache = new java.util.concurrent.ConcurrentHashMap<>();
             TOOL_CACHE.set(toolCache);
         }
-        return new Scope(ids, called, toolCache);
+        return new Scope(ids, called, toolCache, ALLOWED_TOOLS.get());
     }
 
     /**
@@ -294,9 +330,15 @@ public final class ToolInvocationContext {
         Ids prevIds = CURRENT.get();
         Set<String> prevCalled = CALLED.get();
         Map<String, String> prevToolCache = TOOL_CACHE.get();
+        Set<String> prevAllowed = ALLOWED_TOOLS.get();
         CURRENT.set(scope.ids());
         CALLED.set(scope.called());
         TOOL_CACHE.set(scope.toolCache());
+        if (scope.allowedTools() == null) {
+            ALLOWED_TOOLS.remove();
+        } else {
+            ALLOWED_TOOLS.set(scope.allowedTools());
+        }
         try {
             return action.get();
         } finally {
@@ -314,6 +356,11 @@ public final class ToolInvocationContext {
                 TOOL_CACHE.remove();
             } else {
                 TOOL_CACHE.set(prevToolCache);
+            }
+            if (prevAllowed == null) {
+                ALLOWED_TOOLS.remove();
+            } else {
+                ALLOWED_TOOLS.set(prevAllowed);
             }
         }
     }

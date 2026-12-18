@@ -1,6 +1,7 @@
 package com.helloai.core.system.service;
 
 import com.helloai.core.system.entity.LlmProviderModel;
+import com.helloai.core.system.port.LlmProviderModelLimits;
 import com.helloai.core.system.port.LlmProviderModelProfile;
 import com.helloai.core.system.port.LlmProviderModelRef;
 
@@ -73,6 +74,14 @@ public interface LlmProviderModelQueryService {
      * 供 agent 域技能推导使用，避免其 import {@code system.entity.LlmProviderModel}。</p>
      */
     LlmProviderModelProfile findCapabilityProfileByModelType(String modelType);
+
+    /**
+     * 按 modelType（形如 {@code providerCode:modelName}）查询模型 token 限额快照。
+     *
+     * <p>HRD-7：上下文压缩预算按当前路由模型的窗口 / 输出预留计算；模型不存在或已删返回 null，
+     * 消费方按全局配置回落。</p>
+     */
+    LlmProviderModelLimits findTokenLimitsByModelType(String modelType);
 
     /**
      * 统计 Provider 的模型数量。

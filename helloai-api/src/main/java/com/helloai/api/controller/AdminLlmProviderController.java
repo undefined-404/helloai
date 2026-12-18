@@ -1,6 +1,8 @@
 package com.helloai.api.controller;
 
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import cn.dev33.satoken.annotation.SaCheckRole;
+import cn.dev33.satoken.annotation.SaMode;
 import com.helloai.api.dto.admin.CreateLlmProviderRequest;
 import com.helloai.api.dto.admin.LlmProviderApiKeyBatchResponse;
 import com.helloai.api.dto.admin.LlmProviderApiKeyChangeResponse;
@@ -281,6 +283,7 @@ public class AdminLlmProviderController {
      * Base URL 已配、API Key 已配。返回候选清单<b>仅展示、不落库</b>（D1 勾选后才入库）。
      * 权限复用 {@code listModelsByProviderId} 同级 {@code llm-provider:view}。</p>
      */
+    @SaCheckRole(value = {"SUPER_ADMIN", "ADMIN"}, mode = SaMode.OR)
     @SaCheckPermission("llm-provider:view")
     @PostMapping("/discoverModels/{id}")
     public R<List<DiscoveredModel>> discoverModels(@PathVariable("id") Long id) {
@@ -304,10 +307,22 @@ public class AdminLlmProviderController {
     // ══════════════════════════════════════════════════════════════
     //  模型管理端点
     // ══════════════════════════════════════════════════════════════
+    //
+    //  ★角色闸写法的坑（2026-12-18 实测踩中）：
+    //    `@SaCheckRole({"SUPER_ADMIN", "ADMIN"})` **不是「二选一」**——Sa-Token 的
+    //    `SaCheckRole#mode()` 默认值是 `SaMode.AND`，多值数组 = 「必须同时具备全部角色」。
+    //    仓库里 admin 账号只挂 SUPER_ADMIN（无 ADMIN 角色账号），AND 判定先过 SUPER_ADMIN、
+    //    再卡在 ADMIN ⇒ 抛 `NotRoleException: 无此角色：ADMIN`，模型管理 7 个端点对任何账号全部不可达
+    //    （平台配置页打开模型列表即报错）。口径见 `V176__llm_model_admin_permissions.sql`
+    //    （ADMIN 可进 LLM 供应商/模型管理）。
+    //    ⇒ 语义必须是「SUPER_ADMIN 或 ADMIN」时**必须显式写 `mode = SaMode.OR`**；
+    //      单值注解（`@SaCheckPermission("llm-provider:view")`）不受影响。
+    //    回归防护见 `AdminLlmProviderModelPermissionTest`：断言里锁住 mode，防止再被改回默认 AND。
 
     /**
      * 查询 Provider 的模型列表（含禁用）。
      */
+    @SaCheckRole(value = {"SUPER_ADMIN", "ADMIN"}, mode = SaMode.OR)
     @SaCheckPermission("llm-provider:view")
     @GetMapping("/listModelsByProviderId/{id}")
     public R<List<LlmProviderModelResponse>> listModels(@PathVariable("id") Long id) {
@@ -324,6 +339,7 @@ public class AdminLlmProviderController {
     /**
      * 添加单个模型到 Provider。
      */
+    @SaCheckRole(value = {"SUPER_ADMIN", "ADMIN"}, mode = SaMode.OR)
     @SaCheckPermission("llm-provider:model")
     @PostMapping("/addModelByProviderId/{id}")
     public R<LlmProviderModelResponse> addModel(@PathVariable("id") Long id,
@@ -344,6 +360,7 @@ public class AdminLlmProviderController {
     /**
      * 批量保存 Provider 的模型配置（多选）。
      */
+    @SaCheckRole(value = {"SUPER_ADMIN", "ADMIN"}, mode = SaMode.OR)
     @SaCheckPermission("llm-provider:model")
     @PutMapping("/saveAllModelsByProviderId/{id}")
     public R<Void> saveAllModels(@PathVariable("id") Long id,
@@ -363,6 +380,7 @@ public class AdminLlmProviderController {
     /**
      * 删除模型。
      */
+    @SaCheckRole(value = {"SUPER_ADMIN", "ADMIN"}, mode = SaMode.OR)
     @SaCheckPermission("llm-provider:model")
     @DeleteMapping("/deleteModelByProviderIdAndName/{providerId}/{modelName}")
     public R<Void> deleteModel(@PathVariable("providerId") Long id,
@@ -378,6 +396,7 @@ public class AdminLlmProviderController {
     /**
      * 启用/禁用模型。
      */
+    @SaCheckRole(value = {"SUPER_ADMIN", "ADMIN"}, mode = SaMode.OR)
     @SaCheckPermission("llm-provider:model")
     @PutMapping("/toggleModelByProviderIdAndName/{providerId}/{modelName}")
     public R<Void> toggleModel(@PathVariable("providerId") Long id,
@@ -398,6 +417,7 @@ public class AdminLlmProviderController {
     /**
      * 设置默认模型。
      */
+    @SaCheckRole(value = {"SUPER_ADMIN", "ADMIN"}, mode = SaMode.OR)
     @SaCheckPermission("llm-provider:model")
     @PutMapping("/setDefaultModelByProviderIdAndName/{providerId}/{modelName}")
     public R<Void> setDefaultModel(@PathVariable("providerId") Long id,
@@ -507,9 +527,8 @@ public class AdminLlmProviderController {
         r.setEnabled(p.getEnabled());
         r.setBuiltin(p.getBuiltin());
         r.setSortOrder(p.getSortOrder());
-        // 计费类型：历史数据无此列值时兜底按量付费，与 V59 迁移 DEFAULT 语义一致
-        r.setBillingType(p.getBillingType() != null && !p.getBillingType().isBlank()
-                ? p.getBillingType() : "API_KEY");
+        // 接入/计费类型：当前仅支持 API_KEY（按量付费），历史存量在 V175 归一为同一值。
+        r.setBillingType("API_KEY");
         r.setExtraConfig(p.getExtraConfig());
         r.setApiKeyConfigured(platformProviderConfigService.isApiKeyConfigured(p.getProviderCode()));
         r.setApiKeyMasked(platformProviderConfigService.maskApiKey(p.getProviderCode()));

@@ -1,4 +1,4 @@
-﻿# ============================================================
+# ============================================================
 # helloai G-002 单轨端到端验证脚本 (verify-single-track-e2e.ps1)
 # 用途：数据清空后从零验证单轨链路完整闭环
 #       create task(agentPolicy 锁定平台内建三角色)
@@ -10,7 +10,7 @@
 #       (planner/executor/reviewer 由 agentPolicy 显式指定，避免选到
 #        CLI_CLIENT 外部执行者导致链路等待外部客户端)
 # Ref:  doc/HelloAI 实现差距表.md（G-002 单轨硬切，2026-09-30）
-# 前置：helloai-start 已在 6565 运行；数据已按 cleanup-test-data.sql 清空；
+# 前置：helloai-start 已在 6565 运行；数据已按 scripts/danger/cleanup-test-data.sql 清空；
 #       平台内建 Agent 已有 ACTIVE vault 凭据（require-vault=true）。
 # 用法（项目根）：
 #   powershell -File .\scripts\powershell\verify-single-track-e2e.ps1

@@ -57,6 +57,12 @@ public class ToolCallbackToolExecutor implements ToolExecutor {
         if (callback == null) {
             return ToolExecutionResult.failure(toolName, "unknown tool: " + toolName);
         }
+        // 执行层强校验：工具名必须在本轮交给模型的可见集合内（与 VisibleToolCallbacks 同源，
+        // 循环每轮以当前 options 的工具回调更新）。未设置本轮限制的直调路径保持不限。
+        if (!ToolInvocationContext.isToolAllowed(toolName)) {
+            log.warn("ToolExecutor: 工具不在本轮可用集合内，拒绝执行: tool={}", toolName);
+            return ToolExecutionResult.failure(toolName, "tool_not_allowed: " + toolName);
+        }
         String input = argumentsJson == null || argumentsJson.isBlank() ? "{}" : argumentsJson;
         // REF-8.1 A1：内部工具标识带外注入——agentId / taskId / subTaskId 都不入模型上下文，
         // 由执行链（RuntimeTurnExecutor → ToolInvocationContext）供给。仅 internal_ 前缀 + 工具

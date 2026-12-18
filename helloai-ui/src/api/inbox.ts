@@ -39,10 +39,10 @@ export const inboxApi = {
     page?: number
     pageSize?: number
   }): Promise<PageResult<InboxRow>> {
-    return request.get<any, PageResult<InboxRow>>(paths.inbox.list, { params })
+    return request.get<unknown, PageResult<InboxRow>>(paths.inbox.list, { params })
   },
   count(agentId?: string | number): Promise<{ total_unread: number }> {
-    return request.get<any, { total_unread: number }>(paths.inbox.unreadCount, { params: { agentId } })
+    return request.get<unknown, { total_unread: number }>(paths.inbox.unreadCount, { params: { agentId } })
   },
   markRead(id: string | number) {
     return request.post(paths.inbox.markRead(id))

@@ -1,8 +1,7 @@
 <template>
   <div class="page settings-page ha-entrance-up">
-
     <header class="page-hero">
-<!--      <div
+      <!--      <div
         class="page-hero-icon"
         aria-hidden="true"
       >
@@ -32,6 +31,7 @@
           </p>
         </div>
         <el-button
+          v-if="canViewPlatformConfig"
           size="small"
           plain
           :disabled="!isDirty"
@@ -51,6 +51,7 @@
         <div class="settings-stack">
           <!-- 1 基础配置 -->
           <div
+            v-if="canViewPlatformConfig"
             class="section-block"
           >
             <div class="section-header">
@@ -60,7 +61,7 @@
                   基础配置
                 </h2>
               </div>
-<!--              <el-button
+              <!--              <el-button
                 size="small"
                 plain
                 :disabled="!isDirty"
@@ -108,6 +109,7 @@
 
           <!-- 2 联网搜索 -->
           <div
+            v-if="canViewPlatformConfig"
             class="section-block"
           >
             <div class="section-header">
@@ -166,16 +168,18 @@
 
           <!-- 3 LLM 供应商 -->
           <div
+            v-if="canViewProviders"
             class="section-block"
           >
             <div class="section-header">
               <div class="section-mark">
-                <span class="section-mark-num">3</span>
+                <span class="section-mark-num">{{ canViewPlatformConfig ? 3 : 1 }}</span>
                 <h2 class="section-mark-title">
                   LLM 供应商
                 </h2>
               </div>
               <el-button
+                v-if="canManageModels && canEditProviders && canManageKeys"
                 type="primary"
                 size="small"
                 :icon="Plus"
@@ -237,7 +241,12 @@
                   :aria-expanded="showUnconfigured"
                   @click="showUnconfigured = !showUnconfigured"
                 >
-                  <el-icon class="toggle-arrow" :class="{ open: showUnconfigured }"><ArrowRight /></el-icon>
+                  <el-icon
+                    class="toggle-arrow"
+                    :class="{ open: showUnconfigured }"
+                  >
+                    <ArrowRight />
+                  </el-icon>
                   未配置 Key（{{ unconfiguredProviders.length }}）
                 </button>
                 <template v-if="showUnconfigured">
@@ -299,7 +308,7 @@
                   </h3>
                   <div class="detail-actions">
                     <el-button
-                      v-if="selectedProvider.builtin !== 1"
+                      v-if="selectedProvider.builtin !== 1 && canEditProviders"
                       size="small"
                       plain
                       @click="openEditDialog(selectedProvider)"
@@ -307,6 +316,7 @@
                       编辑
                     </el-button>
                     <el-button
+                      v-if="canManageKeys"
                       size="small"
                       plain
                       @click="openKeyDialog(selectedProvider)"
@@ -314,6 +324,7 @@
                       配置 Key
                     </el-button>
                     <el-button
+                      v-if="canManageKeys"
                       size="small"
                       plain
                       :loading="verifyingKeyId === selectedProvider.id"
@@ -322,7 +333,7 @@
                       验证 Key
                     </el-button>
                     <el-button
-                      v-if="selectedProvider.builtin !== 1"
+                      v-if="selectedProvider.builtin !== 1 && canEditProviders"
                       size="small"
                       plain
                       @click="handleToggle(selectedProvider)"
@@ -330,7 +341,7 @@
                       {{ selectedProvider.enabled === 1 ? '禁用' : '启用' }}
                     </el-button>
                     <el-button
-                      v-if="selectedProvider.builtin !== 1"
+                      v-if="selectedProvider.builtin !== 1 && canDeleteProviders"
                       size="small"
                       type="danger"
                       plain
@@ -351,7 +362,7 @@
                     {{ protocolLabel(selectedProvider.protocolType) }}
                   </el-descriptions-item>
                   <el-descriptions-item label="计费类型">
-                    {{ billingLabel(selectedProvider.billingType) }}
+                    API Key（按量付费）
                   </el-descriptions-item>
                   <el-descriptions-item label="Provider Code">
                     <code>{{ selectedProvider.providerCode }}</code>
@@ -416,31 +427,31 @@
                   </el-descriptions-item>
                 </el-descriptions>
 
-                <div class="model-section">
+                <div
+                  v-if="canManageModels"
+                  class="model-section"
+                >
                   <div class="model-section-header">
                     <span class="model-section-title">
                       <el-icon class="model-section-icon"><Cpu /></el-icon>
                       模型配置
                     </span>
                     <div class="model-section-actions">
-                      <template v-if="!isBuiltinSelected">
-                        <el-button
-                          size="small"
-                          :disabled="!providerModels.length"
-                          @click="selectAllModels"
-                        >
-                          全选
-                        </el-button>
-                        <el-button
-                          size="small"
-                          :disabled="!providerModels.length"
-                          @click="checkedModels = []"
-                        >
-                          清空
-                        </el-button>
-                      </template>
                       <el-button
-                        v-if="!isBuiltinSelected"
+                        size="small"
+                        :disabled="!providerModels.length"
+                        @click="selectAllModels"
+                      >
+                        全选
+                      </el-button>
+                      <el-button
+                        size="small"
+                        :disabled="!providerModels.length"
+                        @click="checkedModels = []"
+                      >
+                        清空
+                      </el-button>
+                      <el-button
                         size="small"
                         type="primary"
                         :loading="modelSaving"
@@ -455,33 +466,45 @@
                     v-model="checkedModels"
                     class="model-checkbox-group"
                   >
-                    <el-checkbox
+                    <div
                       v-for="m in providerModels"
                       :key="m.modelName"
-                      :value="m.modelName"
-                      :disabled="isBuiltinSelected"
-                      class="model-checkbox"
+                      class="model-config-row"
                     >
-                      <span class="model-row">
-                        <span class="model-row-name">{{ m.modelName }}</span>
-                        <el-tag
-                          v-if="m.isDefault === 1"
-                          type="warning"
-                          size="small"
-                          class="model-row-tag"
-                        >
-                          默认
-                        </el-tag>
-                        <el-tag
-                          v-if="m.enabled !== 1"
-                          type="info"
-                          size="small"
-                          class="model-row-tag"
-                        >
-                          已禁用
-                        </el-tag>
-                      </span>
-                    </el-checkbox>
+                      <el-checkbox
+                        :value="m.modelName"
+                        class="model-checkbox"
+                      >
+                        <span class="model-row">
+                          <span class="model-row-name">{{ m.modelName }}</span>
+                          <el-tag
+                            v-if="m.isDefault === 1"
+                            type="warning"
+                            size="small"
+                            class="model-row-tag"
+                          >
+                            默认
+                          </el-tag>
+                          <el-tag
+                            v-if="m.enabled !== 1"
+                            type="info"
+                            size="small"
+                            class="model-row-tag"
+                          >
+                            已禁用
+                          </el-tag>
+                        </span>
+                      </el-checkbox>
+                      <el-button
+                        text
+                        type="danger"
+                        size="small"
+                        :loading="deletingModel === m.modelName"
+                        @click="handleDeleteModel(m)"
+                      >
+                        删除
+                      </el-button>
+                    </div>
                   </el-checkbox-group>
                   <el-empty
                     v-if="!providerModels.length"
@@ -489,10 +512,7 @@
                     :image-size="48"
                   />
 
-                  <div
-                    v-if="!isBuiltinSelected"
-                    class="custom-model-row"
-                  >
+                  <div class="custom-model-row">
                     <el-input
                       v-model="customModelInput"
                       placeholder="输入自定义模型名称，回车添加"
@@ -510,7 +530,6 @@
                   <div class="default-model-row">
                     <span class="default-model-label">默认模型</span>
                     <el-select
-                      v-if="!isBuiltinSelected"
                       v-model="selectedDefaultModel"
                       placeholder="从已选模型中选择"
                       style="width: 240px"
@@ -522,17 +541,10 @@
                         :value="m"
                       />
                     </el-select>
-                    <el-tag
-                      v-else
-                      type="warning"
-                      effect="light"
-                    >
-                      {{ selectedProviderDefaultModel || '-' }}
-                    </el-tag>
                   </div>
 
                   <div class="form-hint">
-                    每个 Provider 必须至少配置一个启用模型并指定默认模型；内置供应商的预设模型固定不可修改。
+                    初始添加需至少选择一个启用模型并指定默认模型；之后所有供应商（含内置）均可勾选启用/禁用、添加或删除模型。取消勾选后点击保存即禁用，删除立即生效。请保留至少一个启用模型并指定默认模型，否则该供应商暂无可用模型。
                   </div>
                 </div>
 
@@ -562,6 +574,7 @@
 
           <!-- 4 额度监控 -->
           <div
+            v-if="canViewPlatformConfig"
             class="section-block"
           >
             <div class="section-header">
@@ -610,30 +623,11 @@
                 选「仅手动刷新」时不会自动查询，只在点击浮球「刷新」按钮时获取。
               </div>
             </el-form-item>
-            <el-form-item label="MiniMax 管理 Key">
-              <div class="switch-field">
-                <span v-if="minimaxAdminKeyConfigured">{{ minimaxAdminKeyMasked }}</span>
-                <span
-                  v-else
-                  class="key-missing"
-                >未配置</span>
-                <el-button
-                  size="small"
-                  plain
-                  @click="openMinimaxAdminKeyDialog"
-                >
-                  {{ minimaxAdminKeyConfigured ? '更新 Key' : '配置 Key' }}
-                </el-button>
-              </div>
-              <div class="form-hint">
-                普通按量付费 API Key（<code>sk-api-</code> 开头）会自动查询账户余额，无需在此配置。
-                本项仅在需要走 MiniMax Admin API（Admin API Key，与推理 Key 分开）时填写；未配置且 Key 不是 sk-api- 时按 Token Plan 套餐百分比展示。
-              </div>
-            </el-form-item>
           </div>
 
           <!-- 5 通知配置 -->
           <div
+            v-if="canViewPlatformConfig"
             class="section-block"
           >
             <div class="section-header">
@@ -696,7 +690,10 @@
       </el-form>
 
       <!-- 主卡底部保存区：嵌入 settings-sheet，不悬浮 -->
-      <footer class="sheet-footer">
+      <footer
+        v-if="canViewPlatformConfig"
+        class="sheet-footer"
+      >
         <div class="sheet-footer-actions">
           <el-button
             :disabled="!isDirty"
@@ -764,37 +761,6 @@
           type="primary"
           :loading="webSearchKeySaving"
           @click="handleSaveWebSearchKey"
-        >
-          保存
-        </el-button>
-      </template>
-    </el-dialog>
-
-    <!-- MiniMax Admin API Key 对话框（按量付费余额查询专用，与推理 Key 分开、加密存储） -->
-    <el-dialog
-      v-model="minimaxAdminKeyDialogVisible"
-      title="配置 MiniMax Admin API Key"
-      width="480px"
-    >
-      <el-input
-        v-model="newMinimaxAdminKey"
-        type="password"
-        show-password
-        placeholder="粘贴 MiniMax Admin API Key（sk-…，保存后立即生效）"
-        @keyup.enter="handleSaveMinimaxAdminKey"
-      />
-      <div class="form-hint">
-        仅用于查询按量付费账户余额（Admin API），不能用于模型推理；加密存储。
-        留空保存则清除（回退 Token Plan / M Plan 百分比）。
-      </div>
-      <template #footer>
-        <el-button @click="minimaxAdminKeyDialogVisible = false">
-          取消
-        </el-button>
-        <el-button
-          type="primary"
-          :loading="minimaxAdminKeySaving"
-          @click="handleSaveMinimaxAdminKey"
         >
           保存
         </el-button>
@@ -913,7 +879,6 @@ import {
   Plus,
   CircleCheckFilled,
   CircleCloseFilled,
-  Setting,
   RefreshLeft,
   CircleCheck,
   MagicStick,
@@ -927,18 +892,18 @@ import {
   LlmProviderModelResponse,
   CreateLlmProviderRequest,
   ProtocolType,
-  PROTOCOL_OPTIONS,
-  BILLING_TYPE_OPTIONS
+  PROTOCOL_OPTIONS
 } from '@/api/settings'
-import { quotaApi } from '@/api/quota'
 import ProviderPickerDialog from './settings/ProviderPickerDialog.vue'
 import AddModelFormDialog from './settings/AddModelFormDialog.vue'
 import ProviderApiKeysDialog from './settings/ProviderApiKeysDialog.vue'
 import type { PickerEntry } from './settings/providerCatalog'
 import type { LongId } from '@/types'
 import { useNotificationStore } from '@/stores/notification'
+import { useAuthStore } from '@/stores/auth'
 
 const formRef = ref()
+const auth = useAuthStore()
 // MSG-5/6：保存开关后重评铃铛 / 公告条闸门
 const notifStore = useNotificationStore()
 /** 「仅手动刷新」时输入框的占位分钟数（切回自动刷新时的默认值）。 */
@@ -961,13 +926,6 @@ const webSearchMasked = ref('')
 const webSearchKeyDialogVisible = ref(false)
 const newWebSearchKey = ref('')
 const webSearchKeySaving = ref(false)
-
-// MiniMax Admin API Key（按量付费余额查询专用；与推理 Key 分开，只读回显脱敏值）
-const minimaxAdminKeyConfigured = ref(false)
-const minimaxAdminKeyMasked = ref('')
-const minimaxAdminKeyDialogVisible = ref(false)
-const newMinimaxAdminKey = ref('')
-const minimaxAdminKeySaving = ref(false)
 
 /** 未保存变更指示：加载快照与当前表单值比对（保存成功后同步快照）。 */
 const loadedExternalUrl = ref('')
@@ -1017,9 +975,20 @@ const checkedModels = ref<string[]>([])
 const selectedDefaultModel = ref('')
 const customModelInput = ref('')
 const modelSaving = ref(false)
+const deletingModel = ref('')
 
-/** 内置 Provider 的预设模型固定不可修改。 */
-const isBuiltinSelected = computed(() => selectedProvider.value?.builtin === 1)
+/** 模型管理入口仅管理员可用；后端模型管理端点同样校验角色和权限码。 */
+const canManageModels = computed(() =>
+  (auth.isSuperAdmin || auth.roles.includes('ADMIN'))
+  && auth.hasPermission('llm-provider:view')
+  && auth.hasPermission('llm-provider:model')
+)
+/** 平台设置其它区块仍由原 config:* 权限控制；ADMIN 只新增 LLM 管理区块。 */
+const canViewPlatformConfig = computed(() => auth.hasPermission('config:view'))
+const canViewProviders = computed(() => auth.hasPermission('llm-provider:view'))
+const canEditProviders = computed(() => auth.hasPermission('llm-provider:add') && auth.hasPermission('llm-provider:edit'))
+const canDeleteProviders = computed(() => auth.hasPermission('llm-provider:delete'))
+const canManageKeys = computed(() => auth.hasPermission('llm-provider:key'))
 
 /** 模型配置区的默认模型（以 llm_provider_model 表为准）。 */
 const selectedProviderDefaultModel = computed(
@@ -1027,7 +996,7 @@ const selectedProviderDefaultModel = computed(
 )
 
 watch(selectedProvider, () => {
-  loadModels()
+  if (canManageModels.value) loadModels()
 })
 
 const keyDialogVisible = ref(false)
@@ -1060,12 +1029,6 @@ const formRules: FormRules = {
 
 function protocolLabel(type: ProtocolType): string {
   return PROTOCOL_OPTIONS.find(o => o.value === type)?.label || type
-}
-
-/** 计费类型展示标签：无值兜底按量付费（与后端 toResponse 口径一致）。 */
-function billingLabel(type?: string): string {
-  const value = type && !/^\s*$/.test(type) ? type : 'API_KEY'
-  return BILLING_TYPE_OPTIONS.find(o => o.value === value)?.label?.replace(/（敬请期待）$/, '') || value
 }
 
 // ---- 添加模型三步式弹窗（LP-7）：九宫格选供应商 → 填 Key → 发现勾选导模型 ----
@@ -1149,56 +1112,6 @@ async function loadWebSearchKeyState(configMasked?: string) {
     // 滚动升级窗口（旧后端 + 新前端）：回退到 ******** 掩码；「验证 Key」仍可手动给出真实结论
     webSearchKeyConfigured.value = !!configMasked
     webSearchMasked.value = configMasked || ''
-  }
-}
-
-/** MiniMax Admin API Key 状态（脱敏回显）；失败按未配置处理，不阻断设置页加载。 */
-async function loadMinimaxAdminKeyState() {
-  try {
-    const state = await quotaApi.minimaxAdminKeyState()
-    minimaxAdminKeyConfigured.value = !!state?.configured
-    minimaxAdminKeyMasked.value = state?.masked || ''
-  } catch {
-    minimaxAdminKeyConfigured.value = false
-    minimaxAdminKeyMasked.value = ''
-  }
-}
-
-function openMinimaxAdminKeyDialog() {
-  newMinimaxAdminKey.value = ''
-  minimaxAdminKeyDialogVisible.value = true
-}
-
-/** 保存 / 清除 MiniMax Admin API Key；留空且有配置时二次确认清除。 */
-async function handleSaveMinimaxAdminKey() {
-  if (minimaxAdminKeySaving.value) return
-  const value = newMinimaxAdminKey.value.trim()
-  if (!value) {
-    if (!minimaxAdminKeyConfigured.value) {
-      minimaxAdminKeyDialogVisible.value = false
-      return
-    }
-    try {
-      await ElMessageBox.confirm(
-        '留空保存将清除 MiniMax Admin API Key，清除后按量付费余额不可查（回退 Token Plan 百分比）。确认清除？',
-        '清除 MiniMax Admin API Key',
-        { confirmButtonText: '清除', cancelButtonText: '取消', type: 'warning' }
-      )
-    } catch {
-      return
-    }
-  }
-  minimaxAdminKeySaving.value = true
-  try {
-    await quotaApi.saveMinimaxAdminKey(value)
-    minimaxAdminKeyDialogVisible.value = false
-    newMinimaxAdminKey.value = ''
-    await loadMinimaxAdminKeyState()
-    ElMessage.success(value ? 'MiniMax Admin API Key 已保存（加密存储），立即生效' : 'MiniMax Admin API Key 已清除')
-  } catch {
-    // 失败由拦截器统一弹后端 msg
-  } finally {
-    minimaxAdminKeySaving.value = false
   }
 }
 
@@ -1358,7 +1271,6 @@ async function load() {
     }
     // 博查 Key 状态单列取自脱敏端点（config 批量 GET 对该键只回 ********，无法展示前后缀）
     await loadWebSearchKeyState(config?.['web-search.bocha.api-key'])
-    await loadMinimaxAdminKeyState()
   } catch {
     ElMessage.error('加载配置失败')
   }
@@ -1383,8 +1295,9 @@ async function loadProviders() {
   }
 }
 
-/** 加载当前选中 Provider 的模型列表（启用模型默认勾选）。 */
+/** 加载当前选中 Provider 的模型列表（启用模型默认勾选）；仅管理员调用模型管理接口。 */
 async function loadModels() {
+  if (!canManageModels.value) return
   if (!selectedId.value) {
     providerModels.value = []
     checkedModels.value = []
@@ -1428,6 +1341,32 @@ function addCustomModel() {
   customModelInput.value = ''
 }
 
+/** 删除单个模型（软删）；删除默认模型时后端自动把其他启用模型设为默认。 */
+async function handleDeleteModel(model: LlmProviderModelResponse) {
+  if (!selectedId.value || deletingModel.value) return
+  try {
+    await ElMessageBox.confirm(
+      `确认删除模型「${model.modelName}」？删除后该供应商下不再可选此模型。`,
+      '删除模型',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  deletingModel.value = model.modelName
+  try {
+    await settingsApi.deleteProviderModel(selectedId.value, model.modelName)
+    ElMessage.success('模型已删除')
+    await loadModels()
+    await loadProviders()
+  } catch {
+    // 接口错误由请求拦截器统一提示（含权限不足原因）
+    await loadModels()
+  } finally {
+    deletingModel.value = ''
+  }
+}
+
 async function handleSaveModels() {
   if (!selectedId.value) return
   if (!checkedModels.value.length) {
@@ -1448,7 +1387,8 @@ async function handleSaveModels() {
     await loadModels()
     await loadProviders()
   } catch {
-    ElMessage.error('保存失败')
+    // 保留后端的具体拒绝原因由拦截器提示，不再用笼统文案覆盖。
+    await loadModels()
   } finally {
     modelSaving.value = false
   }
@@ -1528,6 +1468,7 @@ function openEditDialog(row: LlmProviderResponse) {
   formDraft.providerName = row.providerName
   formDraft.protocolType = row.protocolType
   formDraft.baseUrl = row.baseUrl || ''
+  formDraft.billingType = 'API_KEY'
   formDraft.apiKey = ''
   formDialogVisible.value = true
   formDialogRef.value?.clearValidate()
@@ -1547,6 +1488,7 @@ async function handleSubmitForm() {
         providerName: formDraft.providerName.trim(),
         protocolType: formDraft.protocolType,
         baseUrl: formDraft.baseUrl.trim(),
+        billingType: 'API_KEY',
         enabled: 1
       }
       const created = await settingsApi.createLlmProvider(payload)
@@ -1605,8 +1547,8 @@ async function handleDelete(row: LlmProviderResponse) {
 }
 
 onMounted(() => {
-  load()
-  loadProviders()
+  if (canViewPlatformConfig.value) load()
+  if (canViewProviders.value) loadProviders()
 })
 </script>
 
@@ -1749,6 +1691,38 @@ onMounted(() => {
 }
 
 /* 表单提示文案 ==================================================== */
+.billing-options {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  width: 100%;
+}
+.billing-options :deep(.el-radio) {
+  height: auto;
+  margin-right: 0;
+  padding: 8px 12px;
+  white-space: normal;
+  align-items: flex-start;
+}
+.billing-options :deep(.el-radio__label) {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.5;
+}
+.billing-option-label {
+  font-weight: 600;
+  color: var(--ha-ink);
+}
+.billing-option-desc {
+  font-size: 12px;
+  color: var(--ha-ink-secondary);
+}
+.billing-dialog-hint {
+  margin-top: 12px;
+}
+
 .form-hint {
   font-size: 13px;
   color: var(--ha-ink-secondary);
@@ -2037,7 +2011,7 @@ onMounted(() => {
   align-items: flex-start;
   gap: 8px;
   /* 默认展示 3 个模型项；超过 3 个时自动出现纵向滚动条，避免 .model-section 被无限拉长 */
-  max-height: 112px;
+  max-height: 176px;
   overflow-y: auto;
   padding-right: 4px;
   scrollbar-width: thin;
@@ -2057,8 +2031,15 @@ onMounted(() => {
   background: transparent;
 }
 .model-checkbox {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   margin-right: 0 !important;
+}
+.model-config-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
 }
 .model-checkbox :deep(.el-checkbox__label) {
   width: 100%;

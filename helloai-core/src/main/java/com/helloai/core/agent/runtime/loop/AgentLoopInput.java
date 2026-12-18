@@ -82,7 +82,9 @@ public record AgentLoopInput(
         AgentAccessType accessType,
         LoopCancellation cancellation,
         String scene,
-        List<Media> media) {
+        List<Media> media,
+        Integer modelContextWindowTokens,
+        Integer modelMaxOutputTokens) {
 
     /** 默认最大循环轮数（LLM 调用次数硬上限，防死循环）。 */
     public static final int DEFAULT_MAX_ITERATIONS = 5;
@@ -142,7 +144,22 @@ public record AgentLoopInput(
                           LoopCancellation cancellation, String scene) {
         this(chatModel, systemPrompt, userPrompt, toolExecutor, enabledToolCallbacks, maxIterations,
                 runId, taskId, subTaskId, turn, agentId, eventRecorder, loopCheckpointListener,
-                accessType, cancellation, scene, null);
+                accessType, cancellation, scene, null, null, null);
+    }
+
+    /**
+     * HRD-7 兼容构造器（旧 17 参带 media 签名）：模型窗口 / 输出预留缺省 null ⇒ 回落全局配置，
+     * 行为与改造前一致。
+     */
+    public AgentLoopInput(ChatModel chatModel, String systemPrompt, String userPrompt,
+                          ToolExecutor toolExecutor, List<ToolCallback> enabledToolCallbacks,
+                          Integer maxIterations, String runId, Long taskId, Long subTaskId,
+                          int turn, Long agentId, AgentEventRecorder eventRecorder,
+                          LoopCheckpointListener loopCheckpointListener, AgentAccessType accessType,
+                          LoopCancellation cancellation, String scene, List<Media> media) {
+        this(chatModel, systemPrompt, userPrompt, toolExecutor, enabledToolCallbacks, maxIterations,
+                runId, taskId, subTaskId, turn, agentId, eventRecorder, loopCheckpointListener,
+                accessType, cancellation, scene, media, null, null);
     }
 
     /**

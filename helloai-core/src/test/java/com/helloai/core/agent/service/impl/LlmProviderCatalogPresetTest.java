@@ -79,6 +79,7 @@ class LlmProviderCatalogPresetTest {
                 assertThat(p.brandColor()).isNotBlank();
                 assertThat(p.tagline()).isNotBlank();
                 assertThat(p.apiKeyUrl()).isNotBlank();
+                assertThat(p.modelDocsUrl()).as("模型文档链接: %s", p.providerCode()).startsWith("https://");
             });
         }
 
@@ -92,12 +93,13 @@ class LlmProviderCatalogPresetTest {
         }
 
         @Test
-        @DisplayName("discoverable 自洽：仅 OPENAI_COMPATIBLE 且 baseUrl 原生才可发现")
+        @DisplayName("discoverable 兼容字段：OPENAI 协议预设仍标 true，Anthropic 等可由 UI 尝试并转手工兜底")
         void shouldBeDiscoverableOnlyForOpenAiCompatible() {
             for (ProviderPreset p : presets()) {
-                assertThat("OPENAI_COMPATIBLE".equals(p.protocolType()))
-                        .as("discoverable 必须与 OPENAI_COMPATIBLE 一致: %s", p.providerCode())
-                        .isEqualTo(p.discoverable());
+                if ("OPENAI_COMPATIBLE".equals(p.protocolType())) {
+                    assertThat(p.discoverable())
+                            .as("OpenAI 兼容预设默认可发现: %s", p.providerCode()).isTrue();
+                }
             }
         }
 

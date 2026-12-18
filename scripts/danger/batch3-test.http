@@ -1,3 +1,7 @@
+### [危险测试文件 - HRD-2] 仅本地开发环境。
+### 含默认管理员凭据（请勿在共享/生产环境使用）。
+### 已从仓库根移到 scripts/danger/。
+
 ### 1) login
 POST http://localhost:6565/api/auth/login
 Content-Type: application/json

@@ -5,6 +5,9 @@
     width="420px"
     append-to-body
     destroy-on-close
+    :close-on-click-modal="!forced"
+    :close-on-press-escape="!forced"
+    :show-close="!forced"
     @update:model-value="$emit('update:modelValue', $event)"
     @closed="resetForm"
   >
@@ -43,7 +46,10 @@
 
     <template #footer>
       <div class="dialog-footer">
-        <el-button @click="cancel">
+        <el-button
+          v-if="!forced"
+          @click="cancel"
+        >
           取消
         </el-button>
         <el-button
@@ -59,6 +65,7 @@
 </template>
 
 <script setup lang="ts">
+import { errorMessage } from '@/utils/errors'
 import { reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { authApi } from '@/api/auth'
@@ -72,6 +79,8 @@ import { msg } from '@/utils/messages'
 const props = defineProps<{
   modelValue: boolean
   onChanged?: () => void
+  /** HRD-2：强制改密模式——不显示取消按钮，必须成功修改才能离开。 */
+  forced?: boolean
 }>()
 const emit = defineEmits<{
   (e: 'update:modelValue', value: boolean): void
@@ -121,8 +130,8 @@ async function submit() {
     ElMessage.success(msg.password.success)
     emit('update:modelValue', false)
     props.onChanged?.()
-  } catch (e: any) {
-    ElMessage.error(e?.message || msg.password.failed)
+  } catch (e: unknown) {
+    ElMessage.error(errorMessage(e, msg.password.failed))
   } finally {
     changing.value = false
   }

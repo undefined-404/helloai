@@ -105,7 +105,7 @@ const TEXT_KEYS = new Set(['comment', 'issues', 'reason', 'error', 'output', 'me
  * payload 结构化解构：把可读标量字段拆成 label/value 行（agent ID 交由调用方解析名称），
  * 对象/数组与超长内容不拆、留在原文折叠中（审计原文始终可达）。
  */
-export function payloadFields(payload: Record<string, any> | null | undefined): PayloadField[] {
+export function payloadFields(payload: Record<string, unknown> | null | undefined): PayloadField[] {
   if (!payload) return []
   const fields: PayloadField[] = []
   for (const [key, raw] of Object.entries(payload)) {
@@ -137,7 +137,7 @@ export function payloadFields(payload: Record<string, any> | null | undefined): 
  * payload 是否含未解构内容（对象/数组）。
  * 仅此类 payload 的"完整原文"有增量价值——纯标量 payload 已被 payloadFields 全部解锁为可读行。
  */
-export function payloadHasNested(payload: Record<string, any> | null | undefined): boolean {
+export function payloadHasNested(payload: Record<string, unknown> | null | undefined): boolean {
   if (!payload) return false
   return Object.values(payload).some((v) => v !== null && typeof v === 'object')
 }

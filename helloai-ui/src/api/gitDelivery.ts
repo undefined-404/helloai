@@ -11,18 +11,18 @@ import type { GitDelivery, SubTaskGitDelivery } from '@/types'
  */
 export const gitDeliveryApi = {
   getByTask(taskId: number | string): Promise<GitDelivery> {
-    return request.get<any, GitDelivery>(paths.tasks.gitDelivery(taskId))
+    return request.get<unknown, GitDelivery>(paths.tasks.gitDelivery(taskId))
   },
   getBySubTask(subTaskId: number | string): Promise<SubTaskGitDelivery> {
-    return request.get<any, SubTaskGitDelivery>(paths.tasks.subTaskGitDelivery(subTaskId))
+    return request.get<unknown, SubTaskGitDelivery>(paths.tasks.subTaskGitDelivery(subTaskId))
   },
   accept(taskId: number | string): Promise<void> {
-    return request.post<any, void>(paths.tasks.deliveryAccept(taskId))
+    return request.post<unknown, void>(paths.tasks.deliveryAccept(taskId))
   },
   reject(taskId: number | string, reason: string): Promise<void> {
-    return request.post<any, void>(paths.tasks.deliveryReject(taskId), { reason })
+    return request.post<unknown, void>(paths.tasks.deliveryReject(taskId), { reason })
   },
   rerun(taskId: number | string): Promise<void> {
-    return request.post<any, void>(paths.tasks.deliveryRerun(taskId))
+    return request.post<unknown, void>(paths.tasks.deliveryRerun(taskId))
   }
 }

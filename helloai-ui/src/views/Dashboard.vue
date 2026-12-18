@@ -1,4 +1,4 @@
-﻿<template>
+<template>
   <div
     v-loading="loading"
     class="page ha-entrance-up"
@@ -157,12 +157,14 @@
 </template>
 
 <script setup lang="ts">
+import { errorDetail } from '@/utils/errors'
 import { ref, computed, watch, onMounted, nextTick, onUnmounted } from 'vue'
 import * as echarts from 'echarts'
 import type { ECharts } from 'echarts'
 import { dashboardApi } from '@/api/dashboard'
 import { dutyApi } from '@/api/duty'
 import type { DutyOverviewResponse } from '@/types/duty'
+import type { DashboardStats } from '@/types'
 import { useThemeStore } from '@/stores/theme'
 import { Clock, DataLine } from '@element-plus/icons-vue'
 
@@ -188,7 +190,7 @@ const stats = ref<Stat[]>([
   { label: '阻塞任务', value: 0, color: 'danger' }
 ])
 
-const rawData = ref<any>(null)
+const rawData = ref<Partial<DashboardStats>>({})
 
 const hasRankData = computed(() => {
   const ranking = rawData.value?.agentRanking
@@ -233,7 +235,7 @@ function cssVar(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim()
 }
 
-function initRankChart(data: any) {
+function initRankChart(data: Partial<DashboardStats>) {
   if (!rankChart.value) return
   // 重复初始化前先释放老实例，避免 ECharts 内部容器泄漏
   if (rankInstance) {
@@ -259,7 +261,7 @@ function initRankChart(data: any) {
     },
     xAxis: {
       type: 'category',
-      data: (data?.agentRanking || []).map((a: any) => a.name),
+      data: (data?.agentRanking || []).map((a) => a.name),
       axisLabel: { fontSize: 12, color: axisLabelColor },
       axisLine: { show: false },
       axisTick: { show: false }
@@ -272,7 +274,7 @@ function initRankChart(data: any) {
       axisLabel: { fontSize: 11, color: axisLabelColor }
     },
     series: [{
-      data: (data?.agentRanking || []).map((a: any) => a.score),
+      data: (data?.agentRanking || []).map((a) => a.score),
       type: 'bar',
       barWidth: 20,
       borderRadius: [4, 4, 0, 0],
@@ -288,7 +290,7 @@ function initRankChart(data: any) {
   })
 }
 
-function initThroughputChart(data: any) {
+function initThroughputChart(data: Partial<DashboardStats>) {
   if (!throughputChart.value) return
   if (throughputInstance) {
     throughputInstance.dispose()
@@ -311,7 +313,7 @@ function initThroughputChart(data: any) {
     },
     xAxis: {
       type: 'category',
-      data: (data?.throughput || []).map((t: any) => t.date),
+      data: (data?.throughput || []).map((t) => t.date),
       axisLabel: { fontSize: 12, color: axisLabelColor },
       axisLine: { show: false },
       axisTick: { show: false }
@@ -324,7 +326,7 @@ function initThroughputChart(data: any) {
       axisLabel: { fontSize: 11, color: axisLabelColor }
     },
     series: [{
-      data: (data?.throughput || []).map((t: any) => t.count),
+      data: (data?.throughput || []).map((t) => t.count),
       type: 'line',
       smooth: true,
       symbol: 'circle',
@@ -347,7 +349,7 @@ async function loadDashboard() {
   loading.value = true
   errorMsg.value = ''
   try {
-    const data: any = await dashboardApi.stats()
+    const data = await dashboardApi.stats()
     rawData.value = data || {}
     if (data?.totalTasks !== undefined) {
       stats.value = [
@@ -360,7 +362,7 @@ async function loadDashboard() {
     await nextTick()
     initRankChart(data)
     initThroughputChart(data)
-  } catch (e: any) {
+  } catch {
     errorMsg.value = '加载仪表盘数据失败，请稍后重试'
   } finally {
     loading.value = false
@@ -378,9 +380,9 @@ async function loadDutyOverview() {
         expiredCount: data.expiredCount ?? 0
       }
     }
-  } catch (e: any) {
+  } catch (e: unknown) {
     // 打卡概览拉取失败不阻断 dashboard 主图，仅静默
-    console.warn('[dashboard] duty overview load failed:', e?.message || e)
+    console.warn('[dashboard] duty overview load failed:', errorDetail(e))
   } finally {
     dutyLoading.value = false
   }

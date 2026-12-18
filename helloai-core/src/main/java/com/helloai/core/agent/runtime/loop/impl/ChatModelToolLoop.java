@@ -12,6 +12,7 @@ import com.helloai.core.agent.runtime.loop.LoopCheckpoint;
 import com.helloai.core.agent.runtime.loop.LoopCheckpointListener;
 import com.helloai.core.agent.tool.ToolExecutionResult;
 import com.helloai.core.agent.tool.ToolExecutor;
+import com.helloai.core.agent.tool.ToolInvocationContext;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
@@ -25,6 +26,8 @@ import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.content.Media;
 import org.springframework.ai.model.tool.DefaultToolCallingChatOptions;
+import org.springframework.ai.tool.ToolCallback;
+import org.springframework.ai.tool.definition.ToolDefinition;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -46,7 +49,9 @@ import java.util.Set;
  * <p>事件：每次工具调用按 ADR-001 记 TOOL_CALL_STARTED（step=3）/ TOOL_CALL_COMPLETED（step=4），
  * payload 含工具名与入参/结果；write-only 纪律——记录失败仅告警不阻断循环。</p>
  *
- * <p>终止保证：maxIterations 硬上限（默认 5）防死循环；达到上限返回末轮正文的
+ * <p>终止保证：maxIterations 硬上限防死循环（实际分档默认：内部 LLM 20 / 外部 5，
+ * 见 {@code AgentExecutionProperties}；{@link AgentLoopInput#DEFAULT_MAX_ITERATIONS}=5 仅为直调兜底）；
+ * 达到上限返回末轮正文的
  * MAX_ITERATIONS 结果。真实 provider 的工具调用行为需在 Runtime 真身接线时联调
  * （本构件以确定性 stub ChatModel 单测验证契约与循环逻辑）。</p>
  *
@@ -82,6 +87,18 @@ public class ChatModelToolLoop implements AgentLoop {
      */
     private static final Set<String> TRUNCATION_FINISH_REASONS = Set.of(
             "length", "max_tokens", "max_tokens_reached", "max_output_tokens", "max_completion_tokens");
+
+    /**
+     * 上下文溢出错误的可识别措辞（provider 各异，且常包在多层 cause 里）。
+     * <b>只有命中这些措辞才允许触发「压缩 + 重试」</b>；其余异常（401/403/429/网络/取消）
+     * 一律按原异常抛出，杜绝「所有异常都当溢出」的误压缩与无退避重试。
+     */
+    private static final String[] CONTEXT_OVERFLOW_SIGNS = {
+            "context length", "context_length", "maximum context", "context window",
+            "token limit", "too many tokens", "input is too long", "prompt is too long",
+            "exceeds the context", "context size", "reduce the length of the messages",
+            "content too large"
+    };
 
     /** 缓存读分量在 provider 私有 usage 中的候选键（REF-8.8；取不到即 null，降级不报错）。 */
     private static final String[] CACHE_READ_KEYS =
@@ -178,7 +195,11 @@ public class ChatModelToolLoop implements AgentLoop {
         // ★2026-10-25（MiniMax 竞品分析 MAX_ITERATIONS 事故）：轮次护栏——最后 2 轮强制收尾。
         // 根因：模型把 20 轮全花在沙箱 curl 抓取上，正文零产出。提示词侧已加「调研抓取最多 6 轮」，
         // 但模型可能不遵从。故在循环层加硬护栏：第 maxIterations-1 轮起禁用工具调用，强制模型输出正文。
-        int forceFinalizeFromIteration = Math.max(1, input.maxIterations() - 1);
+        // HRD-10：maxIterations>=2 时至少保留第 1 轮可调工具（原 max(1, max-1) 在 max=2 时
+        // 第 1 轮就禁工具，与 MIN_MAX_ITERATIONS=2 的存在理由矛盾）；max>=3 仍为最后 2 轮禁用，
+        // 仅 max=1（结构性下限以下，正常不可达）退回单轮禁工具。
+        int forceFinalizeFromIteration = input.maxIterations() <= 1
+                ? 1 : Math.max(2, input.maxIterations() - 1);
         for (int i = 0; i < input.maxIterations(); i++) {
             iterations = i + 1;
             DefaultToolCallingChatOptions options = buildOptions(input);
@@ -187,6 +208,25 @@ public class ChatModelToolLoop implements AgentLoop {
                 options.setToolCallbacks(List.of());
                 log.info("ChatModelToolLoop: 轮次护栏触发（第 {}/{} 轮），禁用工具调用强制收尾",
                         iterations, input.maxIterations());
+            }
+            // HRD-7：初始 prompt 超预算守卫。首轮只有 system + user 两条消息，没有可压缩的
+            // 工具结果 / 中间历史；若估算已超过本轮路由模型预算，先调用模型/摘要只会得到
+            // 上下文溢出（摘要请求本身也会溢出）。明确失败并给出可操作的数字，而不是反复无效压缩。
+            if (iterations == 1 && compactor.enabled()) {
+                int window = input.modelContextWindowTokens() == null ? 0 : input.modelContextWindowTokens();
+                int maxOutput = input.modelMaxOutputTokens() == null ? 0 : input.modelMaxOutputTokens();
+                int budget = compactor.requestBudgetTokens(window, maxOutput <= 0 ? null : maxOutput);
+                int estimated = compactor.estimateRequestTokens(messages, options);
+                if (budget > 0 && estimated > budget) {
+                    String message = "initial prompt exceeds context budget: estimatedTokens=" + estimated
+                            + ", budgetTokens=" + budget
+                            + ", modelWindowTokens=" + (window > 0 ? window : "config-fallback")
+                            + ", maxOutputTokens=" + (maxOutput > 0 ? maxOutput : "ratio-reserve")
+                            + "; please shorten the prompt or configure the model context window / output limit";
+                    log.warn("ChatModelToolLoop: 初始 prompt 超预算，明确失败不调用模型: subTaskId={}, {}",
+                            input.subTaskId(), message);
+                    return AgentLoopResult.error(message, 0, 0);
+                }
             }
             // REF-8.4 挂点骨架：请求前经 beforeRequest 挂点（对齐 DSH `agent/pre-step` 压力触发）
             // 默认 CompactionHook 剪枝 → 仍超预算才摘要（额度受 summarizeBudget 约束）
@@ -201,6 +241,14 @@ public class ChatModelToolLoop implements AgentLoop {
                     response = input.chatModel().call(new Prompt(messages, options));
                     break;
                 } catch (RuntimeException e) {
+                    // 只有确认是上下文溢出才允许压缩重试；其余异常（含取消）原样抛出。
+                    // 特别是 AgentCancelledException：取消是独立终态，不得被压缩逻辑吞掉。
+                    if (e instanceof com.helloai.core.agent.runtime.cancel.AgentCancelledException) {
+                        throw e;
+                    }
+                    if (!isContextOverflow(e)) {
+                        throw e;
+                    }
                     // REF-8.4 挂点骨架：溢出恢复经 onRequestError 挂点（对齐 DSH `agent/request-error`）
                     // 压缩一次后重试本轮；超上限或无可压内容则原样抛出（保持改造前的失败语义）
                     if (overflowRetries >= compactor.maxOverflowRetries()) {
@@ -241,23 +289,56 @@ public class ChatModelToolLoop implements AgentLoop {
             if (assistant != null) {
                 messages.add(assistant);
             }
+            // REF-8.7 sticky 终态：输出已被 token 上限截断 ⇒ 立即以 MAX_TOKENS 终止，
+            // 不再派发半截参数的工具调用（随后只累积用量/事件，不执行副作用）。
+            if (truncated) {
+                return terminate(input, messages, stopDraft(true, lastText,
+                        extracted.thinking().isBlank() ? null : extracted.thinking(),
+                        iterations, toolCallCount, totalTokens), runningUsage, startedNanos);
+            }
             if (toolCalls.isEmpty()) {
                 return terminate(input, messages, stopDraft(truncated, lastText,
                         extracted.thinking().isBlank() ? null : extracted.thinking(),
                         iterations, toolCallCount, totalTokens), runningUsage, startedNanos);
             }
+            // allowlist：本轮实际可执行的工具名 = 本轮交给模型的工具回调名（VisibleToolCallbacks
+            // 已按 ToolRegistry.resolve 的生效形态过滤）。最后两轮 options 被清空 ⇒ 集合为空 ⇒
+            // 模型即便仍返回工具名也不会被执行。
+            Set<String> allowedToolsThisRound = toolNames(options.getToolCallbacks());
             List<ToolResponseMessage.ToolResponse> toolResponses = new ArrayList<>();
+            Set<String> previousAllowedTools = ToolInvocationContext.allowedTools();
+            ToolInvocationContext.restrictTools(allowedToolsThisRound);
+            try {
             for (AssistantMessage.ToolCall toolCall : toolCalls) {
                 if (toolCall == null) {
                     continue;
                 }
-                ToolExecutionResult result = executeToolSafely(input, toolCall.id(),
-                        toolCall.name(), toolCall.arguments());
+                ToolExecutionResult result;
+                if (!allowedToolsThisRound.contains(toolCall.name())) {
+                    result = ToolExecutionResult.failure(toolCall.name(),
+                            "tool_not_allowed: 工具 " + toolCall.name() + " 不在本轮可用工具集合内");
+                    recordEvent(input, 3, AgentEventType.TOOL_CALL_STARTED,
+                            safeMap("tool", toolCall.name(), "arguments", toolCall.arguments(),
+                                    "callId", toolCall.id()));
+                    recordEvent(input, 4, AgentEventType.TOOL_CALL_COMPLETED,
+                            safeMap("tool", toolCall.name(), "success", false,
+                                    "errorMessage", result.errorMessage(),
+                                    "output", truncate(result.output()), "callId", toolCall.id()));
+                    log.warn("AgentLoop: 模型请求了本轮不可用的工具，已拒绝执行: tool={}, allowed={}",
+                            toolCall.name(), allowedToolsThisRound.size());
+                } else {
+                    result = executeToolSafely(input, toolCall.id(),
+                            toolCall.name(), toolCall.arguments());
+                }
                 toolCallCount++;
                 executedToolNames.add(toolCall.name());
                 toolResponses.add(new ToolResponseMessage.ToolResponse(
                         toolCall.id(), toolCall.name(),
                         result.success() ? result.output() : "ERROR: " + result.errorMessage()));
+            }
+            } finally {
+                // 每轮结束还原：不把本轮的 allowlist 泄漏给后续调用或线程复用者
+                ToolInvocationContext.restrictTools(previousAllowedTools);
             }
             if (toolResponses.isEmpty()) {
                 // 模型发了空工具调用列表（异常响应）：防死循环，按终态返回
@@ -277,6 +358,49 @@ public class ChatModelToolLoop implements AgentLoop {
                 ? AgentLoopResult.maxTokens(lastText, null, iterations, toolCallCount, totalTokens)
                 : AgentLoopResult.maxIterations(lastText, iterations, toolCallCount, totalTokens);
         return terminate(input, messages, draft, runningUsage, startedNanos);
+    }
+
+    /** 工具回调名集合（本轮可执行 allowlist 的唯一来源）。 */
+    private static Set<String> toolNames(List<ToolCallback> callbacks) {
+        if (callbacks == null || callbacks.isEmpty()) {
+            return Set.of();
+        }
+        Set<String> names = new LinkedHashSet<>();
+        for (ToolCallback callback : callbacks) {
+            if (callback == null) {
+                continue;
+            }
+            ToolDefinition definition = callback.getToolDefinition();
+            if (definition != null && definition.name() != null && !definition.name().isBlank()) {
+                names.add(definition.name());
+            }
+        }
+        return names;
+    }
+
+    /**
+     * 是否确认为「上下文溢出」异常：沿 cause 链检查 provider 的常见措辞。
+     * 保守判定——识别不到一律按普通异常处理（不压缩、不重试）。
+     */
+    static boolean isContextOverflow(Throwable error) {
+        Throwable current = error;
+        int depth = 0;
+        while (current != null && depth++ < 8) {
+            String message = current.getMessage();
+            if (message != null) {
+                String lower = message.toLowerCase(Locale.ROOT);
+                for (String sign : CONTEXT_OVERFLOW_SIGNS) {
+                    if (lower.contains(sign)) {
+                        return true;
+                    }
+                }
+            }
+            if (current.getCause() == current) {
+                break;
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 
     /**
@@ -345,7 +469,9 @@ public class ChatModelToolLoop implements AgentLoop {
                                                ChatOptions options, int summarizeBudget) {
         CompactionOutcome outcome = null;
         for (LoopHook hook : hooks) {
-            CompactionOutcome r = hook.beforeRequest(messages, input.chatModel(), options, summarizeBudget);
+            CompactionOutcome r = hook.beforeRequest(messages, input.chatModel(), options, summarizeBudget,
+                    input.modelContextWindowTokens() == null ? 0 : input.modelContextWindowTokens(),
+                    input.modelMaxOutputTokens() == null ? 0 : input.modelMaxOutputTokens());
             if (r != null) {
                 outcome = r;
             }
@@ -358,7 +484,9 @@ public class ChatModelToolLoop implements AgentLoop {
                                                 ChatOptions options, int summarizeBudget) {
         CompactionOutcome outcome = null;
         for (LoopHook hook : hooks) {
-            CompactionOutcome r = hook.onRequestError(messages, input.chatModel(), options, summarizeBudget);
+            CompactionOutcome r = hook.onRequestError(messages, input.chatModel(), options, summarizeBudget,
+                    input.modelContextWindowTokens() == null ? 0 : input.modelContextWindowTokens(),
+                    input.modelMaxOutputTokens() == null ? 0 : input.modelMaxOutputTokens());
             if (r != null) {
                 outcome = r;
             }
@@ -376,10 +504,21 @@ public class ChatModelToolLoop implements AgentLoop {
                 AgentLoopResult revised = hook.beforeTerminate(
                         new AgentLoopTermination(input.chatModel(), messages, internalLlm, current,
                                 input.maxIterations(), input.scene(),
-                                input.enabledToolCallbacks(), input.taskId(), input.subTaskId()));
+                                input.enabledToolCallbacks(), input.taskId(), input.subTaskId(),
+                                input.cancellation() == null ? com.helloai.core.agent.runtime.cancel.CancellationToken.NONE
+                                        : input.cancellation().token(),
+                                input.cancellation() == null ? 0L : input.cancellation().toolTimeoutMillis(),
+                                usage == null ? AgentUsage.empty() : usage));
                 if (revised != null) {
                     current = revised;
+                    // HRD-9：挂点（收尾轮）带回的互斥分量账本继续作为后续挂点的累加基线
+                    if (revised.usage() != null) {
+                        usage = revised.usage();
+                    }
                 }
+            } catch (com.helloai.core.agent.runtime.cancel.AgentCancelledException e) {
+                // 取消是独立终态（HRD-5 / HRD-9）：不得被 write-only 挂点兜底吞掉
+                throw e;
             } catch (Exception e) {
                 log.warn("AgentLoop: beforeTerminate 挂点失败（write-only 不阻断）: err={}", e.getMessage());
             }
@@ -468,6 +607,7 @@ public class ChatModelToolLoop implements AgentLoop {
         ToolExecutionResult result = input.toolExecutor().execute(toolName, arguments);
         recordEvent(input, 4, AgentEventType.TOOL_CALL_COMPLETED,
                 safeMap("tool", toolName, "success", result.success(),
+                        "errorMessage", result.errorMessage(),
                         "output", truncate(result.output()), "callId", callId));
         return result;
     }

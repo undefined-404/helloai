@@ -152,8 +152,11 @@ public final class SelfReviewGate {
         }
         // `SL-5`：模型引用了证据 ⇒ 只认「被证实的那些条目」里有没有成功执行，
         // 不能拿台账里任意一条成功记录给一份指向失败的证据背书；无引用时回退全账本（旧口径）。
+        // HRD-10：只采信作者（executor）来源的成功证据。引用 reviewer / platform 条目会被
+        // verifyReference 记入 matched（用于观测来源），但不得为作者的交付物背书——
+        // 过滤后再判「有无成功执行」，非作者成功不再直接放行。
         List<SandboxCallLedger.Entry> evidence = verified != null && !verified.matched().isEmpty()
-                ? verified.matched()
+                ? verified.matched().stream().filter(SelfReviewGate::isAuthorEntry).toList()
                 : ledger;
         if (!hasSuccessfulExecution(evidence)) {
             failures.add("台账中没有 exitCode=0 且未截断（truncated=false）的沙箱执行记录");
@@ -196,6 +199,15 @@ public final class SelfReviewGate {
             }
         }
         return false;
+    }
+
+    /** 是否为作者（executor）来源的台账条目（缺省视为作者，兼容旧条目）。 */
+    private static boolean isAuthorEntry(SandboxCallLedger.Entry entry) {
+        if (entry == null) {
+            return false;
+        }
+        return entry.origin() == null || entry.origin().isBlank()
+                || "executor".equalsIgnoreCase(entry.origin());
     }
 
     private static String truncate(String text) {

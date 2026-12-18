@@ -15,7 +15,7 @@
 | `HelloAI 项目基线文档.md` | 当前代码和已落地能力 | ✅ |
 | `HelloAI 目标架构.md` | 稳定目标边界 | ✅ |
 | `HelloAI 实现差距表.md` | Current → Target 差距（**只记当前状态，随迭代就地更新**） | ✅ |
-| `plan/HelloAI 重构实施计划.md` | 当前实施顺序（业务主线） | ✅ |
+| `archive/implemented/HelloAI 重构实施计划.md` | 已实施的历史重构计划（归档；当前实施顺序见 `plan/` 下在册计划索引） | — |
 | `HelloAI_CODE_STYLE.md` | 代码与工程规范 | ✅ |
 | `HelloAI_AI开发协作规约.md` | AI Agent 开发行为规约（生命周期 / 验证体系 / 红线） | ✅ |
 | `文档体系分类与治理规则.md` | 文档分类、准入规则与流转纪律（元文档） | 参考 |
@@ -39,7 +39,7 @@
 | `Agent_Runtime.md` | `Implemented` | G-002 · G-003 |
 | `Agent_Event_Stream.md` | `Partial` | G-001 |
 | `Skill_Capability.md` | `Partial` | G-004 |
-| `Sandbox_Provider.md` | `Planned` | G-005 |
+| `Sandbox_Provider.md` | `Partial` | G-005 |
 | `Planner_Capability_Awareness.md` | `Implemented` | G-010 |
 | `Requirement_Package_Uncertainty.md` | `Implemented` | G-011 |
 | `HelloAI 需求包方案选择与反目标契约设计（2026-12-02）.md` | `Planned` | `G-011` / `G-033`（`SP-1` / `SP-2`） |

@@ -77,8 +77,18 @@
         <div class="prd-proc-main">
           <!-- 加载圆环：沿用原型的半环 + 中心点，做匀速旋转（prefers-reduced-motion 关闭） -->
           <div class="prd-ring">
-            <svg viewBox="0 0 64 64" aria-hidden="true">
-              <circle class="prd-ring-track" cx="32" cy="32" r="25" fill="none" stroke-width="5" />
+            <svg
+              viewBox="0 0 64 64"
+              aria-hidden="true"
+            >
+              <circle
+                class="prd-ring-track"
+                cx="32"
+                cy="32"
+                r="25"
+                fill="none"
+                stroke-width="5"
+              />
               <path
                 class="prd-ring-arc"
                 d="M 57 25 A 25 25 0 0 0 32 7"
@@ -86,8 +96,18 @@
                 stroke-width="5"
                 stroke-linecap="round"
               />
-              <circle class="prd-ring-disc" cx="32" cy="32" r="11" />
-              <circle class="prd-ring-core" cx="32" cy="32" r="4.5" />
+              <circle
+                class="prd-ring-disc"
+                cx="32"
+                cy="32"
+                r="11"
+              />
+              <circle
+                class="prd-ring-core"
+                cx="32"
+                cy="32"
+                r="4.5"
+              />
             </svg>
           </div>
 
@@ -115,7 +135,7 @@
                   :class="{ 'is-cur': i === carouselIdx }"
                 />
               </div>
-              <span class="prd-carousel-hint"> </span>
+              <span class="prd-carousel-hint" />
             </div>
           </div>
         </div>
@@ -190,21 +210,27 @@
         class="prd-proc-hints"
       >
         <div class="prd-proc-hint">
-          <el-icon class="is-ok"><CircleCheck /></el-icon>
+          <el-icon class="is-ok">
+            <CircleCheck />
+          </el-icon>
           <div class="prd-proc-hint-text">
             <b>可安全关闭弹窗</b>
             <span>拆解在后台继续，不会中断</span>
           </div>
         </div>
         <div class="prd-proc-hint">
-          <el-icon class="is-purple"><Bell /></el-icon>
+          <el-icon class="is-purple">
+            <Bell />
+          </el-icon>
           <div class="prd-proc-hint-text">
             <b>产出后站内提醒</b>
             <span>草案就绪会推送一条通知</span>
           </div>
         </div>
         <div class="prd-proc-hint">
-          <el-icon class="is-orange"><Timer /></el-icon>
+          <el-icon class="is-orange">
+            <Timer />
+          </el-icon>
           <div class="prd-proc-hint-text">
             <b>预计 30–60 秒</b>
             <span>已识别出 {{ drafts.length }} 个子任务</span>
@@ -406,7 +432,9 @@
                   v-for="(m, idx) in (planSummary.impactedModules || [])"
                   :key="idx"
                 >
-                  {{ m.name }}<template v-if="m.impact">：{{ m.impact }}</template>
+                  {{ m.name }}<template v-if="m.impact">
+                    ：{{ m.impact }}
+                  </template>
                 </div>
               </div>
             </div>
@@ -420,7 +448,9 @@
                   v-for="(c, idx) in (planSummary.contractChanges || [])"
                   :key="idx"
                 >
-                  {{ c.kind }}<template v-if="c.description">：{{ c.description }}</template>
+                  {{ c.kind }}<template v-if="c.description">
+                    ：{{ c.description }}
+                  </template>
                 </li>
               </ul>
             </div>
@@ -434,7 +464,9 @@
                   v-for="(r, idx) in (planSummary.risks || [])"
                   :key="idx"
                 >
-                  {{ r.description }}<template v-if="r.mitigation">（缓解：{{ r.mitigation }}）</template>
+                  {{ r.description }}<template v-if="r.mitigation">
+                    （缓解：{{ r.mitigation }}）
+                  </template>
                 </li>
               </ul>
             </div>
@@ -1056,7 +1088,9 @@
           <span>高优先级 <b>{{ highPriorityCount }}</b> 条</span>
           <template v-if="generating">
             <i class="prd-sep" />
-            <el-icon class="prd-foot-clock"><Clock /></el-icon>
+            <el-icon class="prd-foot-clock">
+              <Clock />
+            </el-icon>
             <span>已用时 <b>{{ fmtElapsed }}</b></span>
           </template>
         </div>
@@ -1350,7 +1384,7 @@ import { subTaskApi } from '@/api/subTask'
 import { useSkillCatalogStore } from '@/stores/skillCatalog'
 import { useAuthStore } from '@/stores/auth'
 import { TASK_STATUS_MAP } from '@/types/dialog'
-import type { Task, SubTask, PlanDraft, PlanReview, LongId, Uncertainty, AcceptanceKind } from '@/types'
+import type { Task, SubTask, PlanDraft, PlanReview, Uncertainty, AcceptanceKind } from '@/types'
 import { fmtTime } from '@/utils/tableConfig'
 import { sameId } from '@/utils/id'
 
@@ -1555,7 +1589,7 @@ onBeforeUnmount(stopPolling)
 // ── 工具栏：搜索 / 优先级筛选 / 展开全部（均为纯前端，不新增后端契约） ──
 const keyword = ref('')
 const priorityFilter = ref('ALL')
-const tableRef = ref<any>(null)
+const tableRef = ref<{ toggleRowExpansion?: (row: SubTask, expanded: boolean) => void } | null>(null)
 const allExpanded = ref(false)
 
 const priorityOptions = computed(() => {
@@ -1579,7 +1613,7 @@ const filteredDrafts = computed(() => {
 function toggleExpandAll() {
   const next = !allExpanded.value
   filteredDrafts.value.forEach(row => {
-    tableRef.value?.toggleRowExpansion(row, next)
+    tableRef.value?.toggleRowExpansion?.(row, next)
   })
   allExpanded.value = next
 }
@@ -1637,7 +1671,7 @@ function fmtDepends(row: SubTask): string {
   if (codes?.length) {
     const seqs = codes.map(code => {
       const hit = drafts.value.find(d => d.draftCode === code)
-      const seq = (hit as any)?.draftSeq ?? Number(code.slice(-4))
+      const seq = hit?.draftSeq ?? Number(code.slice(-4))
       return Number.isFinite(seq) ? seq : null
     }).filter((n): n is number => n != null)
     return seqs.length ? `依赖 #${seqs.join(',')}` : '-'
@@ -1765,7 +1799,8 @@ interface GateFinding {
 }
 
 function findingsOf(row: SubTask): GateFinding[] {
-  const list = (row.context as any)?.gateFindings?.findings
+  const gateFindings = row.context?.gateFindings as { findings?: unknown } | undefined
+  const list = gateFindings?.findings
   return Array.isArray(list) ? (list as GateFinding[]) : []
 }
 
@@ -1785,7 +1820,7 @@ function blockCountOf(row: SubTask): number {
  * 落库侧已有 `allRefsResolvable` 守卫，走到这里解析不到说明存量行或人工编辑改过缺口。
  */
 function preconditionsOf(row: SubTask): { ref: string; note: string }[] {
-  const refs = (row.context as any)?.acceptancePreconditions
+  const refs = row.context?.acceptancePreconditions
   if (!Array.isArray(refs) || !refs.length) return []
   return (refs as string[]).map((ref) => {
     const hit = (row.uncertainties || []).find(u => u.ref === ref)
@@ -1844,7 +1879,7 @@ const draftTitleBySeq = computed(() => {
   const m = new Map<string, { label: string; title: string }>()
   for (const d of drafts.value) {
     const batch = batchKeyOf(d.draftCode)
-    const seq = (d as any).draftSeq
+    const seq = d.draftSeq
     if (!batch || typeof seq !== 'number') continue
     m.set(`${batch}#${seq}`, { label: labelOfDraft(d) ?? String(seq), title: d.title })
   }
@@ -1865,7 +1900,7 @@ function blockedByText(seqs: number[], row: SubTask): string {
 function seqOf(row: SubTask, index: number): number | string {
   const label = labelOfDraft(row)
   if (label) return label
-  const seq = (row as any).draftSeq
+  const seq = row.draftSeq
   return typeof seq === 'number' ? seq : index + 1
 }
 

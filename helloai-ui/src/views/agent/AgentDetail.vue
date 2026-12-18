@@ -109,7 +109,7 @@
               <span class="tl-label">Agent ID</span><code style="font-size:11px">{{ agent.id }}</code>
             </div>
             <div class="tl-row">
-              <span class="tl-label">API Key</span><code style="font-size:11px">{{ agent.apiKey ? agent.apiKey.substring(0, 12) + '...' : '-' }}</code>
+              <span class="tl-label">API Key 指纹</span><code style="font-size:11px">{{ agent.apiKeyFingerprint || '-' }}</code>
             </div>
           </div>
         </div>
@@ -361,6 +361,7 @@
 </template>
 
 <script setup lang="ts">
+import { errorMessage } from '@/utils/errors'
 import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -399,8 +400,8 @@ async function loadDetail() {
     const id = getAgentId()
     agent.value = await agentApi.adminDetail(id)
     await Promise.all([loadScoreLogs(1), loadActivityLogs(1)])
-  } catch (e: any) {
-    const message = e?.response?.data?.msg || e?.message || 'Agent 详情加载失败'
+  } catch (e: unknown) {
+    const message = errorMessage(e, 'Agent 详情加载失败')
     ElMessage.error(message)
     router.replace('/agents')
   } finally {
@@ -440,15 +441,15 @@ async function loadActivityLogs(page = 1) {
 
 // ── 弹窗操作 ──
 const editDialog = ref(false)
-const editAgentData = computed<AgentListItem | null>(() => agent.value ? agent.value as any : null)
+const editAgentData = computed<AgentListItem | null>(() => agent.value ? agent.value : null)
 function openEdit() { editDialog.value = true }
 
 const statusDialog = ref(false)
-const statusAgentData = computed<AgentListItem | null>(() => agent.value ? agent.value as any : null)
+const statusAgentData = computed<AgentListItem | null>(() => agent.value ? agent.value : null)
 function openToggleStatus() { statusDialog.value = true }
 
 const deleteDialog = ref(false)
-const deleteAgentData = computed<AgentListItem | null>(() => agent.value ? agent.value as any : null)
+const deleteAgentData = computed<AgentListItem | null>(() => agent.value ? agent.value : null)
 function openDelete() { deleteDialog.value = true }
 function handleDeleted() { router.push('/agents') }
 

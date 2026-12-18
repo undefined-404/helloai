@@ -2,6 +2,7 @@ package com.helloai.api.advice;
 
 import cn.dev33.satoken.exception.NotLoginException;
 import cn.dev33.satoken.exception.NotPermissionException;
+import cn.dev33.satoken.exception.NotRoleException;
 import com.helloai.common.base.BizException;
 import com.helloai.common.base.R;
 import jakarta.servlet.DispatcherType;
@@ -87,6 +88,25 @@ public class GlobalExceptionHandler {
             return null;
         }
         return R.fail(403, "无权限执行该操作");
+    }
+
+    /**
+     * Sa-Token 角色不足：{@code @SaCheckRole} 校验失败 → HTTP 403。
+     *
+     * <p>此前无专属 handler，{@link NotRoleException} 会落到 {@link #handleException} 兜底成
+     * HTTP 500 +「服务内部错误」+ 服务端 ERROR 堆栈 —— 但它是**授权失败（客户端问题）**，
+     * 与「平台故障」语义相反：调用方无法判断是自己账号缺角色（可换账号/申请授权）
+     * 还是平台挂了（该重试/上报）。与 {@link NotPermissionException} 同口径归 403。</p>
+     */
+    @ExceptionHandler(NotRoleException.class)
+    @ResponseStatus(HttpStatus.FORBIDDEN)
+    public R<Void> handleNotRole(NotRoleException e, HttpServletRequest request, HttpServletResponse response) {
+        log.debug("Sa-Token 角色不足: {}", e.getMessage());
+        if (sseRequest(request)) {
+            writeSseError(request, response, "当前账号角色无权执行该操作");
+            return null;
+        }
+        return R.fail(403, "当前账号角色无权执行该操作");
     }
 
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)

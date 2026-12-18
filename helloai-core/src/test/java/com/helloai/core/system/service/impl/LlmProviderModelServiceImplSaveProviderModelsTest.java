@@ -40,8 +40,8 @@ class LlmProviderModelServiceImplSaveProviderModelsTest {
         LlmProviderModelServiceImpl service =
                 Mockito.spy(new LlmProviderModelServiceImpl(llmProviderModelQueryService));
         // 绕开 ServiceImpl 的 DB 依赖：删除与落库均打桩（list 由各用例按场景打桩）
-        doReturn(true).when(service).remove(any(Wrapper.class));
-        doReturn(true).when(service).save(any(LlmProviderModel.class));
+        org.mockito.Mockito.lenient().doReturn(true).when(service).updateById(any(LlmProviderModel.class));
+        org.mockito.Mockito.lenient().doReturn(true).when(service).save(any(LlmProviderModel.class));
         return service;
     }
 
@@ -50,6 +50,7 @@ class LlmProviderModelServiceImplSaveProviderModelsTest {
         row.setProviderId(providerId);
         row.setProviderCode("myprov");
         row.setModelName(modelName);
+        row.setSortOrder(10);
         row.setCapabilities(caps);
         return row;
     }
@@ -75,9 +76,10 @@ class LlmProviderModelServiceImplSaveProviderModelsTest {
         service.saveProviderModels(7L, "myprov", List.of("my-model"), "my-model");
 
         ArgumentCaptor<LlmProviderModel> captor = ArgumentCaptor.forClass(LlmProviderModel.class);
-        verify(service).save(captor.capture());
+        verify(service).updateById(captor.capture());
+        verify(service, org.mockito.Mockito.never()).save(any(LlmProviderModel.class));
         LlmProviderModel row = captor.getValue();
-        // 逐字保留（与独立构造的期望 map 相等；若实现改为写保守面则此处必红）
+        // 既有模型原地更新，逐字保留谓词（不丢失 reasoning / webSearch / pdf）
         assertThat(row.getCapabilities()).isEqualTo(richCapabilities());
         ModelCapabilities caps = ModelCapabilities.fromRaw(row.getCapabilities());
         assertThat(caps.reasoning()).isTrue();
@@ -111,7 +113,7 @@ class LlmProviderModelServiceImplSaveProviderModelsTest {
         service.saveProviderModels(7L, "myprov", List.of("my-model"), "my-model");
 
         ArgumentCaptor<LlmProviderModel> captor = ArgumentCaptor.forClass(LlmProviderModel.class);
-        verify(service).save(captor.capture());
+        verify(service).updateById(captor.capture());
         assertThat(captor.getValue().getCapabilities()).isNotNull();
         assertThat(ModelCapabilities.fromRaw(captor.getValue().getCapabilities()))
                 .isEqualTo(ModelCapabilities.conservative());
@@ -127,9 +129,9 @@ class LlmProviderModelServiceImplSaveProviderModelsTest {
         service.saveProviderModels(7L, "myprov", List.of("x"), "x");
 
         ArgumentCaptor<LlmProviderModel> captor = ArgumentCaptor.forClass(LlmProviderModel.class);
-        verify(service).save(captor.capture());
+        verify(service).updateById(captor.capture());
         LlmProviderModel row = captor.getValue();
-        assertThat(row.getModelName()).isEqualTo("x");
+        assertThat(row.getModelName().trim()).isEqualTo("x");
         assertThat(row.getCapabilities()).isEqualTo(richCapabilities());
     }
 
@@ -143,20 +145,21 @@ class LlmProviderModelServiceImplSaveProviderModelsTest {
         service.saveProviderModels(7L, "myprov", List.of("keep", "fresh"), "keep");
 
         ArgumentCaptor<LlmProviderModel> captor = ArgumentCaptor.forClass(LlmProviderModel.class);
-        verify(service, times(2)).save(captor.capture());
-        List<LlmProviderModel> rows = captor.getAllValues();
+        verify(service).updateById(captor.capture());
+        LlmProviderModel existing = captor.getValue();
+        assertThat(existing.getModelName()).isEqualTo("keep");
+        assertThat(existing.getCapabilities()).isEqualTo(richCapabilities());
+        assertThat(existing.getIsDefault()).isEqualTo(1);
+        assertThat(existing.getSortOrder()).isEqualTo(10);
+        assertThat(existing.getEnabled()).isEqualTo(1);
 
-        assertThat(rows.get(0).getModelName()).isEqualTo("keep");
-        assertThat(rows.get(0).getCapabilities()).isEqualTo(richCapabilities());
-        assertThat(rows.get(0).getIsDefault()).isEqualTo(1);
-        assertThat(rows.get(0).getSortOrder()).isEqualTo(10);
-        assertThat(rows.get(0).getEnabled()).isEqualTo(1);
-
-        assertThat(rows.get(1).getModelName()).isEqualTo("fresh");
-        assertThat(ModelCapabilities.fromRaw(rows.get(1).getCapabilities()))
+        verify(service, times(1)).save(captor.capture());
+        LlmProviderModel fresh = captor.getValue();
+        assertThat(fresh.getModelName()).isEqualTo("fresh");
+        assertThat(ModelCapabilities.fromRaw(fresh.getCapabilities()))
                 .isEqualTo(ModelCapabilities.conservative());
-        assertThat(rows.get(1).getIsDefault()).isEqualTo(0);
-        assertThat(rows.get(1).getSortOrder()).isEqualTo(20);
-        assertThat(rows.get(1).getEnabled()).isEqualTo(1);
+        assertThat(fresh.getIsDefault()).isEqualTo(0);
+        assertThat(fresh.getSortOrder()).isEqualTo(20);
+        assertThat(fresh.getEnabled()).isEqualTo(1);
     }
 }

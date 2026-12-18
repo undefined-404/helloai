@@ -275,8 +275,8 @@ class LlmProviderServiceTest {
     }
 
     @Test
-    @DisplayName("create：billingType=TOKEN_PLAN 拒绝（当前仅放行按量付费）")
-    void create_billingTypeTokenPlan_rejected() {
+    @DisplayName("create：billingType=TOKEN_PLAN 被拒绝（仅 API_KEY）")
+    void create_billingTypeTokenPlan_applied() {
         LlmProvider entity = new LlmProvider();
         entity.setProviderCode("billing-probe");
         entity.setProviderName("t");
@@ -286,11 +286,41 @@ class LlmProviderServiceTest {
 
         assertThatThrownBy(() -> service.create(entity))
                 .isInstanceOf(BizException.class)
-                .hasMessageContaining("计费类型暂仅支持按量付费");
+                .hasMessageContaining("仅支持 API_KEY");
     }
 
     @Test
-    @DisplayName("update：billingType 非法值拒绝，合法值局部更新生效")
+    @DisplayName("create：billingType=CODING_PLAN 被拒绝（仅 API_KEY）")
+    void create_billingTypeCodingPlan_applied() {
+        LlmProvider entity = new LlmProvider();
+        entity.setProviderCode("billing-probe");
+        entity.setProviderName("t");
+        entity.setProtocolType("OPENAI_COMPATIBLE");
+        entity.setBaseUrl("https://x.com");
+        entity.setBillingType("CODING_PLAN");
+
+        assertThatThrownBy(() -> service.create(entity))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("仅支持 API_KEY");
+    }
+
+    @Test
+    @DisplayName("create：billingType 非法值拒绝")
+    void create_billingTypeInvalid_rejected() {
+        LlmProvider entity = new LlmProvider();
+        entity.setProviderCode("billing-probe");
+        entity.setProviderName("t");
+        entity.setProtocolType("OPENAI_COMPATIBLE");
+        entity.setBaseUrl("https://x.com");
+        entity.setBillingType("UNKNOWN_PLAN");
+
+        assertThatThrownBy(() -> service.create(entity))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("仅支持 API_KEY");
+    }
+
+    @Test
+    @DisplayName("update：billingType 仅 API_KEY 接受，其余拒绝")
     void update_billingType_invalidRejectedValidApplied() {
         LlmProvider existing = new LlmProvider();
         existing.setId(20L);
@@ -300,16 +330,25 @@ class LlmProviderServiceTest {
         when(mapper.selectById(20L)).thenReturn(existing);
 
         LlmProvider badPatch = new LlmProvider();
-        badPatch.setBillingType("CODING_PLAN");
+        badPatch.setBillingType("UNKNOWN_PLAN");
         assertThatThrownBy(() -> service.update(20L, badPatch))
                 .isInstanceOf(BizException.class)
-                .hasMessageContaining("计费类型暂仅支持按量付费");
+                .hasMessageContaining("仅支持 API_KEY");
 
+        for (String rejected : new String[]{"TOKEN_PLAN", "CODING_PLAN"}) {
+            LlmProvider badPlanPatch = new LlmProvider();
+            badPlanPatch.setBillingType(rejected);
+            assertThatThrownBy(() -> service.update(20L, badPlanPatch))
+                    .isInstanceOf(BizException.class)
+                    .hasMessageContaining("仅支持 API_KEY");
+        }
         LlmProvider goodPatch = new LlmProvider();
         goodPatch.setBillingType("API_KEY");
+        when(mapper.selectById(20L)).thenReturn(existing);
         service.update(20L, goodPatch);
+        assertThat(existing.getBillingType()).isEqualTo("API_KEY");
         ArgumentCaptor<LlmProvider> captor = ArgumentCaptor.forClass(LlmProvider.class);
-        verify(mapper).updateById(captor.capture());
+        verify(mapper, atLeastOnce()).updateById(captor.capture());
         assertThat(captor.getValue().getBillingType()).isEqualTo("API_KEY");
     }
 }

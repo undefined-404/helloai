@@ -276,4 +276,37 @@ class SelfReviewGateTest {
         assertThat(SelfReviewGate.deliverableDeclaration("")).isEmpty();
         assertThat(SelfReviewGate.deliverableDeclaration("请编写脚本并运行验证")).isEmpty();
     }
+
+    @Test
+    @DisplayName("★ HRD-10 引用 reviewer 来源的成功条目 ⇒ 不通过（非作者证据不得为作者交付物背书）")
+    void reviewerOriginMatchedEntryCannotPassGate() {
+        String fence = "EVIDENCE: [{\"kind\":\"sandbox_exec\",\"callId\":\"c8\"}]";
+        SelfReviewEvidenceParser.Parsed parsed = parsed(fence);
+        SandboxCallLedger.Entry reviewerEntry = new SandboxCallLedger.Entry("pytest", 0, false, "",
+                OffsetDateTime.now(), "c8", "reviewer", 1);
+        List<SandboxCallLedger.Entry> ledger = List.of(reviewerEntry);
+        SelfReviewEvidenceVerifier.Result verified = SelfReviewEvidenceVerifier.verify(parsed, ledger, 1);
+
+        SelfReviewGate.Result result = SelfReviewGate.evaluate(true, true, parsed, verified, ledger, SCRIPT_TASK);
+
+        assertThat(verified.outcome()).isEqualTo(SelfReviewEvidenceVerifier.Outcome.VERIFIED);
+        assertThat(verified.matched()).hasSize(1);
+        assertThat(result.passed()).isFalse();
+        assertThat(result.failures()).anyMatch(reason -> reason.contains("exitCode=0 且未截断"));
+    }
+
+    @Test
+    @DisplayName("控制组：引用 author（executor）成功条目 ⇒ 通过")
+    void executorOriginMatchedEntryPassesGate() {
+        String fence = "EVIDENCE: [{\"kind\":\"sandbox_exec\",\"callId\":\"c9\"}]";
+        SelfReviewEvidenceParser.Parsed parsed = parsed(fence);
+        SandboxCallLedger.Entry authorEntry = new SandboxCallLedger.Entry("pytest", 0, false, "",
+                OffsetDateTime.now(), "c9", "executor", 1);
+        List<SandboxCallLedger.Entry> ledger = List.of(authorEntry);
+        SelfReviewEvidenceVerifier.Result verified = SelfReviewEvidenceVerifier.verify(parsed, ledger, 1);
+
+        SelfReviewGate.Result result = SelfReviewGate.evaluate(true, true, parsed, verified, ledger, SCRIPT_TASK);
+
+        assertThat(result.passed()).isTrue();
+    }
 }

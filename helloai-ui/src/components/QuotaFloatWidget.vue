@@ -18,7 +18,10 @@
       @pointerdown="onPointerDown"
     >
       <span class="qw-total">{{ totalText }}</span>
-      <span class="qw-dot" :class="dotClass" />
+      <span
+        class="qw-dot"
+        :class="dotClass"
+      />
     </span>
     <span
       v-else
@@ -55,13 +58,17 @@
               :disabled="loading"
               :title="loading ? '刷新中…' : '立即刷新'"
               @click.stop="refresh"
-            >{{ loading ? '刷新中…' : '刷新' }}</button>
+            >
+              {{ loading ? '刷新中…' : '刷新' }}
+            </button>
             <button
               type="button"
               class="qw-close"
               title="收起"
               @click.stop="collapsePanel"
-            >×</button>
+            >
+              ×
+            </button>
           </div>
         </div>
 
@@ -96,10 +103,17 @@
 
             <span class="qw-meta">
               {{ metaText(p) }}
-              <span v-if="p.available" class="qw-src" :class="p.source.toLowerCase()">
+              <span
+                v-if="p.available"
+                class="qw-src"
+                :class="p.source.toLowerCase()"
+              >
                 {{ srcText(p.source) }}
               </span>
-              <span v-if="!p.available" class="qw-fail">{{ p.error || '获取失败' }}</span>
+              <span
+                v-if="!p.available"
+                class="qw-fail"
+              >{{ p.error || '获取失败' }}</span>
             </span>
           </li>
         </ul>
@@ -134,7 +148,10 @@
         <span class="qw-total">
           {{ totalText }}
         </span>
-        <span class="qw-dot" :class="dotClass" />
+        <span
+          class="qw-dot"
+          :class="dotClass"
+        />
       </div>
     </div>
   </Teleport>
@@ -153,7 +170,6 @@ const POS_KEY = 'quota.widget.pos'
 const MODE_KEY = 'quota.widget.mode'
 /** 默认停靠位置：右下角，距视口右下缘。 */
 const DEFAULT_POS = { x: 20, y: 20 }
-const DEF_W = 260
 const DEF_H = 240
 /** 展开面板与视口边缘的安全间距（面板永不出可视窗口）。 */
 const MARGIN = 10

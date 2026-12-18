@@ -25,4 +25,12 @@ public class LoginResponse {
     private String displayName;
     private List<String> permissions;
     private List<String> roles;
+    /** HRD-2：管理员首次登录 / 重置密码后必须先改密。 */
+    private boolean mustChangePassword;
+
+    /** 兼容旧 5 参构造器（agent 登录等无需强制改密的通道）。 */
+    public LoginResponse(String token, String type, String displayName,
+                         List<String> permissions, List<String> roles) {
+        this(token, type, displayName, permissions, roles, false);
+    }
 }

@@ -32,7 +32,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 class MaxTokensTerminalTest {
 
     /** 工具执行恒成功（本测试只关心终态分类，不关心工具语义）。 */
-    private static final ToolExecutor TOOL = (name, args) -> ToolExecutionResult.success(name, "ok");
+    /** 工具执行记录：截断轮不得再派发工具（断言调用次数）。 */
+    private final java.util.List<String> executedTools = new java.util.ArrayList<>();
+    private final ToolExecutor TOOL = (name, args) -> { executedTools.add(name); return ToolExecutionResult.success(name, "ok"); };
 
     private final AgentLoop loop = new ChatModelToolLoop();
 
@@ -68,10 +70,12 @@ class MaxTokensTerminalTest {
 
         AgentLoopResult result = loop.run(input(model, 5));
 
+        // 截断轮不再派发工具、立即以 MAX_TOKENS 终止（不再进入第 2 轮）
         assertThat(result.finishReason()).isEqualTo("MAX_TOKENS");
         assertThat(result.success()).isFalse();
-        assertThat(result.iterations()).isEqualTo(2);
-        assertThat(result.text()).isEqualTo("final");
+        assertThat(result.iterations()).isEqualTo(1);
+        assertThat(executedTools).isEmpty();
+        assertThat(result.text()).isEmpty();
     }
 
     @Test
@@ -82,7 +86,9 @@ class MaxTokensTerminalTest {
         AgentLoopResult result = loop.run(input(model, 1));   // 仅 1 轮 ⇒ 走到轮数耗尽出口
 
         assertThat(result.finishReason()).isEqualTo("MAX_TOKENS");
-        assertThat(result.toolCallCount()).isEqualTo(1);
+        // 截断轮不再执行工具（原断言 toolCallCount=1 是「截断后仍派发」的旧行为）
+        assertThat(result.toolCallCount()).isZero();
+        assertThat(executedTools).isEmpty();
     }
 
     @Test

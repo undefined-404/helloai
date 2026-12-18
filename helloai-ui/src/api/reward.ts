@@ -1,17 +1,18 @@
 import request from './request'
-import type { LongId } from '@/types'
+import type { LongId, RewardLog } from '@/types'
+import type { PageRecords } from '@/types'
 
 import { paths } from './paths'
 
 export const rewardApi = {
   getMyScore(agentId: LongId) {
-    return request.get<any, Record<string, any>>(paths.scores.me, { params: { agentId } })
+    return request.get<unknown, Record<string, unknown>>(paths.scores.me, { params: { agentId } })
   },
   leaderboard() {
-    return request.get<any, Record<string, any>[]>(paths.scores.leaderboard)
+    return request.get<unknown, Record<string, unknown>[]>(paths.scores.leaderboard)
   },
   logs(params?: { page?: number; pageSize?: number }) {
-    return request.get<any, any>(paths.scores.logs, { params })
+    return request.get<unknown, PageRecords<RewardLog>>(paths.scores.logs, { params })
   },
   adjust(data: { agentId: LongId; scoreDelta: number; reason: string; subTaskId?: LongId | null }) {
     return request.post(paths.scores.adjust, data)

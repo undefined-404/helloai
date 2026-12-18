@@ -4,8 +4,8 @@
 #
 # 设计原则（对应 2026-09-29 审计建议 1/2/3/7/5）：
 #   1. 门禁逻辑只写一遍，CI 与本地共用本脚本；平台上只放薄封装。
-#   2. 必须显式 -DskipTests=false —— 根 POM 默认 <skipTests>true</skipTests>，
-#      不加此参数时 `mvn test` 会跑 0 个用例并「假绿」通过。
+#   2. 必须显式 -DskipTests=false（2026-12-18 HRD-3 起根 POM 默认不再 skipTests；
+#      保留显式参数以便与 Dockerfile / CI 的跳过约定区分）。
 #   3. 用例数必须 > 0，否则判失败（把「零用例假绿」变成显式错误）。
 #   4. 跨域反向依赖计数只降不升（见 check-arch-freeze.sh）。
 #   5. 固定可用 JDK，消除 ms-17.0.19 崩溃类「无法验证」。
@@ -171,7 +171,7 @@ printf '  累计用例数（按 <testcase> 计）：%s\n' "$TOTAL_TESTS"
 if [ "$TOTAL_TESTS" -gt 0 ]; then
   ok "用例数 $TOTAL_TESTS > 0"
 else
-  bad "用例数为 0 —— 极可能是漏传 -DskipTests=false（根 POM 默认跳过测试）"
+  bad "用例数为 0 —— 检查 -DskipTests 是否被误传为 true / 测试被筛选掉"
 fi
 
 # ---------------------------------------------------------------------------
@@ -251,6 +251,10 @@ run_static_guard "技能/能力词表三源一致性 + V52 两列退役守卫（
 run_static_guard "Shell 可移植性（bash3 兼容 / 变量插值边界 / 管道右端 grep -q）" \
   "$SCRIPT_DIR/check-shell-portability.sh"
 
+# 前端无引用检查（HRD-11）：components/composables/utils 若有孤文件则失败；views 由路由 glob 覆盖。
+run_static_guard "前端无引用检查（components/composables/utils 孤文件；views 由路由 glob 覆盖）" \
+  "$SCRIPT_DIR/check-ui-orphans.sh"
+
 # OpenSandbox 集成契约守卫（S-6 验证集·静态模式）：S-1~S-5 契约文件齐全 / openSandbox()
 # 诚实五边界不标全 ISOLATED（network/process 保持 PARTIAL）/ ENVIRONMENT_RESOLVED 埋点
 # 语义不变（step=7 按事实记录）/ Provider 默认关闭。纯文本 grep，零外部依赖，CI 可跑。
@@ -308,6 +312,8 @@ else
         npm install --no-audit --no-fund
       fi
       npm run type-check
+      # HRD-11：eslint（lint:check）进 CI —— 0 error 阻断，warning 不阻断
+      npm run lint:check
       npm run build
     )
     if [ $? -eq 0 ]; then

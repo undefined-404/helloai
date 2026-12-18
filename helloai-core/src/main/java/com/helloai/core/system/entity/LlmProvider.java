@@ -50,10 +50,7 @@ public class LlmProvider extends BaseEntity {
     /** 列表排序（数值越小越靠前）。 */
     private Integer sortOrder;
 
-    /**
-     * 计费类型：API_KEY=按量付费（默认）；TOKEN_PLAN / CODING_PLAN 预留，
-     * 当前应用层仅放行 API_KEY（见 {@code LlmProviderServiceImpl.validateBillingType}）。
-     */
+    /** 接入/计费类型：当前仅支持 API_KEY（按量付费），历史其他取值由 V175 归一。 */
     private String billingType;
 
     /** 扩展配置（如 openai 的 completionsPath、anthropic 的 messagesPath）。 */

@@ -34,6 +34,9 @@ public class LlmBalanceSnapshot extends BaseEntity {
     /** 供应商 key（与 {@code credential_vault.provider} 对齐，小写）。 */
     private String providerKey;
 
+    /** 抓取时的计费类型：当前固定为 API_KEY（按量付费钱包）。 */
+    private String billingType;
+
     /** 币种（CNY / USD，额度型为 null）。 */
     private String currency;
 

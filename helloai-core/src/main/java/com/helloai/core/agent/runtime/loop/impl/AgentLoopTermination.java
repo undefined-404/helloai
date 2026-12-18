@@ -1,6 +1,8 @@
 package com.helloai.core.agent.runtime.loop.impl;
 
 import com.helloai.core.agent.runtime.loop.AgentLoopResult;
+import com.helloai.core.agent.runtime.cancel.CancellationToken;
+import com.helloai.core.agent.runtime.loop.AgentUsage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.tool.ToolCallback;
@@ -27,19 +29,37 @@ import java.util.List;
  *                    {@code internal_run_in_sandbox} 注入收尾轮（沙箱未启用时清单本就不含该工具）。
  * @param taskId      主任务 ID（`SR-2` 自审证据事件定位；可空）
  * @param subTaskId   子任务 ID（`SR-2` 按子任务读沙箱台账；可空）
+ * @param cancellationToken 本轮取消令牌（HRD-9：收尾轮工具超时/取消与主循环同口径；可空）
+ * @param toolTimeoutMillis 单工具超时毫秒（≤0 不限；HRD-9）
+ * @param usage        主循环截至终止前的互斥用量账本（HRD-9：收尾轮在其上累加）
  */
 public record AgentLoopTermination(ChatModel chatModel, List<Message> messages,
                                    boolean internalLlm, AgentLoopResult draft, int maxIterations,
                                    String scene, List<ToolCallback> availableToolCallbacks,
-                                   Long taskId, Long subTaskId) {
+                                   Long taskId, Long subTaskId,
+                                   CancellationToken cancellationToken, long toolTimeoutMillis,
+                                   AgentUsage usage) {
 
     /** 兼容构造器：`SR-1` / `SR-2` 新增上下文缺省（无可用工具、无任务定位）。 */
     public AgentLoopTermination(ChatModel chatModel, List<Message> messages, boolean internalLlm,
                                 AgentLoopResult draft, int maxIterations, String scene) {
-        this(chatModel, messages, internalLlm, draft, maxIterations, scene, List.of(), null, null);
+        this(chatModel, messages, internalLlm, draft, maxIterations, scene, List.of(), null, null,
+                CancellationToken.NONE, 0L, AgentUsage.empty());
+    }
+
+    /** HRD-9 之前的 9 参构造（无取消 / 超时 / 用量账本）。 */
+    public AgentLoopTermination(ChatModel chatModel, List<Message> messages, boolean internalLlm,
+                                AgentLoopResult draft, int maxIterations, String scene,
+                                List<ToolCallback> availableToolCallbacks, Long taskId, Long subTaskId) {
+        this(chatModel, messages, internalLlm, draft, maxIterations, scene, availableToolCallbacks,
+                taskId, subTaskId, CancellationToken.NONE, 0L, AgentUsage.empty());
     }
 
     public AgentLoopTermination {
         availableToolCallbacks = availableToolCallbacks == null ? List.of() : List.copyOf(availableToolCallbacks);
+        cancellationToken = cancellationToken == null ? CancellationToken.NONE : cancellationToken;
+        if (usage == null) {
+            usage = AgentUsage.empty();
+        }
     }
 }

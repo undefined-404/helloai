@@ -5,6 +5,7 @@ import com.helloai.core.agent.runtime.loop.AgentLoopInput;
 import com.helloai.core.agent.runtime.loop.AgentLoopResult;
 import com.helloai.core.agent.runtime.loop.impl.ChatModelToolLoop;
 import com.helloai.core.agent.skill.AgentSkillSpecService;
+import com.helloai.core.agent.tool.ToolDefinition;
 import com.helloai.core.agent.tool.ToolExecutionResult;
 import com.helloai.core.agent.tool.ToolExecutor;
 import com.helloai.core.agent.tool.ToolRegistry;
@@ -69,7 +70,7 @@ class RuntimeEmptyTextToolsBoundaryTest {
         when(toolExecutor.execute("echo", "{}")).thenReturn(ToolExecutionResult.success("echo", "ok"));
 
         AgentLoopResult result = new ChatModelToolLoop().run(new AgentLoopInput(
-                model, "sys", "user", toolExecutor, List.<ToolCallback>of(),
+                model, "sys", "user", toolExecutor, named("echo"),
                 AgentLoopInput.DEFAULT_MAX_ITERATIONS, "run-1-1", 1L, 10L, 1, 3L, null, null));
 
         assertThat(result.success()).isTrue();
@@ -85,11 +86,12 @@ class RuntimeEmptyTextToolsBoundaryTest {
                 .enqueue(responseWithToolCall("tc1", "echo", "{}"))
                 .enqueue(responseWithBlankText());
         when(toolExecutor.execute("echo", "{}")).thenReturn(ToolExecutionResult.success("echo", "ok"));
-        when(toolRegistry.resolve(any(), any())).thenReturn(List.of());
+        // HRD-4：echo 必须在本轮可见回调内（否则 loop 按不可见工具拒绝，工具不会执行，
+        // 原本「工具调用 + 空正文 ⇒ SUCCESS」的前提就不成立）。
+        when(toolRegistry.resolve(any(), any())).thenReturn(List.of(new ToolDefinition("echo", "test")));
+        when(toolCallbackProvider.getToolCallbacks()).thenReturn(named("echo").toArray(new ToolCallback[0]));
         when(agentSkillSpecService.resolve(any()))
                 .thenReturn(new AgentSkillSpecService.ResolvedSpec(List.of(), List.of(), ""));
-        // 注：resolve 的生效形态为空 ⇒ RuntimeTurnExecutor.resolveVisibleCallbacks 提前返回，
-        //     不会触达 toolCallbackProvider（故此处不 stub，避免 Mockito unnecessary-stubbing）。
 
         RuntimeTurnExecutor executor = new RuntimeTurnExecutor(
                 new ChatModelToolLoop(), toolExecutor, toolRegistry, agentSkillSpecService,
@@ -135,5 +137,20 @@ class RuntimeEmptyTextToolsBoundaryTest {
             List<Message> unused = new ArrayList<>(prompt.getInstructions());
             return responses.poll();
         }
+    }
+
+    /** HRD-4：tools 必须在 options callbacks 内可见（否则 loop 拒绝执行，Model mock 的 execute stub 变多余）。 */
+    private static List<ToolCallback> named(String... names) {
+        List<ToolCallback> list = new ArrayList<>();
+        for (String name : names) {
+            list.add(new ToolCallback() {
+                @Override public org.springframework.ai.tool.definition.ToolDefinition getToolDefinition() {
+                    return org.springframework.ai.tool.definition.ToolDefinition.builder()
+                            .name(name).description("test").inputSchema("{}").build();
+                }
+                @Override public String call(String toolInput) { return "{}"; }
+            });
+        }
+        return list;
     }
 }

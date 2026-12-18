@@ -24,6 +24,11 @@ const staticRoutes: RouteRecordRaw[] = [
     meta: { title: '登录' }
   },
   {
+    path: '/change-password-required',
+    component: () => import('@/views/ChangePasswordRequired.vue'),
+    meta: { title: '首次登录修改密码' }
+  },
+  {
     path: '/404',
     component: NotFound,
     meta: { title: '页面不存在' }
@@ -118,6 +123,14 @@ router.beforeEach(async (to) => {
   // 未登录 → 登录页
   if (!auth.isLoggedIn) {
     return '/login'
+  }
+
+  // HRD-2：必须改密期间只允许强制改密页（后端同时 403 守门，前端不做唯一判据）
+  if (to.path === '/change-password-required') {
+    return auth.isAdmin && !auth.mustChangePassword ? '/' : true
+  }
+  if (auth.isAdmin && auth.mustChangePassword) {
+    return '/change-password-required'
   }
 
   // 已登录：确保动态路由就绪（首次进入 / 登录类型变化时构建）

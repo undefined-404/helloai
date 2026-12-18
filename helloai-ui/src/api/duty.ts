@@ -17,16 +17,16 @@ export const dutyApi = {
     page?: number
     size?: number
   }) {
-    return request.get<any, PageResult<DutyLeaseResponse>>(paths.admin.dutyLeases, { params })
+    return request.get<unknown, PageResult<DutyLeaseResponse>>(paths.admin.dutyLeases, { params })
   },
 
   /** Agent 维度分页：每个 Agent 只返回最新一条打卡记录 + 记录总数。 */
   listByAgent(params?: { page?: number; size?: number }) {
-    return request.get<any, PageResult<DutyAgentLatestResponse>>(paths.admin.dutyLeasesByAgent, { params })
+    return request.get<unknown, PageResult<DutyAgentLatestResponse>>(paths.admin.dutyLeasesByAgent, { params })
   },
 
   /** 今日打卡概览（Dashboard 顶部卡片数据源，Agent 维度去重）。 */
   overview() {
-    return request.get<any, DutyOverviewResponse>(paths.admin.dutyLeasesOverview)
+    return request.get<unknown, DutyOverviewResponse>(paths.admin.dutyLeasesOverview)
   }
 }

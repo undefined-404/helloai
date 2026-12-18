@@ -75,7 +75,8 @@ public interface LlmProviderCatalogService {
      * 一并在此下发。</p>
      *
      * @param seeded      是否有迁移种子（V46 等内置 9 家 true；新版发现驱动型如小米 false）
-     * @param discoverable 是否支持「发现模型」（仅 OPENAI_COMPATIBLE 为 true）
+     * @param discoverable 预设是否声明可自动发现模型；前端对所有受支持协议均允许尝试，失败可手工录入
+     * @param modelDocsUrl  对应厂商的模型列表/API 文档链接；加载失败时供管理员手工填写模型
      */
     record ProviderPreset(String providerCode,
                           String providerName,
@@ -87,6 +88,7 @@ public interface LlmProviderCatalogService {
                           String defaultModel,
                           String catalogId,
                           String apiKeyUrl,
+                          String modelDocsUrl,
                           boolean seeded,
                           boolean discoverable) {
     }

@@ -151,9 +151,9 @@ import { Coin } from '@element-plus/icons-vue'
 import { rewardApi } from '@/api/reward'
 import AgentSelect from '@/components/AgentSelect.vue'
 import { fmtTime } from '@/utils/tableConfig'
-import type { LongId } from '@/types'
+import type { LongId, RewardLog } from '@/types'
 
-const list = ref<any[]>([])
+const list = ref<RewardLog[]>([])
 const total = ref(0)
 const pageSize = ref(20)
 const currentPage = ref(1)
@@ -167,7 +167,7 @@ const adjustRules = { agentId: [{ required: true }], scoreDelta: [{ required: tr
 async function load(page = 1) {
   loading.value = true
   try {
-    const res: any = await rewardApi.logs({ page, pageSize: pageSize.value })
+    const res = await rewardApi.logs({ page, pageSize: pageSize.value })
     list.value = res.records || []
     total.value = res.total || 0
     currentPage.value = page

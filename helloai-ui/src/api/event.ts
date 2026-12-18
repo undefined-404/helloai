@@ -15,7 +15,7 @@ export interface EventCatalogItem {
 export const eventApi = {
   /** 全量用户可见事件码目录（code → label/desc）。 */
   catalog(): Promise<EventCatalogItem[]> {
-    return request.get<any, EventCatalogItem[]>('/events/catalog')
+    return request.get<unknown, EventCatalogItem[]>('/events/catalog')
   }
 }
 /** 工具名目录项：toolName → 中文短名，供时间线/时序图渲染。 */
@@ -28,6 +28,6 @@ export interface ToolCatalogItem {
 /** 工具名目录 API（服务端单一事实源：ToolDisplayName 枚举）。 */
 export const toolApi = {
   catalog(): Promise<ToolCatalogItem[]> {
-    return request.get<any, ToolCatalogItem[]>('/tools/catalog')
+    return request.get<unknown, ToolCatalogItem[]>('/tools/catalog')
   }
 }

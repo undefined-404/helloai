@@ -57,7 +57,7 @@ public class NotificationEventHub {
         emitter.onError(e -> remove.run());
         if (!send(emitter, "connected", "ok")) {
             emitters.remove(registration);
-            emitter.complete();
+            completeQuietly(emitter);
         }
         return emitter;
     }
@@ -77,7 +77,6 @@ public class NotificationEventHub {
             }
             if (!send(registration.emitter(), "notification", data)) {
                 emitters.remove(registration);
-                registration.emitter().complete();
             }
         }
     }
@@ -91,7 +90,6 @@ public class NotificationEventHub {
         for (Emitter registration : emitters) {
             if (!send(registration.emitter(), "ping", "1")) {
                 emitters.remove(registration);
-                registration.emitter().complete();
             }
         }
     }
@@ -103,6 +101,20 @@ public class NotificationEventHub {
         } catch (IOException | IllegalStateException e) {
             log.debug("消息推送连接已失效: event={}, err={}", event, e.getMessage());
             return false;
+        }
+    }
+
+    /**
+     * 仅用于请求线程内的建连收尾。心跳 / 事件推送线程发现连接已失效时<b>只从注册表摘除</b>，
+     * 不再调用 {@code complete()}：客户端断开后容器线程已完成 error dispatch（AsyncListener.onError
+     * 已返回），此时非容器线程再 complete 会触发 Tomcat
+     * 「A non-container thread attempted to use AsyncContext」异常。连接收尾交给容器自身。
+     */
+    private static void completeQuietly(SseEmitter emitter) {
+        try {
+            emitter.complete();
+        } catch (IllegalStateException e) {
+            log.debug("消息推送连接收尾跳过: {}", e.getMessage());
         }
     }
 }

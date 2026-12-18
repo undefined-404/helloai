@@ -29,14 +29,15 @@ import java.util.Set;
  *
  * <p>拉取 `GET {baseUrl}/v1/models` 归一候选模型。HTTP client 对齐
  * {@link LlmProviderKeyVerifyServiceImpl}：5s 连接超时 + 20s 请求超时 + body 上限 2MB。
- * 协议白名单：仅 {@code OPENAI_COMPATIBLE}（ANTHROPIC 无 `/v1/models` 等价物）。
- * 前置任一不满足 / 拉取失败 / body 超限 → 业务错误（文案引导）。</p>
+ * 协议白名单：{@code OPENAI_COMPATIBLE}（Bearer）与 {@code ANTHROPIC_COMPATIBLE}
+ * （x-api-key + anthropic-version）。供应商不支持或拉取失败时由管理员按厂商 API 文档手动配置。</p>
  */
 @Slf4j
 @Service
 public class LlmProviderModelDiscoveryServiceImpl implements LlmProviderModelDiscoveryService {
 
     private static final String PROTOCOL_OPENAI = "OPENAI_COMPATIBLE";
+    private static final String PROTOCOL_ANTHROPIC = "ANTHROPIC_COMPATIBLE";
     private static final long BODY_LIMIT_BYTES = 2 * 1024 * 1024L;
 
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);
@@ -76,8 +77,9 @@ public class LlmProviderModelDiscoveryServiceImpl implements LlmProviderModelDis
         if (provider == null) {
             throw new BizException("Provider 不存在");
         }
-        if (!PROTOCOL_OPENAI.equals(normalizeProtocolType(provider.protocolType()))) {
-            throw new BizException("该协议暂不支持模型发现（仅支持 OPENAI_COMPATIBLE）");
+        String protocol = normalizeProtocolType(provider.protocolType());
+        if (!PROTOCOL_OPENAI.equals(protocol) && !PROTOCOL_ANTHROPIC.equals(protocol)) {
+            throw new BizException("该协议不支持模型发现（仅支持 OPENAI_COMPATIBLE / ANTHROPIC_COMPATIBLE）");
         }
         String code = provider.providerCode();
         String baseUrl = platformProviderConfigService.getBaseUrl(code);
@@ -89,7 +91,9 @@ public class LlmProviderModelDiscoveryServiceImpl implements LlmProviderModelDis
         }
         String apiKey = platformProviderConfigService.getApiKey(code);
         try {
-            HttpRequest request = buildModelsRequest(baseUrl, apiKey);
+            HttpRequest request = PROTOCOL_ANTHROPIC.equals(protocol)
+                    ? buildAnthropicModelsRequest(baseUrl, apiKey)
+                    : buildModelsRequest(baseUrl, apiKey);
             HttpResponse<byte[]> response = httpClient.send(request,
                     HttpResponse.BodyHandlers.ofByteArray());
             if (response.statusCode() / 100 != 2) {
@@ -116,6 +120,19 @@ public class LlmProviderModelDiscoveryServiceImpl implements LlmProviderModelDis
                 .uri(URI.create(endpoint))
                 .timeout(REQUEST_TIMEOUT)
                 .header("Authorization", "Bearer " + apiKey)
+                .header("Accept", "application/json")
+                .GET()
+                .build();
+    }
+
+    /** 构造 Anthropic 兼容 `GET {baseUrl}/v1/models`：x-api-key + anthropic-version 头。 */
+    public HttpRequest buildAnthropicModelsRequest(String baseUrl, String apiKey) {
+        String endpoint = buildEndpoint(baseUrl);
+        return HttpRequest.newBuilder()
+                .uri(URI.create(endpoint))
+                .timeout(REQUEST_TIMEOUT)
+                .header("x-api-key", apiKey)
+                .header("anthropic-version", "2023-06-01")
                 .header("Accept", "application/json")
                 .GET()
                 .build();

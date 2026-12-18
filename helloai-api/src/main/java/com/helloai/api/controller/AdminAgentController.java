@@ -95,7 +95,7 @@ public class AdminAgentController {
             vo.setAccessType(a.getAccessType());
             // modelType 供编辑弹窗技能区按模型能力渲染
             vo.setModelType(a.getModelType());
-            vo.setApiKey(agentApiKeyCipher.decrypt(a.getApiKey()));
+            vo.setApiKeyFingerprint(fingerprintOf(a));
             vo.setDescription(a.getRemark());
             vo.setStatus(a.getStatus());
             vo.setTotalScore(a.getScore());
@@ -136,7 +136,7 @@ public class AdminAgentController {
         vo.setDescription(agent.getRemark());
         vo.setStatus(agent.getStatus());
         vo.setTotalScore(agent.getScore());
-        vo.setApiKey(agentApiKeyCipher.decrypt(agent.getApiKey()));
+        vo.setApiKeyFingerprint(fingerprintOf(agent));
         vo.setModelType(agent.getModelType());
         // 详情回显能力声明列表（编辑弹窗整体替换用）
         vo.setSkills(agent.getSkills());
@@ -162,6 +162,18 @@ public class AdminAgentController {
                 .getRecords().stream().filter(r -> r.getDelta() < 0).count());
 
         return R.ok(vo);
+    }
+
+    /**
+     * 读接口只返回不可逆 Key 指纹（取认证点查哈希前 24 位，避免为展示解密凭据）。
+     */
+    private static String fingerprintOf(Agent agent) {
+        String hash = agent.getApiKeyHash();
+        if (hash != null && hash.length() >= com.helloai.core.system.crypto.CredentialFingerprint.HEX_LENGTH) {
+            return hash.substring(0, com.helloai.core.system.crypto.CredentialFingerprint.HEX_LENGTH)
+                    .toLowerCase(java.util.Locale.ROOT);
+        }
+        return null;
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -358,6 +370,7 @@ public class AdminAgentController {
     // ══════════════════════════════════════════════════════════════
 
     @GetMapping("/getOnboardingContentByAgentId/{id}")
+    @SaCheckPermission("agent:key")
     public R<AgentOnboardingResponse> getOnboardingContent(@PathVariable("id") Long id,
                                                         HttpServletRequest request) {
         Agent agent = agentService.getById(id);
@@ -401,6 +414,7 @@ public class AdminAgentController {
      * 只下载单个 SKILL.md 会导致 scripts/ 脚本缺失（找不到 clock.ps1 / config.json），故走整体打包。
      */
     @GetMapping("/getMySkillZipByAgentId/{id}")
+    @SaCheckPermission("agent:key")
     public void getSkillZip(@PathVariable("id") Long id,
                             HttpServletRequest request,
                             HttpServletResponse response) throws IOException {

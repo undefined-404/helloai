@@ -35,12 +35,29 @@ public interface LoopHook {
     }
 
     /**
+     * HRD-7：带本轮路由模型窗口与输出预留的压力检查。默认转发旧签名，
+     * 使第三方挂点零改动；内置 {@link CompactionHook} 覆盖此重载。
+     */
+    default CompactionOutcome beforeRequest(List<Message> messages, ChatModel chatModel,
+                                            ChatOptions options, int summarizationBudget,
+                                            int modelContextWindowTokens, int modelMaxOutputTokens) {
+        return beforeRequest(messages, chatModel, options, summarizationBudget);
+    }
+
+    /**
      * 提供方调用抛错后的溢出恢复（DSH {@code agent/request-error} 等价物）。
      * 返回 {@code null} 或 {@code changed()==false} 时调用方判定「不可压缩」而原样抛错。
      */
     default CompactionOutcome onRequestError(List<Message> messages, ChatModel chatModel,
                                              ChatOptions options, int summarizationBudget) {
         return null;
+    }
+
+    /** HRD-7：带本轮路由模型窗口与输出预留的溢出恢复；默认转发旧签名。 */
+    default CompactionOutcome onRequestError(List<Message> messages, ChatModel chatModel,
+                                             ChatOptions options, int summarizationBudget,
+                                             int modelContextWindowTokens, int modelMaxOutputTokens) {
+        return onRequestError(messages, chatModel, options, summarizationBudget);
     }
 
     /**

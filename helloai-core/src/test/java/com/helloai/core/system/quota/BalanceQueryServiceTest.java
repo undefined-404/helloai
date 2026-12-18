@@ -79,6 +79,7 @@ class BalanceQueryServiceTest {
         private final BalanceSnapshot result;
         private final boolean throwOnFetch;
         int fetchCount;
+        final java.util.List<String> seenBillingTypes = new java.util.ArrayList<>();
 
         FakeProvider(String key, boolean supported, BalanceSnapshot result, boolean throwOnFetch) {
             this.key = key;
@@ -91,6 +92,7 @@ class BalanceQueryServiceTest {
         @Override public boolean supports(BalanceQueryContext ctx) { return supported; }
         @Override public BalanceSnapshot fetch(BalanceQueryContext ctx) {
             fetchCount++;
+            seenBillingTypes.add(ctx.billingType());
             if (throwOnFetch) {
                 throw new RuntimeException("boom");
             }
@@ -354,5 +356,67 @@ class BalanceQueryServiceTest {
 
         when(snapshotMapper.delete(any())).thenThrow(new RuntimeException("db down"));
         assertThat(service.purgeExpiredSnapshots()).isZero();
+    }
+
+    @Test
+    @DisplayName("overview：历史 TOKEN_PLAN 供应商仍按 API_KEY 钱包查询，缓存键与快照为 API_KEY")
+    void overviewHistoricalPlanStillUsesApiKeyWallet() {
+        FakeProvider minimax = new FakeProvider("minimax", true, live("minimax", "1"), false);
+        when(providerRegistry.all()).thenReturn(List.of(minimax));
+        when(bucket.get()).thenReturn(null);
+        LlmProvider p = provider("minimax", 1);
+        p.setBillingType("TOKEN_PLAN");
+        when(llmProviderService.list()).thenReturn(List.of(p));
+
+        service.overview();
+
+        assertThat(minimax.seenBillingTypes).containsExactly("API_KEY");
+        verify(redissonClient, org.mockito.Mockito.atLeastOnce())
+                .getBucket("helloai:quota:balance:v2:minimax:API_KEY");
+        org.mockito.ArgumentCaptor<LlmBalanceSnapshot> captor =
+                org.mockito.ArgumentCaptor.forClass(LlmBalanceSnapshot.class);
+        verify(snapshotMapper).insert(captor.capture());
+        assertThat(captor.getValue().getBillingType()).isEqualTo("API_KEY");
+    }
+
+    @Test
+    @DisplayName("overview：缺省 billingType → API_KEY，不读无计费类型的旧缓存")
+    void overviewDefaultsToApiKeyBillingType() {
+        FakeProvider minimax = new FakeProvider("minimax", true, live("minimax", "1"), false);
+        when(providerRegistry.all()).thenReturn(List.of(minimax));
+        when(bucket.get()).thenReturn(null);
+        when(llmProviderService.list()).thenReturn(List.of(provider("minimax", 1)));
+
+        service.overview();
+
+        assertThat(minimax.seenBillingTypes).containsExactly("API_KEY");
+        verify(redissonClient, org.mockito.Mockito.atLeastOnce())
+                .getBucket("helloai:quota:balance:v2:minimax:API_KEY");
+    }
+
+    @Test
+    @DisplayName("cachedOverview：最近快照固定只读 API_KEY，历史 TOKEN_PLAN 配置不回读套餐行")
+    void cachedOverviewFiltersByBillingType() {
+        FakeProvider minimax = new FakeProvider("minimax", true, live("minimax", "1"), false);
+        when(providerRegistry.all()).thenReturn(List.of(minimax));
+        LlmProvider p = provider("minimax", 1);
+        p.setBillingType("TOKEN_PLAN");
+        when(llmProviderService.list()).thenReturn(List.of(p));
+        when(snapshotMapper.selectOne(any())).thenReturn(null);
+        com.baomidou.mybatisplus.core.MybatisConfiguration configuration =
+                new com.baomidou.mybatisplus.core.MybatisConfiguration();
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(
+                new org.apache.ibatis.builder.MapperBuilderAssistant(configuration, ""),
+                LlmBalanceSnapshot.class);
+
+        service.cachedOverview();
+
+        org.mockito.ArgumentCaptor<com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<LlmBalanceSnapshot>> captor =
+                org.mockito.ArgumentCaptor.forClass(com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper.class);
+        verify(snapshotMapper).selectOne(captor.capture());
+        String sql = captor.getValue().getSqlSegment();
+        assertThat(sql).contains("billing_type");
+        assertThat(sql.toLowerCase()).contains("billing_type =");
+        assertThat(captor.getValue().getParamNameValuePairs().values()).contains("API_KEY");
     }
 }

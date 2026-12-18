@@ -185,69 +185,22 @@ class BalanceProviderParsingTest {
     }
 
     @Nested
-    @DisplayName("MiniMax（额度型，百分比不换算金额）")
+    @DisplayName("MiniMax（API_KEY 钱包口径，历史入参也归一为 API_KEY）")
     class MiniMax {
 
         @Test
-        @DisplayName("general 两项百分比 → 取更紧张一档；amount 恒为 null，rawUnit=百分比")
-        void takesTighterPercent() {
-            String json = "{\"base_resp\":{\"status_code\":0},\"model_remains\":[{"
-                    + "\"model_name\":\"general\","
-                    + "\"current_interval_status\":1,"
-                    + "\"current_interval_remaining_percent\":80,"
-                    + "\"current_weekly_status\":1,"
-                    + "\"current_weekly_remaining_percent\":55}]}";
-            BalanceSnapshot s = new StubMiniMax(resolvable("sk"), json).fetch(CTX);
+        @DisplayName("历史 billingType=TOKEN_PLAN → 归一为 API_KEY，走钱包金额而非套餐百分比")
+        void legacyTokenPlanStillUsesWallet() {
+            String json = "{\"available_amount\":\"12.50\",\"base_resp\":{\"status_code\":0}}";
+            StubMiniMax p = new StubMiniMax(resolvable("sk"), json);
+
+            BalanceSnapshot s = p.fetch(new BalanceQueryContext("minimax", 5000, "TOKEN_PLAN"));
 
             assertThat(s.available()).isTrue();
-            assertThat(s.amount()).isNull();
-            assertThat(s.quotaPercent()).isEqualByComparingTo("55");
-            assertThat(s.rawUnit()).isEqualTo("Token Plan 百分比");
-        }
-
-        @Test
-        @DisplayName("两档 status==3（不限量）→ 100%")
-        void unlimitedAsHundred() {
-            String json = "{\"model_remains\":[{\"model_name\":\"general\","
-                    + "\"current_interval_status\":3,\"current_weekly_status\":3}]}";
-            BalanceSnapshot s = new StubMiniMax(resolvable("sk"), json).fetch(CTX);
-
-            assertThat(s.available()).isTrue();
-            assertThat(s.quotaPercent()).isEqualByComparingTo("100");
-        }
-
-        @Test
-        @DisplayName("仅周期档不限量(status=3)、周档有百分比 → 取周档真实百分比")
-        void unlimitedIntervalUsesWeekly() {
-            String json = "{\"model_remains\":[{\"model_name\":\"general\","
-                    + "\"current_interval_status\":3,"
-                    + "\"current_weekly_status\":1,"
-                    + "\"current_weekly_remaining_percent\":40}]}";
-            BalanceSnapshot s = new StubMiniMax(resolvable("sk"), json).fetch(CTX);
-
-            assertThat(s.available()).isTrue();
-            assertThat(s.quotaPercent()).isEqualByComparingTo("40");
-        }
-
-        @Test
-        @DisplayName("两档均无百分比、也非不限量 → failed（不写 available=true 空值）")
-        void failsWhenNoPercent() {
-            String json = "{\"model_remains\":[{\"model_name\":\"general\","
-                    + "\"current_interval_status\":1,\"current_weekly_status\":1}]}";
-            BalanceSnapshot s = new StubMiniMax(resolvable("sk"), json).fetch(CTX);
-
-            assertThat(s.available()).isFalse();
-            assertThat(s.error()).contains("剩余百分比");
-        }
-
-        @Test
-        @DisplayName("缺 general 项 → failed")
-        void failsWhenNoGeneral() {
-            String json = "{\"model_remains\":[{\"model_name\":\"video\",\"current_interval_status\":1}]}";
-            BalanceSnapshot s = new StubMiniMax(resolvable("sk"), json).fetch(CTX);
-
-            assertThat(s.available()).isFalse();
-            assertThat(s.error()).contains("model_remains.general");
+            assertThat(s.amount()).isEqualByComparingTo("12.50");
+            assertThat(s.quotaPercent()).isNull();
+            assertThat(p.urls).containsExactly("https://api.minimaxi.com/account/query_balance");
+            assertThat(p.urls).noneMatch(u -> u.contains("token_plan"));
         }
 
         @Test
@@ -357,6 +310,45 @@ class BalanceProviderParsingTest {
 
         assertThat(s.available()).isFalse();
         assertThat(s.error()).contains("available_amount");
+    }
+
+    @Test
+    @DisplayName("API_KEY 但 Key 不是 sk-api- 前缀 → 仍走钱包接口，绝不调用 token_plan/remains")
+    void apiKeyWithoutPaygPrefixNeverQueriesTokenPlan() {
+        String json = "{\"available_amount\":\"8.80\",\"base_resp\":{\"status_code\":0}}";
+        StubMiniMax p = new StubMiniMax(resolvable("sk-ordinary-balance-key"), json);
+
+        BalanceSnapshot s = p.fetch(new BalanceQueryContext("minimax", 5000, "API_KEY"));
+
+        assertThat(s.available()).isTrue();
+        assertThat(s.amount()).isEqualByComparingTo("8.80");
+        assertThat(s.rawUnit()).isNull();
+        assertThat(p.urls).containsExactly("https://api.minimaxi.com/account/query_balance");
+        assertThat(p.urls).noneMatch(u -> u.contains("token_plan"));
+    }
+
+    @Test
+    @DisplayName("API_KEY 但 Key 是 sk-api- 前缀且配了 Admin Key → 走 Admin 钱包，不去 token_plan")
+    void apiKeyWithAdminKeyUsesAdminBalanceEvenWhenApiKeyIsPaygPrefix() {
+        String json = "{\"available_amount\":\"20.00\",\"currency\":\"CNY\"}";
+        StubMiniMax p = new StubMiniMax(resolvable("sk-api-abcdef"), json, adminStore("admin-key"));
+
+        BalanceSnapshot s = p.fetch(new BalanceQueryContext("minimax", 5000, "API_KEY"));
+
+        assertThat(s.amount()).isEqualByComparingTo("20.00");
+        assertThat(p.urls).containsExactly("https://api.minimax.cn/v1/admin/balance");
+    }
+
+    @Test
+    @DisplayName("认证上下文缺计费类型 → 按默认 API_KEY 走钱包，不回退到百分比")
+    void blankBillingTypeDefaultsToApiKeyWallet() {
+        String json = "{\"available_amount\":\"1.00\",\"base_resp\":{\"status_code\":0}}";
+        StubMiniMax p = new StubMiniMax(resolvable("sk-ordinary"), json);
+
+        BalanceSnapshot s = p.fetch(new BalanceQueryContext("minimax", 5000, " "));
+
+        assertThat(s.amount()).isEqualByComparingTo("1.00");
+        assertThat(p.urls).containsExactly("https://api.minimaxi.com/account/query_balance");
     }
     }
 

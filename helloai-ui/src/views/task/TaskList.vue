@@ -453,7 +453,7 @@ import { sameId } from '@/utils/id'
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
-const list = ref<any[]>([])
+const list = ref<Task[]>([])
 const loading = ref(false)
 
 // §12.2: GENERATING/REVIEWING 均视为报告处理中（生成/审查中）——按钮禁用 + 状态列覆盖展示
@@ -518,11 +518,9 @@ async function load() {
     // 不传 page：后端按旧契约返回全量数组，前端做切片分页（与 ReviewList 同构）
     // 这样维持对话新建跳转全量匹配 review query 的旧契约，同时给用户分页体验
     const all = await taskApi.list()
-    if (taskIdQuery.value) {
-      list.value = (all as any[]).filter((t: any) => sameId(t.id, taskIdQuery.value))
-    } else {
-      list.value = all as any[]
-    }
+    // 不传 page 时后端返回全量数组（旧契约）；兼容包装成 PageResult 的滚动升级形态
+    const rows = Array.isArray(all) ? all : all.list
+    list.value = taskIdQuery.value ? rows.filter((t) => sameId(t.id, taskIdQuery.value)) : rows
     // 防御边界：当前页越界（taskId 筛选后总数缩小）时回退到末页
     const totalPages = Math.max(1, Math.ceil(list.value.length / pageSize.value))
     if (currentPage.value > totalPages) currentPage.value = totalPages
@@ -536,7 +534,7 @@ async function load() {
 }
 
 // 标题点击 → 跳转子任务列表
-function goSubTasks(row: any) { router.push('/sub-tasks?taskId=' + String(row.id)) }
+function goSubTasks(row: Task) { router.push('/sub-tasks?taskId=' + String(row.id)) }
 
 /**
  * 上钻：本任务是某个子任务二次拆分出来的 ⇒ 回到那个来源子任务的详情。
@@ -544,14 +542,14 @@ function goSubTasks(row: any) { router.push('/sub-tasks?taskId=' + String(row.id
  * <p>指针只看 `parentSubTaskId`（V148）：草案期派生写在 `parent_task_id` + `parent_draft_code`，
  * 父任务确认、子任务物化时回填 `parent_sub_task_id` 并清空那两列，故两者互斥不重叠。</p>
  */
-function goParentSubTask(row: any) {
+function goParentSubTask(row: Task) {
   const id = row.parentSubTaskId
   if (id == null || String(id) === '') return
   router.push('/sub-tasks/' + String(id))
 }
 
 // 事件流工作台：按任务维度回放 / 审计（深链自动带入 taskId 并查询）
-function goEvents(row: any) { router.push('/event-stream?taskId=' + String(row.id)) }
+function goEvents(row: Task) { router.push('/event-stream?taskId=' + String(row.id)) }
 
 // 描述点击 → 「任务详情」弹窗（任务描述 + 需求包；上下文字段缺失/为空时需求包整块隐藏）
 const descVisible = ref(false)
@@ -620,7 +618,7 @@ const descPackageGroups = computed((): { zh: string; key?: string; items: string
   ].filter(group => group.items.length > 0)
 })
 
-function openDesc(row: any) {
+function openDesc(row: Task) {
   descTitle.value = row.title ? `${row.title} · 任务详情` : '任务详情'
   descTaskId.value = row.id ?? null
   descDeliveryState.value = typeof row.deliveryState === 'string' ? row.deliveryState : null
@@ -766,7 +764,7 @@ function openReport(row: Task) { reportTask.value = row; reportVisible.value = t
 function onReportStatusChange(status: string) {
   if (!reportTask.value) return
   const target = list.value.find(t => sameId(t.id, reportTask.value!.id))
-  if (target) (target as any).finalReportStatus = status
+  if (target) target.finalReportStatus = status as Task['finalReportStatus']
   // patch 后可能新增/消除在途行（如弹窗在 REVIEWING 期间关闭），重新校准兜底轮询
   ensureReportPolling()
 }
@@ -785,7 +783,7 @@ let reportPollFailStreak = 0
 let reportPollEnabled = false
 
 function inFlightReportRows() {
-  return list.value.filter((t: any) => reportInFlight(t.finalReportStatus))
+  return list.value.filter((t) => reportInFlight(t.finalReportStatus))
 }
 function stopReportPolling() {
   reportPollEnabled = false
@@ -803,7 +801,7 @@ async function pollInFlightReports() {
   const rows = inFlightReportRows()
   if (!rows.length) { stopReportPolling(); return }
   let anyRowOk = false
-  await Promise.all(rows.map(async (row: any) => {
+  await Promise.all(rows.map(async (row) => {
     try {
       const r = await taskApi.getFinalReport(String(row.id))
       anyRowOk = true

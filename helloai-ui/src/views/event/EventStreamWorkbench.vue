@@ -1200,7 +1200,7 @@ function descOf(ev: AgentEventItem): string {
 }
 
 // payload 原文美化：审计场景保留原始结构，异常 payload 兜底直显
-function jsonOf(payload: Record<string, any>): string {
+function jsonOf(payload: Record<string, unknown>): string {
   try {
     return JSON.stringify(payload, null, 2)
   } catch {

@@ -117,6 +117,7 @@ public class AuthController {
     private LoginResponse buildAdminResponse(AuthService.AdminSession session) {
         List<String> permissions = sysPermissionQueryService.listPermissionCode(session.id());
         List<String> roles = sysPermissionQueryService.listRoleCode(session.id());
-        return new LoginResponse(session.token(), "admin", session.displayName(), permissions, roles);
+        return new LoginResponse(session.token(), "admin", session.displayName(), permissions, roles,
+                session.mustChangePassword());
     }
 }

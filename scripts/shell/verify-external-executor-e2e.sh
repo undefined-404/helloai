@@ -392,4 +392,4 @@ stop_mcp_sse
 
 log ""
 log "ALL PASSED: register(CLI_CLIENT) / checkIn / decompose(async) / confirm / claim / inbox / start / submit(REVIEW) / checkOut"
-log "residual test data: taskId=$TASK_ID subTaskId=$SUB_TASK_ID executorAgentId=$EXT_EXECUTOR_ID (cleanup-test-data.sql 可清理)"
+log "residual test data: taskId=$TASK_ID subTaskId=$SUB_TASK_ID executorAgentId=$EXT_EXECUTOR_ID (scripts/danger/cleanup-test-data.sql 可清理)"

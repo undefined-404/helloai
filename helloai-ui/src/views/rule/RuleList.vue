@@ -270,14 +270,14 @@ function typeTag(t?: string | null): 'danger' | 'warning' | 'info' {
   return (t && RULE_TYPE_TAG[t]) || 'info'
 }
 
-const list = ref<any[]>([])
+const list = ref<Rule[]>([])
 const loading = ref(false)
 const editDialog = ref(false)
 const viewDialog = ref(false)
 const viewRow = ref<Rule | null>(null)
 const saving = ref(false)
 const formRef = ref()
-const editing = reactive<Partial<any>>({})
+const editing = reactive<Partial<Rule>>({})
 const editForm = reactive({ name: '', ruleType: 'global', priority: 0, content: '' })
 const rules = { name: [{ required: true }], ruleType: [{ required: true }], content: [{ required: true }] }
 
@@ -288,7 +288,7 @@ function openCreate() {
   Object.assign(editForm, { name: '', ruleType: 'global', priority: 0, content: '' })
   editDialog.value = true
 }
-function openEdit(row: any) {
+function openEdit(row: Rule) {
   Object.assign(editing, row)
   Object.assign(editForm, { name: row.name, ruleType: row.ruleType, priority: row.priority, content: row.content })
   editDialog.value = true
@@ -308,7 +308,7 @@ async function handleSave() {
     editDialog.value = false; load()
   } finally { saving.value = false }
 }
-async function handleDelete(row: any) {
+async function handleDelete(row: Rule) {
   await ElMessageBox.confirm(`确定删除「${row.name}」？`, '确认删除', { type: 'warning' })
   await ruleApi.remove(row.id)
   ElMessage.success('已删除'); load()

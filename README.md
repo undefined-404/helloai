@@ -92,7 +92,7 @@ curl -fsSL https://gitee.com/undefined_404/helloai/raw/master/deploy/install.sh 
 
 > 🔁 **已装旧版本**：先 `cd` 到原安装目录，再执行同一条命令（如 `cd /opt/helloai && … | HELLOAI_REF=v0.2.2 bash`）。安装器会就地覆盖脚本与 compose、只同步 `.env` 的两行镜像标签，数据卷与密钥保留。
 
-打开 <http://localhost:8080>（服务器上是 `http://<公网IP>:8080`），默认管理员 **admin / admin123**。
+打开 <http://localhost:8080>（服务器上是 `http://<公网IP>:8080`），默认管理员 **admin / helloai123**（仅空库首次启动创建）。**部署到可被他人访问的环境前必须立即修改默认口令**；目前尚未实现首次登录强制改密（HRD-2 部分完成，见计划剩余动作）。
 
 > 📌 `v0.2.2`（2026-12-03）是目前最近发布版，**预构建镜像只随 release 发布**。本次把 `master` 上积累的能力打包：Git 交付闭环（**默认关闭**，开启需 `--with-sandbox`、`/workspace` 卷与仓库凭证）、Planner 草案暂存与方案选择、双域审核（他审 / 自审）、多模态附件、任务级沙箱与 `/workspace` 按任务隔离、站内消息等。`master` 仍会继续领先于该 tag。
 
@@ -143,7 +143,7 @@ cd helloai-ui && npm install && npm run dev
 
 访问 `http://localhost:6565/swagger-ui.html` 查看 API 文档。
 
-> ⚠️ **后端默认激活 `dev` profile（云服务器联调）**：本地纯 Docker 开发请在启动参数加 `--spring.profiles.active=local`，否则会连云上数据源。
+> ⚠️ **后端默认激活 `local` profile（本地 Docker 开发）**：云服务器联调请在启动参数显式传 `--spring.profiles.active=dev`；不传时不会自动连云上数据源。
 >
 > 只是想让服务跑起来（不改代码）的话，**用方式 A 就够了**——它连源码都不需要。想把本地构建产物部署到服务器，用 [`deploy/app/docker-compose.yml`](deploy/app/docker-compose.yml)。
 
@@ -356,7 +356,7 @@ bash scripts/ci/ci-gate.sh                    # 全量：构建 + 真实单测 +
 bash scripts/ci/ci-gate.sh --quick --skip-ui  # 快速自检
 ```
 
-> 高频坑：`JAVA_HOME` 指向 `ms-17.0.19` 会触发 JVM 崩溃（换 17.0.20.1+）；根 POM 默认 `skipTests=true`，手工跑测试须 `-DskipTests=false`。细节见 [`scripts/README.md`](scripts/README.md) §六。
+> 高频坑：`JAVA_HOME` 指向 `ms-17.0.19` 会触发 JVM 崩溃（换 17.0.20.1+）；根 POM 默认执行测试（`skipTests=false`），打包镜像时由 Dockerfile 显式 `-DskipTests`。细节见 [`scripts/README.md`](scripts/README.md) §六。
 
 ---
 

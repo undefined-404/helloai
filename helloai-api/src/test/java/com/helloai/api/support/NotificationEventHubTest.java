@@ -64,7 +64,7 @@ class NotificationEventHubTest {
     }
 
     @Test
-    @DisplayName("推送失败（连接已断）→ 移除该连接并 complete")
+    @DisplayName("推送失败（连接已断）→ 只移除该连接，不再由推送线程 complete")
     void deadEmitterRemovedAndCompleted() throws Exception {
         NotificationEventHub hub = new NotificationEventHub();
         SseEmitter dead = mock(SseEmitter.class);
@@ -73,7 +73,7 @@ class NotificationEventHubTest {
 
         hub.onNotificationCreated(new NotificationCreatedEvent(780L, null));
 
-        verify(dead, times(1)).complete();
+        verify(dead, never()).complete();
         assertThat(emitters(hub)).isEmpty();
     }
 
@@ -90,8 +90,24 @@ class NotificationEventHubTest {
         hub.heartbeat();
 
         verify(alive, times(1)).send(any(SseEmitter.SseEventBuilder.class));
-        verify(dead, times(1)).complete();
+        verify(dead, never()).complete();
         assertThat(emitters(hub)).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("连接已被容器判错（onError 已返回）→ send 抛 IllegalStateException，心跳只摘除不 complete")
+    void heartbeatAfterErrorDispatchDoesNotComplete() throws Exception {
+        NotificationEventHub hub = new NotificationEventHub();
+        SseEmitter errored = mock(SseEmitter.class);
+        doThrow(new IllegalStateException(
+                "A non-container (application) thread attempted to use the AsyncContext after an error had occurred"))
+                .when(errored).send(any(SseEmitter.SseEventBuilder.class));
+        addEmitter(hub, errored, 1L);
+
+        hub.heartbeat();
+
+        verify(errored, never()).complete();
+        assertThat(emitters(hub)).isEmpty();
     }
 
     @Test
