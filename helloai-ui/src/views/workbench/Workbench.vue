@@ -1045,20 +1045,19 @@
                 <span class="wb-task-time">{{ fmtTime(t.createTime) }}</span>
               </div>
             </div>
-            <!-- GT-14：持有租约 ⟺ status=IN_PROGRESS（admitAndAdvance 的 target 判定）⇒ 只在该态出现，
-                 否则对 DONE / 无 workspace 的存量任务点必被打回「任务未持有工作区租约」 -->
+            <!-- 与任务管理「停止」一致：仅对执行中（IN_PROGRESS）任务提供；置 CANCELLED 并由终态事件释放工作区租约 -->
             <button
               v-if="t.status === 'IN_PROGRESS'"
-              class="wb-task-release"
+              class="wb-task-stop"
               type="button"
-              title="人工释放工作区租约"
-              :disabled="releasingTaskId === String(t.id)"
-              @click.stop="confirmReleaseLease(t)"
+              title="停止任务（级联取消未完成子任务，数据保留）"
+              :disabled="stoppingTaskId === String(t.id)"
+              @click.stop="handleStopTask(t)"
             >
-              <el-icon v-if="releasingTaskId === String(t.id)">
+              <el-icon v-if="stoppingTaskId === String(t.id)">
                 <Loading />
               </el-icon>
-              <span v-else>释放</span>
+              <span v-else>停止</span>
             </button>
           </div>
         </section>
@@ -1638,7 +1637,7 @@ const workbench = ref<Workbench | null>(null)
 const detail = ref<ClarifyConversationDetail | null>(null)
 const activeId = ref<LongId | null>(null)
 const conversations = ref<RequirementConversation[]>([])
-// ── GT-14-F2：项目选择 / 人工释放工作区租约 ──
+// ── GT-14-F2：项目选择 ──
 const projectDialogOpen = ref(false)
 const projectLoading = ref(false)
 const projectBinding = ref(false)
@@ -1647,7 +1646,7 @@ const selectableLoaded = ref(false)
 const draftProject = ref<SelectableProject | null>(null)
 /** 弹层模式随会话态派生：无 activeId = 新会话草稿态 */
 const projectDialogMode = computed<'new' | 'existing'>(() => activeId.value == null ? 'new' : 'existing')
-const releasingTaskId = ref<string | null>(null)
+const stoppingTaskId = ref<string | null>(null)
 // ── PA-18 历史对话弹窗（检索 / 游标翻页 / 删除）──
 const historyOpen = ref(false)
 const historyQuery = ref('')
@@ -2011,37 +2010,24 @@ async function chooseProject(project: SelectableProject) {
   }
 }
 
-// ── GT-14-F2：人工释放工作区租约（确认弹窗 + 原因必填）──
-async function confirmReleaseLease(task: WorkbenchRecentTask) {
-  if (releasingTaskId.value) return
-  let reason = ''
+// ── V48 停止任务（软终止）：与任务管理「停止」一致 —— 任务置 CANCELLED + 级联取消未完成子任务，
+//    数据保留可回溯；工作区租约由终态事件异步释放并接续排队任务（不再走 GT-14-F2 人工释放）──
+async function handleStopTask(task: WorkbenchRecentTask) {
+  if (stoppingTaskId.value) return
   try {
-    const res = await ElMessageBox.prompt(
-      `确认释放任务「${task.title}」占用的工作区租约？释放后将按队列让位给下一个等待任务。`,
-      '人工释放工作区租约',
-      {
-        type: 'warning',
-        confirmButtonText: '确认释放',
-        cancelButtonText: '取消',
-        inputPlaceholder: '释放原因（必填）',
-        inputValidator: (value: string) => (value?.trim() ? true : '释放原因不能为空')
-      }
+    await ElMessageBox.confirm(
+      `停止后任务「${task.title}」及全部未完成子任务将置为已取消（数据保留，可回溯）。是否继续？`,
+      '停止任务',
+      { type: 'warning', confirmButtonText: '停止', cancelButtonText: '取消' }
     )
-    reason = (res.value || '').trim()
-  } catch {
-    return
-  }
-  if (!reason) {
-    ElMessage.warning('释放原因不能为空')
-    return
-  }
-  releasingTaskId.value = String(task.id)
+  } catch { return }
+  stoppingTaskId.value = String(task.id)
   try {
-    await taskApi.releaseWorkspaceLease(task.id, reason)
-    ElMessage.success('工作区租约已释放')
+    await taskApi.stopTask(task.id)
+    ElMessage.success(`已停止任务「${task.title}」`)
     await loadWorkbench()
   } catch { /* 拦截器已弹错 */ } finally {
-    releasingTaskId.value = null
+    stoppingTaskId.value = null
   }
 }
 
@@ -4308,7 +4294,7 @@ html.dark .wb-page {
   font-size: 10px;
   color: var(--wb-ink-faint);
 }
-.wb-task-release {
+.wb-task-stop {
   flex: 0 0 auto;
   height: 22px;
   padding: 0 8px;
@@ -4323,11 +4309,11 @@ html.dark .wb-page {
   justify-content: center;
   transition: background 0.15s, color 0.15s;
 }
-.wb-task-release:hover {
+.wb-task-stop:hover {
   background: var(--wb-chip);
   color: var(--wb-ink-strong);
 }
-.wb-task-release:disabled {
+.wb-task-stop:disabled {
   cursor: wait;
   opacity: 0.6;
 }

@@ -10,9 +10,9 @@
           <h2 class="page-heading">
             任务管理
             <span
-              v-if="list.length"
+              v-if="filteredList.length"
               class="query-stats"
-            >共 {{ list.length }} 条</span>
+            >共 {{ filteredList.length }} 条</span>
           </h2>
           <p class="page-subheading">
             任务生命周期：拆解、执行、核验与最终交付
@@ -20,6 +20,21 @@
         </div>
       </div>
       <div class="page-head-actions">
+        <!-- 状态筛选（与子任务列表同款页头下拉）：客户端过滤 + 分页，不新增接口参数 -->
+        <el-select
+          v-model="statusFilter"
+          placeholder="状态筛选"
+          clearable
+          class="filter-select"
+          @change="onStatusFilterChange"
+        >
+          <el-option
+            v-for="[k, v] in Object.entries(TASK_STATUS_MAP)"
+            :key="k"
+            :label="v.label"
+            :value="k"
+          />
+        </el-select>
         <el-button
           size="small"
           @click="load"
@@ -62,6 +77,15 @@
                  上钻与子任务列表的下钻是同一组动作、同一套外观，故尺寸同为 24、
                  位置同为「标题之后」——不在页面里另开一列，动作跟着对象走。 -->
             <div class="cell-title">
+              <!-- Git 任务徽标（仿 Gitee GVP 描边小标）：前置不占标题省略位——
+                   标题是 flex:1 可省略文本，徽标放后面会被 flex 推到列右缘而非紧跟标题；
+                   放前面则徽标定宽、标题自然截断，与 GVP「标在标题前」的展示一致。
+                   判定同详情弹窗 Git 交付页签：deliveryState 有值且 ≠ NOT_REQUIRED（缺失 fail-close）。 -->
+              <span
+                v-if="isGitTask(row)"
+                class="git-badge"
+                title="Git 交付任务（关联仓库，走分支交付）"
+              >GIT</span>
               <span
                 class="link-cell cell-title-text"
                 :title="row.title"
@@ -227,15 +251,15 @@
         </el-table-column>
       </el-table>
       <el-empty
-        v-if="!list.length && !loading"
-        description="暂无任务"
+        v-if="!filteredList.length && !loading"
+        :description="statusFilter ? '该状态下暂无任务' : '暂无任务'"
       />
       <el-pagination
-        v-if="list.length > 0"
+        v-if="filteredList.length > 0"
         class="list-pager"
         background
         layout="total, sizes, prev, pager, next, jumper"
-        :total="list.length"
+        :total="filteredList.length"
         :page-sizes="[10, 20, 50, 100]"
         :page-size="pageSize"
         :current-page="currentPage"
@@ -461,6 +485,13 @@ function reportInFlight(status?: string) {
   return status === 'GENERATING' || status === 'REVIEWING'
 }
 
+/** Git 交付任务判定（与详情弹窗 `descTaskIsGit` 同口径）：deliveryState 有值且 ≠ NOT_REQUIRED；
+ *  缺失按 fail-close 不显示徽标（文档/无仓库任务恒 NOT_REQUIRED）。 */
+function isGitTask(row: Task): boolean {
+  const state = row.deliveryState
+  return typeof state === 'string' && state !== 'NOT_REQUIRED'
+}
+
 /**
  * 「待确认草案」已等待时长。
  *
@@ -496,10 +527,20 @@ watch(
   () => { taskIdQuery.value = queryString(route.query, 'taskId') || ''; currentPage.value = 1; load() }
 )
 
+// 状态筛选（与子任务列表同款页头下拉）：与 taskId query 叠加，前端过滤，不新增接口参数
+const statusFilter = ref<TaskStatus | ''>('')
+const filteredList = computed(() => statusFilter.value
+  ? list.value.filter((t) => t.status === statusFilter.value)
+  : list.value)
+/** 切状态筛选：回到第一页（保留旧页码可能越界到空页） */
+function onStatusFilterChange() {
+  currentPage.value = 1
+}
+
 // 客户端分页切片：filter 后总数较小，前端切片减少接口往返
 const pagedList = computed(() => {
   const start = (currentPage.value - 1) * pageSize.value
-  return list.value.slice(start, start + pageSize.value)
+  return filteredList.value.slice(start, start + pageSize.value)
 })
 
 // 切页：仅切当前页码，重新从 list 切片
@@ -521,8 +562,8 @@ async function load() {
     // 不传 page 时后端返回全量数组（旧契约）；兼容包装成 PageResult 的滚动升级形态
     const rows = Array.isArray(all) ? all : all.list
     list.value = taskIdQuery.value ? rows.filter((t) => sameId(t.id, taskIdQuery.value)) : rows
-    // 防御边界：当前页越界（taskId 筛选后总数缩小）时回退到末页
-    const totalPages = Math.max(1, Math.ceil(list.value.length / pageSize.value))
+    // 防御边界：当前页越界（taskId / 状态筛选后总数缩小）时回退到末页
+    const totalPages = Math.max(1, Math.ceil(filteredList.value.length / pageSize.value))
     if (currentPage.value > totalPages) currentPage.value = totalPages
     // 列表刷新后若存在在途报告行（GENERATING/REVIEWING），启动列表级兜底轮询
     ensureReportPolling()
@@ -860,6 +901,31 @@ async function handlePlan(row: Task) {
 <style scoped>
 /* 列表页通用外观（页头/卡片/表格/分页/单元格）由 design-system.css 的
    List Page Template 统一提供，本页只保留任务详情弹窗的专属排版。 */
+/* Git 任务徽标：参考 Gitee GVP 的「浅金底 + 金描边 + 粗体大写」小标 */
+.git-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid #F1D592;
+  border-radius: 3px;
+  background: #FFF8E6;
+  color: #C89211;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  line-height: 1;
+  cursor: default;
+  user-select: none;
+}
+/* 暗色主题（项目默认）：金描边改半透明琥珀底，避免浅色块在深底上刺眼 */
+:global(html.dark .git-badge) {
+  border-color: #6B5620;
+  background: rgba(245, 158, 11, 0.16);
+  color: #F5C451;
+}
 /* 待确认草案的等待时长：次要信息，压在状态标签下方，不抢主状态色 */
 .waiting-hint {
   margin-top: 2px;
