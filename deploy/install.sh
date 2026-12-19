@@ -17,7 +17,7 @@
 #
 # ARGUMENTS / ENV
 #   bash -s -- --with-sandbox        everything after `--` goes to start.sh
-#   HELLOAI_REF=v0.2.2               pin a tag instead of the moving branch (default now pinned)
+#   HELLOAI_REF=v0.3.0               pin a tag instead of the moving branch (default now pinned)
 #   HELLOAI_SHA256=<hex>             expected SHA-256 of the downloaded archive (verified when set)
 #   HELLOAI_INSTALL_DIR=$HOME/hai    where to unpack (default ./helloai)
 #   HELLOAI_REPO=<url>               mirror / fork
@@ -32,7 +32,7 @@ REPO="${HELLOAI_REPO:-https://gitee.com/undefined_404/helloai}"
 # HRD-2: default to a pinned release tag (was the moving master branch).
 # Older tags (v1.0.0) predate deploy/quickstart; release tags that DO ship the
 # bundle are v0.2.0 and later. Override with HELLOAI_REF=<tag> when needed.
-REF="${HELLOAI_REF:-v0.2.2}"
+REF="${HELLOAI_REF:-v0.3.0}"
 EXPECTED_SHA256="${HELLOAI_SHA256:-}"
 
 # Where to lay the files down.
@@ -121,7 +121,7 @@ tar xzf "$TMP/src.tar.gz" -C "$TMP"
 START_FILE="$(find "$TMP" -maxdepth 4 -type f -name start.sh | sed -n '1p')"
 QS="$(dirname "${START_FILE:-/nonexistent}")"
 [ -n "$START_FILE" ] && [ -f "$QS/docker-compose.yml" ] || die "this ref ($REF) does not ship the quickstart bundle.
-    Pin a tag/release that contains it: HELLOAI_REF=v0.2.2"
+    Pin a tag/release that contains it: HELLOAI_REF=v0.3.0"
 
 # --- 4. Lay down the files ----------------------------------------------------
 mkdir -p "$TARGET"

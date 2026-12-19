@@ -11,22 +11,22 @@
 `app` / `web` 两个预构建镜像放在公开 ACR 上，**匿名可拉、不需要登录**：
 
 ```
-crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai/app:0.2.2
-crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai/web:0.2.2
+crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai/app:0.3.0
+crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai/web:0.3.0
 ```
 
 仓库地址已写进 `.env.example`，所以只需：
 
 ```bash
-tar xzf helloai-quickstart-0.2.2.tar.gz
-cd helloai-quickstart-0.2.2
+tar xzf helloai-quickstart-0.3.0.tar.gz
+cd helloai-quickstart-0.3.0
 ./start.sh
 ```
 
 > 中间件（postgres / redis / rabbitmq / minio）仍来自 Docker Hub。国内建议先配好
 > Docker 镜像加速（`/etc/docker/daemon.json` 的 `registry-mirrors`），否则这一步会慢。
 >
-> 升级到新版本：**重跑一次上面这条命令，把 `HELLOAI_REF` 换成新 tag 即可**。
+> 升级到新版本：**重跑一次安装命令即可**（默认固定到最新 release；如需指定版本再传 `HELLOAI_REF`）。
 > 0.2.1 起安装器会自动更新 `.env` 里的两个镜像标签、停掉旧栈（保留数据卷）、
 > 拉新镜像，不需要手工改任何文件。详见 [§7 升级](#7-升级)。
 
@@ -37,26 +37,26 @@ cd helloai-quickstart-0.2.2
 
 | 文件 | 大小 | 要不要 |
 |---|---|---|
-| `helloai-quickstart-0.2.2.tar.gz` | ~37 KB | **必须**（脚本 + compose + 本说明） |
-| `helloai-offline-core-0.2.2.tar.gz` | 560 MB | **必须**（app + web + 4 个中间件镜像） |
-| `helloai-offline-sandbox-0.2.2.tar.gz` | 932 MB（镜像解压后约 1.3 GB） | 可选，仅 `--with-sandbox` 需要（含 python/node/maven、execd/egress 与本地构建的执行镜像；`--skip-sandbox` 发版时**不产这个包**） |
-| `IMAGES-0.2.2.txt` | ~2.8 KB | 建议（镜像 ID / digest 清单） |
-| `SHA256SUMS-0.2.2.txt` | ~384 B | 建议（校验下载完整性） |
+| `helloai-quickstart-0.3.0.tar.gz` | ~37 KB | **必须**（脚本 + compose + 本说明） |
+| `helloai-offline-core-0.3.0.tar.gz` | 560 MB | **必须**（app + web + 4 个中间件镜像） |
+| `helloai-offline-sandbox-0.3.0.tar.gz` | 932 MB（镜像解压后约 1.3 GB） | 可选，仅 `--with-sandbox` 需要（含 python/node/maven、execd/egress 与本地构建的执行镜像；`--skip-sandbox` 发版时**不产这个包**） |
+| `IMAGES-0.3.0.txt` | ~2.8 KB | 建议（镜像 ID / digest 清单） |
+| `SHA256SUMS-0.3.0.txt` | ~384 B | 建议（校验下载完整性） |
 
 > **Gitee 附件单文件上限 100 MB**，所以 core 包在发行版里是切成 **95 MB 的
 > `...-part-001`** 等多片上传的。把这些片和 `rejoin.sh` 下载到**同一目录**后先拼。
 
 ```bash
 # 0) 若是切片下载：先拼回完整包
-./rejoin.sh 0.2.2
+./rejoin.sh 0.3.0
 
 # 1) 校验（建议）
-sha256sum -c SHA256SUMS-0.2.2.txt
+sha256sum -c SHA256SUMS-0.3.0.txt
 
 # 2) 解压并启动
-tar xzf helloai-quickstart-0.2.2.tar.gz
-cd helloai-quickstart-0.2.2
-cp ../helloai-offline-core-0.2.2.tar.gz .    # 必须放脚本同目录
+tar xzf helloai-quickstart-0.3.0.tar.gz
+cd helloai-quickstart-0.3.0
+cp ../helloai-offline-core-0.3.0.tar.gz .    # 必须放脚本同目录
 ./start.sh --offline
 ```
 
@@ -72,8 +72,8 @@ cp ../helloai-offline-core-0.2.2.tar.gz .    # 必须放脚本同目录
 > 直到 `up` 阶段才失败，看起来像"跑通了其实必挂"。
 
 > 🔒 **默认管理员密码是固定的**（`admin / admin123`），设计意图是"下来就能进"。
-> 这只适合**本机试用**。若部署到别人能访问的机器：**登录后第一件事就是改密码**，
-> 并且不要把 8080 直接暴露到公网。
+> **0.3.0 起首次登录会强制要求修改默认口令**（改密前只能改密 / 登出 / 访问自身信息）；
+> 部署到别人能访问的机器时，改密后不要把 8080 直接暴露到公网。
 
 > 包内 `RELEASE` 文件记录版本、镜像 tag 与构建时间。与本仓库根目录
 > `docker-compose.server.yml` 的区别：那份从源码构建（服务器上有代码树），
@@ -272,17 +272,17 @@ docker compose -f docker-compose.yml logs rabbitmq | tail
 用户侧只需要下载 + 解压 + `--offline`。
 
 ```text
-helloai-quickstart-0.2.2/                 # 脚本包解开后的目录
+helloai-quickstart-0.3.0/                 # 脚本包解开后的目录
 ├── start.sh / docker-compose.yml / ...
-├── helloai-offline-core-0.2.2.tar.gz     # 必选：app + web + 4 个中间件
-└── helloai-offline-sandbox-0.2.2.tar.gz  # 可选：只有 --with-sandbox 才需要
+├── helloai-offline-core-0.3.0.tar.gz     # 必选：app + web + 4 个中间件
+└── helloai-offline-sandbox-0.3.0.tar.gz  # 可选：只有 --with-sandbox 才需要
 ```
 
 > 两个 `helloai-offline-*.tar.gz` **必须放在脚本同一目录**——`--offline` 是在
 > `start.sh` 所在目录里找它们的。放到上一层目录不会被发现。
 
 ```bash
-cd helloai-quickstart-0.2.2
+cd helloai-quickstart-0.3.0
 ./start.sh --offline                    # 核心模式
 ./start.sh --offline --with-sandbox     # 需要沙箱时
 ```
@@ -301,12 +301,12 @@ cd helloai-quickstart-0.2.2
 cd deploy/quickstart
 
 # 只发「一键安装（推荐）」：镜像推 ACR，不需要离线包
-./build-release.sh --version 0.2.2 \
+./build-release.sh --version 0.3.0 \
   --push crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai \
   --skip-sandbox
 
 # 完整发布（含离线包，多约 1 GB 归档与十几分钟；沙箱包含 maven 与执行镜像）
-./build-release.sh --version 0.2.2 \
+./build-release.sh --version 0.3.0 \
   --push crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai
 ```
 
@@ -320,7 +320,7 @@ cd deploy/quickstart
 
 ```powershell
 # 把 bash 路径换成本机 Git 的安装位置（默认 C:\Program Files\Git\bin\bash.exe）
-& "E:\Program Files\Git\bin\bash.exe" -lc "cd /e/yhzx/1027/helloai/deploy/quickstart && ./build-release.sh --version 0.2.2 --push crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai --skip-sandbox"
+& "E:\Program Files\Git\bin\bash.exe" -lc "cd /e/yhzx/1027/helloai/deploy/quickstart && ./build-release.sh --version 0.3.0 --push crpi-y0c6x9ls3zo4d4je.cn-beijing.personal.cr.aliyuncs.com/helloai --skip-sandbox"
 ```
 
 `-lc` 里的 `/e/...` 是 Git Bash 的盘符写法（`E:` → `/e`），不是 Windows 路径。
@@ -338,7 +338,7 @@ cd deploy/quickstart
 Gitee 附件单文件上限 100 MB，离线 core 包必须切片上传：
 
 ```bash
-split -b 95M -d -a 3 helloai-offline-core-0.2.2.tar.gz helloai-offline-core-0.2.2-part-
+split -b 95M -d -a 3 helloai-offline-core-0.3.0.tar.gz helloai-offline-core-0.3.0-part-
 # 产出 part-000 … part-006，连同 rejoin.sh 一起挂到发行版
 ```
 
@@ -361,11 +361,11 @@ split -b 95M -d -a 3 helloai-offline-core-0.2.2.tar.gz helloai-offline-core-0.2.
 
 ## 7. 升级
 
-**推荐：重跑一次安装命令，把 `HELLOAI_REF` 指到新 tag**，其余不用管。
+**推荐：重跑一次安装命令即可**（默认固定到最新 release；如需指定版本传 `HELLOAI_REF`），其余不用管。
 
 ```bash
 curl -fsSL https://gitee.com/undefined_404/helloai/raw/master/deploy/install.sh \
-  | HELLOAI_REF=v0.2.2 HELLOAI_INSTALL_DIR=/你的原安装目录 bash
+  | HELLOAI_REF=v0.3.0 HELLOAI_INSTALL_DIR=/你的原安装目录 bash
 ```
 
 它按顺序做四件事，都是 0.2.1 起内建的：
