@@ -839,7 +839,7 @@ watch(() => [props.taskId, props.subTaskId], reload, { immediate: true })
   gap: 8px;
   padding: 6px 8px;
   border-radius: var(--ha-radius-md, 8px);
-  background: var(--ha-fill-light, #F5F7FA);
+  background: var(--ha-surface-hover, #F1F3F9);
   font-size: 12px;
 }
 
