@@ -1,6 +1,6 @@
 # HelloAI
 
-> **把需求交给一支 AI 团队，而不是一个 AI。**
+> **说一次需求，交一支 AI 团队。**
 
 <p align="center">
   <img src="https://img.shields.io/badge/License-MIT-7C3AED" alt="License MIT">
@@ -12,38 +12,106 @@
 
 你的电脑上可能已经装了好几个 AI：Trae 写代码、Qoder 改 Bug、Claude Code 跑命令……但它们彼此不认识。拆任务、派活、催进度、验收，全得你自己来。
 
-HelloAI 就是来替你当这个「项目经理」的：
+HelloAI 来替你当这个「项目经理」：
 
-**你说一次需求，它把任务拆开，派给你各台电脑上的 AI 并行去做；做得不合格的，带着具体修改意见打回重做；最后整合成一份完整交付，交到你手上。**
+**你在个人工作台说一次需求，它把任务拆开，派给你各台电脑上的 AI 并行去做；做得不合格的，带着具体修改意见打回重做；代码任务走 Git 分支交付、真实 diff 审计；最后整合成一份完整交付，交到你手上。**
 
-全程，你只说一次需求、点一次确认。
+全程，你只管说清需求、确认一次方案。
 
 <p align="center">
-  <img src="doc/images/helloai一句话看懂.png" alt="HelloAI 一句话看懂" width="820">
+  <img src="doc/images/gif/full-cycle.gif" alt="HelloAI 全周期：工作台对话 → 转任务 → 细节确认 → AI 拆解草案 → 草案确认分发 → 任务完成 → Git 交付" width="960">
 </p>
 
-> 🧭 **在线体验**：[helloai.456qwe-3.workers.dev](https://helloai.456qwe-3.workers.dev/) —— 本 README 全文的交互版，配 9 张可拖拽 / 缩放 / 悬停高亮的架构图（个别网络环境可能打不开）
+<p align="center"><sub>一张 GIF 走完全周期：工作台对话 → 转为任务 → 细节确认 → AI 拆解草案 → 草案确认分发 → 任务完成 → Git 交付（真实界面分段录制）</sub></p>
 
 **它和别的 AI 平台有什么不同？**
 
 - **不只用自家的 AI** —— 除了内置模型，它还能调动你其他电脑上的 AI 软件（Trae / Qoder / Claude Code……）同场协作。跨终端、跨厂商，接入不用改它们一行代码
 - **不是跑完就算** —— 每件交付都有 AI 质检员逐项验收：不合格就带着具体意见打回返工；反复不过关会主动停下来等你处理，而不是糊弄着交差
+- **代码任务走 Git 闭环** —— 每个执行者独立分支，平台取回真实提交做 diff 审计，逐项验收后合并发布；交付面板一眼看清工作区、改动与验收结论
 - **只对结果负责** —— 你不用管它怎么拆、怎么派。你要的是结果，它交的也是结果
 
 > 📖 完整定位、行业分工与主流方案对比 → [`doc/产品定位与对比.md`](doc/产品定位与对比.md)
 
 ---
 
-## 🎬 它是怎么工作的？（30 秒版）
+## 🎬 快速上手：从一句话到一份交付
 
-**你只需要做两件事：描述需求 + 确认草案。** 剩下的全部自动流转：
+### ① 工作台：聊需求，也可以直接贴仓库和分支
 
-```
-你说需求 → Planner 追问澄清 → 拆成带依赖关系的子任务
-        → 派给最合适的 AI 并行执行 → 质检员逐项验收（不合格打回）→ 整合成完整交付
-```
+- 登录即进**个人工作台**（`/workbench`）：像聊天一样说需求，可以多轮补充、反复修改；输入框旁可带项目上下文（如 `sport-test ⑂ main`）。
+- 需求也可以直接带上 **Gitee 开源仓库 + 分支**一起说（例如「`https://gitee.com/xxxx` 的 `master` 分支，帮我……」），AI 会结合仓库代码与项目上下文来澄清。
 
-![任务旅程](doc/images/helloai任务旅程.png)
+<p align="center">
+  <img src="doc/images/2026-12-19-workbench.png" alt="个人工作台：多轮对话、项目上下文与最近任务" width="860">
+</p>
+
+### ② 勾选消息、一键转任务：借鉴微信「转发消息」的多选思路
+
+- 聊清楚后，在任意助手消息下点「**转为任务**」→ 进入**多选模式**：像微信勾选多条消息转发一样，勾选几轮关键对话。
+- 底部实时显示「已选 N 条消息 · 合并为 1 个任务」；点「**转为任务**」，这几轮讨论自动合成**一条任务描述**（不是复制粘贴，多轮上下文自动串起来）。
+
+<p align="center">
+  <img src="doc/images/gif/workbench-to-task.gif" alt="个人工作台：点转为任务 → 勾选多轮消息 → 合并为一个任务" width="960">
+</p>
+
+### ③ 对话新建：细节确认 + Git 意图识别与任务级分支
+
+- 转为任务后，平台把这段对话派生到「**对话新建**」页，继续和 AI 确认任务细节（可以附图说明）；待定项会做成卡片逐条确认（方案、依据、反目标），定下来再出终稿。
+- **Git 任务有 AI 意图识别**：识别到可能是「修改仓库代码」时，会二次询问「这是修改仓库代码的任务吗？」。选「是」后按提示补上**仓库凭证**做预检（只用于拉取代码和提交任务结果）；平台会在仓库里新建任务级分支 `helloai/t{taskId}`（如 `helloai/t2133032037943418881`）。
+
+
+<p align="center">
+  <img src="doc/images/2026-12-19-requirement-detail.png" alt="对话新建页：AI 逐项确认细节与取舍" width="860">
+</p>
+
+<p align="center">
+  <img src="doc/images/2026-12-19-requirement-final.png" alt="需求对话页：方案澄清终稿与已建任务" width="860">
+</p>
+
+### ④ AI 任务拆解：确认方案，拆成带依赖的子任务草案
+
+- Planner 先追问边界、范围与取舍，产出「**方案**」终稿（含方案要点、用户选择、反目标）；你确认后点「**创建任务并自动拆解**」，也可以按「直接拆解」一步建任务。
+- 拆解在后台进行，完成后任务进入「待确认草案」；点「**审阅草案**」能看到 AI 拆出的子任务草案、优先级与**依赖关系**（如 `#1 → #2 / #3 → #4`）。逐条展开核对，自检通过后再「确认并分发」；拆得不合适可以编辑、细拆、重生成或「拒绝并重拆」；执行中干不完还能二次拆解派生。
+
+<p align="center">
+  <img src="doc/images/gif/ai-task-decompose.gif" alt="任务管理 → 审阅草案：AI 拆解出 4 条带依赖的子任务草案并展开核对" width="960">
+</p>
+
+
+
+### ⑤ 任务分发：内部 LLM、混合协作
+
+- 确认分发后，外部 AI Agent（你终端上的 Trae / Qoder / Claude Code 等，经 MCP 接入）**打卡上班**，在岗等待平台派活；任务也可以交给平台**内置 LLM** 执行，或者两者**混合协作**完成同一任务。
+- 任务管理支持**状态筛选**（待规划 / 拆解中 / 待确认草案 / 排队中 / 进行中 / 已完成 / 已取消）与金色 **GIT** 徽标；点描述打开任务详情，「概览 / Git 交付」两个页签一屏只看一件事，弹窗可最大化。
+
+<p align="center">
+  <img src="doc/images/gif/task-status-filter.gif" alt="任务管理：按状态筛选，Git 任务带 GIT 徽标" width="960">
+</p>
+
+### ⑥ Git 交付闭环：独立分支、真实 diff、逐项验收
+
+<p align="center">
+  <img src="doc/images/gif/git-delivery-panel.gif" alt="任务详情 Git 交付：工作区、子任务交付、改动 diff 与验收" width="960">
+</p>
+
+### Gitee 交付闭环：独立分支
+
+<p align="center">
+  <img src="doc/images/2026-12-19-gitee-task-branch.png" alt="Gitee 仓库：任务交付完成，平台创建的任务级分支 helloai/t2133032037943418881" width="860">
+</p>
+
+任务详情 →「Git 交付」页签，四块事实一次看全：
+
+| 区块 | 你看得到什么 |
+|---|---|
+| **工作区** | 项目 / 仓库、检出分支 `helloai/t{taskId}`、项目主线、HEAD 与 HEAD 提交、队列状态、云端路径 |
+| **子任务交付** | 每条子任务按自己的验收 / 审核独立聚合（`verifiedSha → publishedSha`），互不覆盖 |
+| **改动** | 提交归属到具体子任务、文件列表 `+新增 / −删除`、绿色 / 红色逐行 diff（按需现算，不落库） |
+| **验收** | 机器判：验收类型（自动化 / 结构 / 文档…）、退出码、验收命令、验过的提交 |
+
+
+> 完整流程文字版 → 见下文「🧬 代码类任务的 Git 闭环」。
 
 ---
 
@@ -83,32 +151,36 @@ HelloAI 就是来替你当这个「项目经理」的：
 **不需要 JDK / Maven / Node，也不需要先 `git clone`。** 只要 Docker + Docker Compose（v2）。
 
 ```bash
-curl -fsSL https://gitee.com/undefined_404/helloai/raw/master/deploy/install.sh \
-  | HELLOAI_REF=v0.2.2 bash
+curl -fsSL https://gitee.com/undefined_404/helloai/raw/master/deploy/install.sh | bash
 ```
 
 它会从 [Gitee 发行版](https://gitee.com/undefined_404/helloai/releases) 取 **37 KB** 的 quickstart 包，
 铺到 `./helloai`，然后拉起整套栈。`app` / `web` 用**公开 ACR** 上的预构建镜像，匿名可拉、不用登录。
+安装脚本默认固定到最新 release（当前 `v0.3.0`），不会跟着 `master` 漂移；要重装某个版本时再显式传 `HELLOAI_REF=v0.3.0`。
 
-> 🔁 **已装旧版本**：先 `cd` 到原安装目录，再执行同一条命令（如 `cd /opt/helloai && … | HELLOAI_REF=v0.2.2 bash`）。安装器会就地覆盖脚本与 compose、只同步 `.env` 的两行镜像标签，数据卷与密钥保留。
+> 🔁 **已装旧版本**：先 `cd` 到原安装目录，再执行同一条命令（如 `cd /opt/helloai && curl -fsSL … | bash`）。安装器会就地覆盖脚本与 compose、只同步 `.env` 的两行镜像标签，数据卷与密钥保留。
 
-打开 <http://localhost:8080>（服务器上是 `http://<公网IP>:8080`），默认管理员 **admin / helloai123**（仅空库首次启动创建）。**部署到可被他人访问的环境前必须立即修改默认口令**；目前尚未实现首次登录强制改密（HRD-2 部分完成，见计划剩余动作）。
+打开 <http://localhost:8080>（服务器上是 `http://<公网IP>:8080`），默认管理员 **admin / admin123**（仅空库首次启动创建）。**首次登录会强制要求修改默认口令**；部署到可被他人访问的环境前请立即完成改密，并把安全组 / 防火墙来源收紧到你自己的 IP。
 
-> 📌 `v0.2.2`（2026-12-03）是目前最近发布版，**预构建镜像只随 release 发布**。本次把 `master` 上积累的能力打包：Git 交付闭环（**默认关闭**，开启需 `--with-sandbox`、`/workspace` 卷与仓库凭证）、Planner 草案暂存与方案选择、双域审核（他审 / 自审）、多模态附件、任务级沙箱与 `/workspace` 按任务隔离、站内消息等。`master` 仍会继续领先于该 tag。
+> 📌 `v0.3.0`（2026-12-19）是目前最近发布版，**预构建镜像只随 release 发布**。相对 `v0.2.2` 主要新增：首次登录强制改密与安全可靠性整改、LLM 计费收敛为 API Key 按量付费与模型自动发现、需求转任务质量闸（需求规格 / 证据包 / 方案自检）、工作台云项目上下文、Git 交付面板与分支生命周期收口等。
 
 常用参数（都是环境变量，**必须放在管道右侧 `bash` 前面**）：
 
 ```bash
 # 装到指定目录（默认 ./helloai）
-curl -fsSL …/install.sh | HELLOAI_INSTALL_DIR=$HOME/helloai HELLOAI_REF=v0.2.2 bash
+curl -fsSL https://gitee.com/undefined_404/helloai/raw/master/deploy/install.sh \
+  | HELLOAI_INSTALL_DIR=$HOME/helloai bash
 
-# 带沙箱（画图 / 技能执行）；`--` 之后的一切原样传给 start.sh
-curl -fsSL …/install.sh | HELLOAI_REF=v0.2.2 bash -s -- --with-sandbox
+# 带沙箱（画图 / 技能执行 / Git 交付工作区）；`--` 之后的一切原样传给 start.sh
+curl -fsSL https://gitee.com/undefined_404/helloai/raw/master/deploy/install.sh \
+  | bash -s -- --with-sandbox
+
+# 可选：校验下载归档的 SHA-256（与发行版 SHA256SUMS 对比）
+curl -fsSL https://gitee.com/undefined_404/helloai/raw/master/deploy/install.sh \
+  | HELLOAI_SHA256=<sha256> bash
 ```
 
-> ⚠️ `HELLOAI_REF=v0.2.2 curl … | bash` **是错的**——变量只作用于 `curl`，不会传给管道的接收端，结果会静默按默认分支安装。
->
-> 🔒 **默认密码固定写在 Flyway 迁移里，启动前改不了**。登进去第一件事改密码；对外暴露时把安全组 / 防火墙来源收紧到你自己的 IP，不要 `0.0.0.0/0`。
+> ⚠️ `HELLOAI_REF=v0.3.0 curl … | bash` **是错的**——变量只作用于 `curl`，不会传给管道的接收端，结果会静默按默认固定版本安装（忽略你指定的 tag）。
 >
 > 🌐 **服务器部署**：容器 80 映射到宿主 **8080**（改 `.env` 的 `HELLOAI_HTTP_PORT` 可换），记得放行该端口。只想自己用就走 SSH 隧道 `ssh -N -L 8080:127.0.0.1:8080 root@<IP>`，防火墙一条都不用开。
 >
@@ -147,23 +219,25 @@ cd helloai-ui && npm install && npm run dev
 >
 > 只是想让服务跑起来（不改代码）的话，**用方式 A 就够了**——它连源码都不需要。想把本地构建产物部署到服务器，用 [`deploy/app/docker-compose.yml`](deploy/app/docker-compose.yml)。
 
+> 🩺 **老库升级**：应用启动时会校验 Flyway 历史迁移 checksum；旧库若存在历史漂移（如改过已 apply 迁移），会自动 `repair` 对齐后继续迁移，并在日志留一条 `WARN` 供核对；严格环境可把 `helloai.flyway.auto-repair-on-validate-failure` 置 `false`。
+
 ---
 
 ## 📸 界面预览
 
 <div align="center">
 
-| 需求澄清 | 对话产物 | 依赖 DAG |
+| 需求澄清终稿 | 任务详情 · 概览 | 任务详情 · Git 交付 |
 |:---:|:---:|:---:|
-| ![需求澄清](doc/images/clarify-chat.png) | ![对话产物](doc/images/chat-artifact.png) | ![依赖 DAG](doc/images/dag-view.png) |
+| ![方案终稿](doc/images/2026-12-19-requirement-final.png) | ![任务详情概览](doc/images/2026-12-19-task-detail-overview.png) | ![Git 交付](doc/images/2026-12-19-git-panel.png) |
 
-| 概览 | 任务管理 | Agent 管理 |
+| 依赖 DAG | 执行迭代 | 子任务详情 |
 |:---:|:---:|:---:|
-| ![概览](doc/images/overview.png) | ![任务管理](doc/images/task-list.png) | ![Agent 管理](doc/images/agents.png) |
+| ![依赖 DAG](doc/images/dag-view.png) | ![执行迭代](doc/images/iteration-view.png) | ![子任务详情](doc/images/subtask-detail.png) |
 
-| Team 组合 | 执行迭代 | 子任务详情 |
+| 概览 | 任务管理（新版） | Agent 管理 |
 |:---:|:---:|:---:|
-| ![Team 组合](doc/images/teams.png) | ![执行迭代](doc/images/iteration-view.png) | ![子任务详情](doc/images/subtask-detail.png) |
+| ![概览](doc/images/overview.png) | ![任务管理](doc/images/2026-12-19-task-list.png) | ![Agent 管理](doc/images/agents.png) |
 
 </div>
 
@@ -225,10 +299,11 @@ cd helloai-ui && npm install && npm run dev
 ```
 
 - **每个执行者独立 clone**，并行改代码互不踩踏（不用 JGit 不支持的 linked worktree）
+- **项目级工作区 + 串行租约**：同一项目按队列串行持有工作区，任务状态带「排队中」；需要让位时人工释放（填原因）或等终态自动接续
 - **派发前环境校验**：仓库声明 / 沙箱卷 / 执行环境不满足时显式阻塞，不硬派（`GT-5`）
 - **凭证不进模型上下文、不进日志**，由平台凭证库短期下发，操作前可预检（`ls-remote`）/ 失败按类型归因
-- **审核通过 ≠ 交付完成**：合并 / 验收 / 发布任一步失败，任务挂人工标记停在 `IN_PROGRESS` 等处置，不会假装收尾
-- 该链路已于 **2026-12-01 真机闭环**（外部 AI push → 平台取回 → 审核 → 合并 → 发布）；容器形态下的工作区可见性仍在服务器验收；隔离形态已定为「每执行者独立 clone」，不采用 JGit 不支持的 linked worktree
+- **审核通过 ≠ 交付完成**：合并 / 验收 / 发布任一步失败，任务挂人工标记停在 `IN_PROGRESS` 等处置，不会假装收尾；详情弹窗「Git 交付」页签实时汇总工作区、子任务交付、改动与验收四块真值
+- 该链路已于 **2026-12-01 真机闭环**（外部 AI push → 平台取回 → 审核 → 合并 → 发布）；隔离形态已定为「每执行者独立 clone」，不采用 JGit 不支持的 linked worktree
 
 ---
 
@@ -236,12 +311,14 @@ cd helloai-ui && npm install && npm run dev
 
 **它已经能做什么**（完整迭代记录见 [`doc/log/`](doc/log/)）
 
+- **个人工作台 → 任务**：多轮对话聊需求（可带项目上下文），勾选多轮消息一键「转为任务」，自动合并为任务描述并进入方案澄清 / 拆解
 - **异构协作（核心能力）**：内置 LLM 与外部 AI Agent 同台执行同一个任务——外部 Agent 按「打卡 → 领任务 → 干活 → 提交」的异步模式工作，两边由平台统一派单、统一验收
 - **任务编排**：Planner 先追问澄清你的真实意图，再按执行者的能力拆任务；草案支持人工评审与方案选择放行，拆得不合适可以退回重拆，执行中发现干不完还能二次拆解派生
 - **质量闭环**：AI 质检员逐项核验，驳回必须给出具体修改意见；重大交付支持双人复核与抽检
-- **代码交付**：代码类任务走 Git 闭环——平台代 clone、执行者分支、真实 diff 审计、基于提交代码验收、过审合并并单向发布（见上一节）
-- **出了问题能兜底**：执行者掉线自动回收重派、反复失败转人工兜底、每一步都有事件流可回放审计
-- **开箱即用**：管理端界面、个人助理工作台、站内消息中心、权限体系、额度监控、Docker 一键私有化部署
+- **代码交付**：代码类任务走 Git 闭环——平台代 clone、执行者分支、真实 diff 审计、基于提交代码验收、过审合并并单向发布；任务管理带 GIT 徽标与状态筛选，详情弹窗分「概览 / Git 交付」页签
+- **管理能力**：个人工作台、Agent 详情（运行 / 质量 / 执行记录只读聚合）、任务状态筛选、模型配置与密钥管理（加密入库、实时生效）、站内消息中心、全局默认规则、权限体系（RBAC）、额度监控
+- **出了问题能兜底**：执行者掉线自动回收重派、反复失败转人工兜底、每一步都有事件流可回放审计；旧库 Flyway checksum 漂移启动自愈
+- **开箱即用**：管理端界面 + Docker 一键私有化部署 + 首次登录强制改密
 
 **接下来要做什么**
 
@@ -264,7 +341,7 @@ cd helloai-ui && npm install && npm run dev
 
 ## 🛠️ 技术细节（给想深入的人）
 
-**Java 17 + Spring Boot 3.4 + Vue 3 + PostgreSQL/Redis/RabbitMQ/MinIO**，Docker Compose 完全私有化。
+**Java 17 + Spring Boot 3.4 + Vue 3 + PostgreSQL / Redis / RabbitMQ / MinIO**，Docker Compose 完全私有化。
 
 交互式架构与流程图（可缩放 / 深色模式 / 节点带源码锚点）：
 
@@ -290,6 +367,7 @@ cd helloai-ui && npm install && npm run dev
 | **接入外部 AI Agent** | [值守手册](doc/manual/executor-duty/manual-assembled.md) — SKILL 生成 / MCP 连接 / 打卡 / 领任务 / 提交 / 心跳 / 排障 |
 | **查看任务状态机** | [子任务状态机（12 态）](doc/diagrams/html/subtask-state-machine.html) · [主任务与报告状态机](doc/diagrams/html/task-report-state.html) |
 | **浏览交互式架构图** | [doc/diagrams/html/](doc/diagrams/html/) |
+| **录制宣传视频 / 做演示** | [宣传视频分镜与录制清单](doc/HelloAI%20宣传视频分镜与录制清单（2026-12-19）.md) |
 | **了解适用边界** | [明确边界](doc/HelloAI%20项目基线文档.md)（§14） · [实现差距表](doc/HelloAI%20实现差距表.md) |
 | **参与开发** | [代码规范](doc/HelloAI_CODE_STYLE.md) · [项目基线](doc/HelloAI%20项目基线文档.md) |
 | **查看迭代记录** | [doc/log/](doc/log/) — 按月归档的功能线汇总 |
@@ -319,6 +397,10 @@ cd helloai-ui && npm install && npm run dev
 
 ## ❓ FAQ
 
+**Q：怎么把一个想法最快变成任务？**
+
+A：进「个人工作台」像聊天一样问；聊清楚后点助手消息下的「转为任务」，勾选几轮对话合并成一条任务描述，平台会派生到「对话新建」继续澄清并拆解。也可以在需求对话页点输入框左下角「＋」→「直接拆解」一步出方案并建任务。
+
 **Q：A2A 是什么？HelloAI 和它是什么关系？**
 
 A：MCP 让 Agent 会用工具，A2A 让不同厂商的 Agent 能互相协作。协议标准已经有了，但「谁拆活、派给谁、验收什么、失败怎么兜、事后怎么对账」这一层落地机制仍然缺——这正是 HelloAI 补的位置。目前 Agent 接入走 MCP，A2A 兼容层已在路线图上。
@@ -342,6 +424,10 @@ A：不用。管理端创建 Agent 后一键生成 SKILL 说明，粘贴给外�
 **Q：数据会离开我的服务器吗？**
 
 A：支持完全私有化部署，任务、产出物、审计记录全部落在你自己的数据库；LLM API Key 经 AES-GCM 加密存入凭证库。任务内容仅会发送给你自行配置 API Key 的大模型服务。
+
+**Q：默认管理员密码是多少？**
+
+A：空库首次启动创建的是 **admin / admin123**；首次登录会被强制要求改密，改完用新口令重新登录。对外暴露前务必完成改密并收紧访问来源。
 
 ---
 
